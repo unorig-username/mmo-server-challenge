@@ -122,6 +122,7 @@ pub(crate) struct Game {
 
 impl Game {
     pub fn new(players: Players, seed: u64, entropy: u64, map: TerrainMap) -> Self {
+        debug_assert!(map.cells.iter().all(|&c| c & 1 == 1), "layer 0 must be allowed everywhere (actions::step)");
         let n = players.alive.len();
         let hot = HotspotPath::new(seed, &map);
         Game {
