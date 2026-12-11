@@ -151,11 +151,20 @@ pub struct SendBatch {
     q: Vec<(SocketAddr, usize, usize, u16)>,
     /// Benchmarks only: `flush` drops the queue as if it had all been sent, with no syscall.
     pub dry: bool,
+    /// Tests only: `flush` first appends each queued message's (to, bytes, segments) here.
+    #[cfg(test)]
+    pub tap: Option<Vec<(SocketAddr, Vec<u8>, u16)>>,
 }
 
 impl SendBatch {
     pub fn new() -> Self {
-        SendBatch { buf: Vec::new(), q: Vec::new(), dry: false }
+        SendBatch {
+            buf: Vec::new(),
+            q: Vec::new(),
+            dry: false,
+            #[cfg(test)]
+            tap: None,
+        }
     }
 
     pub fn push(&mut self, to: SocketAddr, buf: &[u8], segs: u16) {
@@ -170,6 +179,10 @@ impl SendBatch {
         let n = self.q.len();
         if n == 0 {
             return st;
+        }
+        #[cfg(test)]
+        if let Some(t) = &mut self.tap {
+            t.extend(self.q.iter().map(|m| (m.0, self.buf[m.1..m.1 + m.2].to_vec(), m.3)));
         }
         if self.dry {
             // clear, not replace: the buffers keep their capacity as after a real flush

@@ -128,4 +128,32 @@ mod tests {
         assert!(recs > 400 * 399 / 4 && recs <= 400 * 399, "{recs}");
         assert!(sink[7].iter().all(|w| w.1 > 0 && w.2 > 0 && w.3 == 0));
     }
+
+    /// Every message `send` queues for a fixed scene, in queue order per socket, against the GSO message
+    /// count, byte count and FNV-1a hash captured from the build that copied each record three times
+    /// (cda107e). The scene has joins, near and phased far records, multi-segment clients, leaves and
+    /// re-entries, extension pushes (a MINIMAP on tick 1300) and a hotspot tick.
+    #[test]
+    fn fixed_scene_bytes_unchanged() {
+        let mut b = Bench::new(300, 2, false, 11).unwrap();
+        b.nets.iter_mut().flat_map(|n| &mut n.batches).for_each(|t| t.tap = Some(Vec::new()));
+        for t in (0..12).chain([1200, 1201, 1300]) {
+            let p = b.players();
+            for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
+                // every 7th player steps 200 east on ticks 5-8 (leaves), then comes back (re-entries)
+                let away = if s % 7 == 0 && (5..9).contains(&t) { 200.0 } else { 0.0 };
+                (p.x[s], p.y[s]) = (5000.0 + (s % 20) as f32 * 9.5 + (s % 3) as f32 * 0.37 + away, 5000.0 + (s / 20 % 15) as f32 * 9.5 + t as f32 * 0.25);
+            }
+            b.tick(t);
+        }
+        let (mut msgs, mut bytes, mut multi, mut h) = (0, 0, 0, 0xcbf2_9ce4_8422_2325u64);
+        for (_, m, segs) in b.nets.iter_mut().flat_map(|n| &mut n.batches).flat_map(|t| t.tap.take().unwrap()) {
+            (msgs, bytes, multi) = (msgs + 1, bytes + m.len(), multi + (segs > 1) as usize);
+            for &x in segs.to_le_bytes().iter().chain(&(m.len() as u32).to_le_bytes()).chain(&m) {
+                h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        assert!(multi > 0, "some clients need more than one segment");
+        assert_eq!((msgs, bytes, h), (4500, 9_483_222, 0xbfdf_9191_4d9e_9656));
+    }
 }
