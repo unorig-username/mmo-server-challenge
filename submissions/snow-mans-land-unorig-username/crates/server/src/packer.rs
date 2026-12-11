@@ -22,18 +22,18 @@ pub struct Packed {
     pub msgs: Vec<(usize, usize, u16)>,
 }
 
-/// `records`: concatenated 13-byte records; `tick_end`: one whole TICK_END frame.
+/// `records`: indices into `table` of the 13-byte records, in send order; `tick_end`: one whole TICK_END
+/// frame. Writes at the end of `out` and gives message offsets in `out`.
 /// Places every `rel` message in order. Non-final segments are zero-padded to
 /// `DGRAM_MAX`; the client cuts each segment's unreliable tail at a zero frame
 /// length, so padding never enters the stream. A GSO message has equal-size
 /// segments except possibly its last.
 /// Padding <= 12 B in a non-final segment that carries records, while records
 /// remain; up to 21 B only when reliable messages leave a gap too small for one record.
-pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, &[u8])], records: &[u8], tick_end: &[u8]) -> Packed {
-    debug_assert!(records.len() % STATE_RECORD == 0);
+pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, &[u8])], table: &[[u8; STATE_RECORD]], records: &[u32], tick_end: &[u8]) -> Packed {
     debug_assert!(rel.iter().all(|r| r.1.len() <= REL_MAX));
     let base = out.len();
-    let (mut rel_i, mut rec_off, mut nseg) = (0, 0, 0usize);
+    let (mut rel_i, mut rec_i, mut nseg) = (0, 0, 0usize);
     loop {
         let start = out.len();
         let nrel_at = put_data_header(out, h.session, h.ack, h.tick, h.rel_next, nseg as u8, 0);
@@ -45,7 +45,7 @@ pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, &[u8])], records: &[u8
         }
         set_nrel(out, nrel_at, nrel);
         let space = DGRAM_MAX - (out.len() - start);
-        let rem = (records.len() - rec_off) / STATE_RECORD;
+        let rem = records.len() - rec_i;
         let need_all = if rem > 0 { STATE_HDR + rem * STATE_RECORD } else { 0 } + tick_end.len();
         let mut last = rel_i == rel.len() && need_all <= space;
         let mut n = if last { rem } else { (space.max(STATE_HDR) - STATE_HDR) / STATE_RECORD };
@@ -58,8 +58,10 @@ pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, &[u8])], records: &[u8
         let n = n.min(rem).min(STATE_MAX_RECORDS);
         if n > 0 {
             state_header(out, h.tick, n as u16);
-            out.extend_from_slice(&records[rec_off..rec_off + n * STATE_RECORD]);
-            rec_off += n * STATE_RECORD;
+            for &i in &records[rec_i..rec_i + n] {
+                out.extend_from_slice(&table[i as usize]);
+            }
+            rec_i += n;
         }
         if last {
             out.extend_from_slice(tick_end);
@@ -95,8 +97,12 @@ mod tests {
 
     const _: () = assert!(tide::udp::DATA_HDR == 21);
 
-    fn recs(n: usize) -> Vec<u8> {
-        (0..n as u32).flat_map(|i| wire::record(i + 1, i as f32, 0.5, 1)).collect()
+    fn recs(n: usize) -> Vec<[u8; 13]> {
+        (0..n as u32).map(|i| wire::record(i + 1, i as f32, 0.5, 1)).collect()
+    }
+
+    fn idx(n: usize) -> Vec<u32> {
+        (0..n as u32).collect()
     }
 
     fn te(tick: u32) -> Vec<u8> {
@@ -144,7 +150,7 @@ mod tests {
         let rel: Vec<(u32, &[u8])> = bodies.iter().enumerate().map(|(i, b)| (i as u32 + 1, b.as_slice())).collect();
         let h = Hdr { session: 77, ack: 1, tick: 5, rel_next: bodies.len() as u32 + 1 };
         let mut out = Vec::new();
-        let pk = pack_tick(&mut out, &h, &rel, &recs(nrecs), &te(5));
+        let pk = pack_tick(&mut out, &h, &rel, &recs(nrecs), &idx(nrecs), &te(5));
         let s = segs(&out, &pk);
         (pk, s)
     }
@@ -172,7 +178,7 @@ mod tests {
             assert_eq!(u16::from_le_bytes([b[4], b[5]]) as usize * 13, b.len() - 6);
             got.extend_from_slice(&b[6..]);
         }
-        assert_eq!(got, recs(nrecs));
+        assert_eq!(got, recs(nrecs).concat());
         assert_eq!(f.last().unwrap().0, p::S_TICK_END);
     }
 
@@ -261,7 +267,7 @@ mod tests {
     fn gso_messages_capped() {
         let mut out = Vec::new();
         let h = Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 };
-        let pk = pack_tick(&mut out, &h, &[], &recs(6000), &te(1));
+        let pk = pack_tick(&mut out, &h, &[], &recs(6000), &idx(6000), &te(1));
         assert!(pk.msgs.len() >= 2);
         assert!(pk.msgs.iter().all(|m| m.2 as usize <= GSO_MAX_SEGS));
         assert_eq!(pk.msgs.iter().map(|m| m.2 as usize).sum::<usize>(), pk.nseg as usize);
@@ -272,7 +278,7 @@ mod tests {
     fn empty_tick_is_42_bytes() {
         let mut out = Vec::new();
         let h = Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 };
-        let pk = pack_tick(&mut out, &h, &[], &[], &te(1));
+        let pk = pack_tick(&mut out, &h, &[], &[], &[], &te(1));
         assert_eq!((out.len(), pk.nseg, pk.msgs.clone()), (42, 1, vec![(0, 42, 1)]));
     }
 }

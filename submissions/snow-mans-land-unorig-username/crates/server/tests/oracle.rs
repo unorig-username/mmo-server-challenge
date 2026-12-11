@@ -254,7 +254,7 @@ fn run_world(n: usize, side: f32, sampled: bool, seed: u64) {
                 pr[sid].member = true;
                 sim.st.infos += 1;
             }
-            for r in out.records.chunks_exact(13) {
+            for r in out.records.iter().map(|&i| g.recs()[i as usize]) {
                 let sid = u32::from_le_bytes(r[..4].try_into().unwrap()) as usize;
                 assert_ne!(sid, vid, "{}: (6) self record", ctx(sid));
                 assert_ne!(pr[sid].last_rec, t, "{}: (7) duplicate record", ctx(sid));

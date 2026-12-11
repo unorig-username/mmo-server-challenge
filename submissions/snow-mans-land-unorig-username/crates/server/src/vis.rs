@@ -57,8 +57,8 @@ impl Membership {
 pub struct ViewOut {
     /// Slots that need INFO before their first record this tick.
     pub info: Vec<usize>,
-    /// 13-byte STATE records, near pass first.
-    pub records: Vec<u8>,
+    /// Grid indices of the STATE records (`Grid::recs`), near pass first.
+    pub records: Vec<u32>,
     /// Ids of players leaving view.
     pub leaves: Vec<u32>,
 }
@@ -97,7 +97,7 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
                 }
                 // marks phase-p members too: the far pass skips them, and unseen means LEAVE
                 seen[w] |= b;
-                out.records.extend_from_slice(g.rec(i));
+                out.records.push(i as u32);
             }
         }
         // far pass: phase p only, (50, 155] for members, (50, 150] to enter; the viewer is at 0 and skipped
@@ -120,7 +120,7 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
                         out.info.push(s);
                     }
                     seen[w] |= b;
-                    out.records.extend_from_slice(g.rec(i));
+                    out.records.push(i as u32);
                 }
             }
         }
@@ -152,7 +152,7 @@ mod tests {
     fn step(tick: u32, v: usize, p: &Players, g: &mut Grid, m: &mut Membership, out: &mut ViewOut) -> Vec<u32> {
         g.build(p, tick);
         view(tick, v, p, g, m.row_mut(v), out);
-        out.records.chunks(13).map(|r| u32::from_le_bytes(r[..4].try_into().unwrap())).collect()
+        out.records.iter().map(|&i| u32::from_le_bytes(g.recs()[i as usize][..4].try_into().unwrap())).collect()
     }
 
     #[test]

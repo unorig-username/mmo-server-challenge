@@ -1,5 +1,6 @@
 //! Linux socket plumbing: port binding, CPU pinning, `recvmmsg` batches and `sendmmsg` with UDP GSO.
 
+use crate::packer::Packed;
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket};
@@ -172,6 +173,14 @@ impl SendBatch {
         self.buf.extend_from_slice(buf);
     }
 
+    /// Queues one client's tick packed in place: `pack` appends it to the batch buffer and returns its
+    /// messages at their offsets there (as `packer::pack_tick` does), so it is never copied in user space.
+    pub fn push_packed(&mut self, to: SocketAddr, pack: impl FnOnce(&mut Vec<u8>) -> Packed) -> Packed {
+        let pk = pack(&mut self.buf);
+        self.q.extend(pk.msgs.iter().map(|&(at, len, segs)| (to, at, len, segs)));
+        pk
+    }
+
     /// Sends everything queued. On EAGAIN/ENOBUFS the rest stays queued for the next flush; a message
     /// failing with any other error is dropped and counted.
     pub fn flush(&mut self, s: &UdpSocket) -> SendStats {
@@ -285,6 +294,25 @@ mod tests {
         }
         assert_eq!(got.iter().map(Vec::len).collect::<Vec<_>>(), vec![DGRAM_MAX, DGRAM_MAX, 100, 42]);
         assert!(got[0].iter().all(|&x| x == 1) && got[2].iter().all(|&x| x == 3) && got[3] == [9; 42]);
+    }
+
+    /// Behind a queued message, the batch gets the same bytes and GSO messages, shifted to their place, as
+    /// packing into a fresh buffer gives.
+    #[test]
+    fn push_packed_appends_in_place() {
+        use crate::packer::{pack_tick, Hdr};
+        let to = "127.0.0.1:9".parse().unwrap();
+        let table: Vec<[u8; 13]> = (0..6000).map(|i| crate::wire::record(i, i as f32, 0.5, 1)).collect();
+        let recs: Vec<u32> = (0..6000).rev().collect();
+        let pack = |out: &mut Vec<u8>| pack_tick(out, &Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 }, &[], &table, &recs, &[1, 0, 0x87]);
+        let mut b = SendBatch::new();
+        b.push(to, &[9; 42], 1);
+        let pk = b.push_packed(to, pack);
+        let mut fresh = Vec::new();
+        let want = pack(&mut fresh);
+        assert!(want.msgs.len() >= 2 && pk.msgs.iter().map(|m| m.0 - 42).eq(want.msgs.iter().map(|m| m.0)));
+        assert_eq!(b.buf[42..], fresh[..]);
+        assert!(b.q[1..].iter().map(|m| (m.0, m.1 - 42, m.2, m.3)).eq(want.msgs.iter().map(|m| (to, m.0, m.1, m.2))));
     }
 
     #[test]

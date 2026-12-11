@@ -94,8 +94,9 @@ impl Grid {
         (self.x[i], self.y[i])
     }
 
-    pub fn rec(&self, i: usize) -> &[u8; 13] {
-        &self.rec[i]
+    /// Each sorted player's encoded record, by grid index.
+    pub fn recs(&self) -> &[[u8; 13]] {
+        &self.rec
     }
 }
 

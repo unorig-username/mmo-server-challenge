@@ -19,7 +19,7 @@ use crate::wire;
 use std::sync::atomic::Ordering::Relaxed;
 use tide::core::{core, HotspotPath};
 use tide::map::TerrainMap;
-use tide::proto::{C_USE, STATE_RECORD};
+use tide::proto::C_USE;
 use tide::rng::SplitMix64;
 
 pub const TICK_NS: u64 = 50_000_000;
@@ -657,7 +657,6 @@ pub(crate) struct SendScratch {
     view: ViewOut,
     frames: Vec<u8>,
     tick_end: Vec<u8>,
-    out: Vec<u8>,
     events: Vec<Event>,
     /// This tick's MINIMAP frame, the same for every player: built once per worker per tick.
     minimap: Vec<u8>,
@@ -691,7 +690,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
         view(tick, slot, p, &g.grid, row, &mut x.view);
         let tv = now_ns();
         sp.view += tv - t;
-        sp.records += (x.view.records.len() / STATE_RECORD) as u64;
+        sp.records += x.view.records.len() as u64;
         for ids in x.view.leaves.chunks(LEAVE_IDS) {
             wire::leave(&mut x.frames, tick, ids);
         }
@@ -749,13 +748,9 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
         let rel: Vec<(u32, &[u8])> = due.into_iter().map(|(seq, r)| (seq, s.out.body(r))).collect();
         x.tick_end.clear();
         wire::tick_end(&mut x.tick_end, tick, p.move_seq[slot], p.x[slot], p.y[slot], p.flags(slot, tick), 0);
-        x.out.clear();
         let hdr = Hdr { session: s.sid, ack: s.inp.ack(), tick, rel_next: s.out.rel_next() };
-        let pk = pack_tick(&mut x.out, &hdr, &rel, &x.view.records, &x.tick_end);
-        for &(at, len, segs) in &pk.msgs {
-            net.batches[s.sock].push(s.addr, &x.out[at..at + len], segs);
-        }
-        stats.tx_bytes.fetch_add(x.out.len() as u64, Relaxed);
+        let pk = net.batches[s.sock].push_packed(s.addr, |b| pack_tick(b, &hdr, &rel, g.grid.recs(), &x.view.records, &x.tick_end));
+        stats.tx_bytes.fetch_add(pk.msgs.iter().map(|m| m.1 as u64).sum(), Relaxed);
         stats.tx_pkts.fetch_add(pk.nseg as u64, Relaxed);
         stats.resends.fetch_add(resent as u64, Relaxed);
         t = now_ns();
@@ -820,7 +815,7 @@ mod tests {
     fn rec_flags(g: &Game, s: usize) -> u8 {
         let p = &g.players;
         let i = g.grid.run(cell_of(p.x[s], p.y[s]), s % 4).find(|&i| g.grid.slot(i) == s).unwrap();
-        g.grid.rec(i)[12]
+        g.grid.recs()[i][12]
     }
 
     #[test]
