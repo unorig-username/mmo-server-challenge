@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Local play: our server on 7100, tide-bridge on 8080 (open http://localhost:8080) and 1000 tide-bots, all in one
 # sml-dev container. No --network host: Docker Desktop does not expose those ports to macOS, -p does.
-# SEED sets the hotspot seed for the server AND the bots (they must match or the bots chase the wrong spot).
+# SEED sets the hotspot seed for the server AND the bots (they must match or the bots chase the wrong spot);
+# both also get the same map, terrain.txt, since the hotspot path depends on it.
 # BOT_SECS sets how long the bots run (default 3600); the container stops when they do. BOT_COUNT sets how many (default 1000).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -20,9 +21,9 @@ set -euo pipefail
 cargo build --release --locked -p snow-mans-land-server
 cargo build --release --locked --manifest-path /repo/Cargo.toml -p tide-bot -p tide-bridge
 trap "kill 0" EXIT
-/target/release/snow-mans-land-server --port 7100 --seed "$SEED" &
+/target/release/snow-mans-land-server --port 7100 --seed "$SEED" --terrain terrain.txt &
 sleep 1
 TIDE_SERVER=127.0.0.1:7100 /target/release/tide-bridge --listen 0.0.0.0:8080 --web web --data data &
-/target/release/tide-bot --port 7100 --seed "$SEED" --mode hold --count "$BOT_COUNT" --secs "$BOT_SECS" --warmup instant &
+/target/release/tide-bot --port 7100 --seed "$SEED" --terrain terrain.txt --mode hold --count "$BOT_COUNT" --secs "$BOT_SECS" --warmup instant &
 wait -n
 '

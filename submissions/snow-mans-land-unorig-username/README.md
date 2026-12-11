@@ -99,6 +99,8 @@ You need Docker for the easy path, or Ubuntu 24.04 for the real one.
 ./run.sh              # UDP server on port 7000 (PORT and HOTSPOT_SEED override)
 ```
 
+The server loads the terrain map `terrain.txt` from the folder it runs in (`--terrain <file>` picks another; no file means the open map) and logs which one it loaded. `dev/gen_terrain.py` writes it: nine 7 x 7-cell rooftop pads that allow layers 0 and 1, centred near x and y = 2,000, 5,000 and 8,000, on open ground that allows layer 0 only. Santa's ring only lands on a pad (`hotspot 2`), and walking on layer 0 is the same as on the open map.
+
 Run these from this folder. `dev/ci-replica.sh` needs `dev/build-tools.sh` run first.
 
 To play in a browser:

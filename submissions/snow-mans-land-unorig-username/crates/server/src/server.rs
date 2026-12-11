@@ -291,7 +291,7 @@ pub(crate) fn run(cfg: Config) -> io::Result<()> {
     let mut members = Membership::new(slots);
     let wpr = members.words_per_row();
     let sh = Shared {
-        game: Phased::new(Game::new(Players::new(cfg.workers), cfg.seed, entropy())),
+        game: Phased::new(Game::new(Players::new(cfg.workers), cfg.seed, entropy(), cfg.map)),
         sessions: (0..cfg.workers).map(|_| Phased::new(Vec::new())).collect(),
         after_ingest: Barrier::new(cfg.workers),
         after_apply: Barrier::new(cfg.workers),

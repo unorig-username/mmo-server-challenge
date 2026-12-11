@@ -51,7 +51,7 @@ fn ready(port: u16, h: &JoinHandle<std::io::Result<()>>) -> bool {
 fn server(start_tick: u32) -> u16 {
     for _ in 0..20 {
         let port = next_base();
-        let cfg = Config { bind: "127.0.0.1".parse().unwrap(), port, seed: SEED, workers: 2, start_tick };
+        let cfg = Config { bind: "127.0.0.1".parse().unwrap(), port, seed: SEED, workers: 2, start_tick, map: TerrainMap::open() };
         let h = std::thread::spawn(move || run(cfg));
         if ready(port, &h) {
             return port;

@@ -121,9 +121,8 @@ pub(crate) struct Game {
 }
 
 impl Game {
-    pub fn new(players: Players, seed: u64, entropy: u64) -> Self {
+    pub fn new(players: Players, seed: u64, entropy: u64, map: TerrainMap) -> Self {
         let n = players.alive.len();
-        let map = TerrainMap::open();
         let hot = HotspotPath::new(seed, &map);
         Game {
             players,
@@ -774,7 +773,7 @@ mod tests {
     use crate::players::YETI;
 
     fn game() -> Game {
-        Game::new(Players::new(1), 42, 7)
+        Game::new(Players::new(1), 42, 7, TerrainMap::open())
     }
 
     /// A game whose round holds `tick` on the schedule with no wins: warm-up 0..600, then 6,000 ticks each.
@@ -1951,5 +1950,25 @@ mod tests {
         g.conscript(2 * every + 600);
         g.conscript(2 * every + 620);
         assert_eq!((g.queen_of(0), g.tele.recrown), (Some(b), 2), "once more the next period");
+    }
+
+    /// On the shipped map the server's HOTSPOT for periods 0..50 (seed 42) is the map-aware HotspotPath's,
+    /// and every drop is on a rooftop pad.
+    #[test]
+    fn hotspot_follows_map_onto_pads() {
+        let map = crate::load_terrain(Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../terrain.txt"))).unwrap();
+        let mut g = Game::new(Players::new(1), 42, 7, map.clone());
+        let mut want = HotspotPath::new(42, &map);
+        let mut out = Vec::new();
+        for k in 0..50u32 {
+            let tick = k * core().hotspot.every_ticks;
+            run(&mut g, tick..tick + 1);
+            want.seek(k as u64, &map);
+            out.clear();
+            g.hotspot(&mut out, tick);
+            let f = |i: usize| f32::from_le_bytes(out[i..i + 4].try_into().unwrap()); // u16 len, u8 op, u32 tick, f32 x, f32 y
+            assert_eq!((f(7), f(11)), (want.x as f32, want.y as f32), "period {k}");
+            assert!(map.hot_at(want.x, want.y), "period {k} off the pads: ({}, {})", want.x, want.y);
+        }
     }
 }
