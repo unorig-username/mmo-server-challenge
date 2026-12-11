@@ -312,7 +312,7 @@ export function draw(g, s) {
     g.beginPath(); g.arc(sx(e.x), sy(e.y), R * k * (1.8 + 0.35 * pulse), 0, 7); g.stroke();
   }
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
-  if (s.drop && lab.ring && far(s.drop, view)) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#e0a800', lab.ring, placed, s.goal === 'ring', s.time);
+  if (s.drop && lab.ring && far(s.drop, view)) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time);
   if (s.next) { // its arrow only when it is the goal
     if (!far(s.next, view)) { g.font = `600 ${Math.round(14 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#4b6070'; g.fillText("Santa's next ring", sx(s.next.x), sy(s.next.y)); }
     else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time);

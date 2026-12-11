@@ -113,4 +113,8 @@ test("draw: Santa's ring is white dashes on an ink band, no amber, so it reads o
   const { ops } = g.rec, at = ops.indexOf('stroke #12202b 8');
   assert.ok(at >= 0 && ops[at + 1] === 'stroke #fff 4', ops.join(' | '));
   assert.ok(!ops.some((o) => /e0a800|224,168,0/i.test(o)), 'no amber left on the ring');
+  const far = stubContext(); // off screen, not the goal: its faint arrow is ink like the ring's band
+  draw(far, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 6000, y: 5000, r: 200 }, next: null, overlays: [], labels: { ring: { text: "Santa's ring: 10 s", k: 0, w: 0 } } });
+  assert.ok(far.rec.texts.includes("Santa's ring: 10 s") && far.rec.ops.includes('fill #12202b'), far.rec.ops.join(' | '));
+  assert.ok(!far.rec.ops.some((o) => /e0a800/i.test(o)), 'no amber arrow');
 });
