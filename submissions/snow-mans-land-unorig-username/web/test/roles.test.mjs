@@ -63,7 +63,7 @@ test("passAt: the server's Yeti Pass (royal.rs on_jump), halfway to the middle o
     pass.forEach(([x, y], i) => {
       const p = passAt(fc, i + 1), same = Math.hypot(pos[i + 1][0] - pos[i][0], pos[i + 1][1] - pos[i][1]) < 1000;
       assert.ok(Math.abs(p.x - x) < 0.01 && Math.abs(p.y - y) < 0.01, `seed ${seed} jump ${i + 1}: ${p.x},${p.y} vs ${x},${y}`);
-      assert.deepEqual(p.from, same ? { x: 5000, y: 5000 } : fc.at(i), 'the lane runs from where the midpoint is taken');
+      assert.deepEqual(p.from, same ? null : fc.at(i), 'the lane runs from the old drop; a repeat rooftop has none');
       repeats += same;
     });
   }

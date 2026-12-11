@@ -1,6 +1,6 @@
 // Canvas2D renderer: snow ground, the nine rooftops, players by role, drop rings, the Yeti Pass, blizzard fog. Reads state, owns none.
 import { TEAMS } from './ui.js';
-import { ROLE, RULES, markFor, namedIds } from './roles.js';
+import { ROLE, RULES, markFor, namedIds, sameRoof } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
 
 const PX_PER_UNIT = 3.2; // at 1080p (spec 7.4): the 150-unit fog circle fills the screen height
@@ -158,8 +158,11 @@ function ringLabel(g, w, h, X, Y, Rp, fu, ring) {
   g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.strokeRect(bx, by, bw, bh);
 }
 
+// The label on Santa's next ring when it is on screen: a repeat rooftop is the one the current ring is on.
+export const nextLabel = (drop, next) => (sameRoof(drop, next) ? 'Santa lands here again' : "Santa's next rooftop");
+
 // s: {w, h, cam: [x, y], self (with role, out), ents, drop: {x, y, r} | null, next: {x, y, r} | null, time (ms),
-//     ring: {share: [4], label: {text}} | null, pass: {x, y, suits, from, to} | null, queen: {x, y} | null, overlays: [fn(g, view)],
+//     ring: {share: [4], label: {text}} | null, pass: {x, y, suits, from (null: no lane), to} | null, queen: {x, y} | null, overlays: [fn(g, view)],
 //     goal: 'ring' | 'next' | 'queen' | null, labels: {ring, next, pass, queen} (arrow labels {text, k, w} or null)}
 export function draw(g, s) {
   const { w, h } = s, k = PX_PER_UNIT * (h / 1080), [cx, cy] = s.cam, fu = Math.max(0.8, h / 1080); // fu: font scale as in hud.js
@@ -186,10 +189,12 @@ export function draw(g, s) {
     g.fillStyle = 'rgba(224,168,0,0.10)'; g.beginPath(); g.arc(sx(s.drop.x), sy(s.drop.y), s.drop.r * k, 0, 7); g.fill();
   }
   if (s.next) ring(g, sx(s.next.x), sy(s.next.y), s.next.r * k, '#7a8fa0', true);
-  if (s.pass) { // the stampede lane from the old drop to the new one, and the gate on its 50-unit zone
+  if (s.pass) { // the stampede lane from the old drop to the new one (none on a repeat rooftop), and the gate on its 50-unit zone
     const p = s.pass, X = sx(p.x), Y = sy(p.y), u = 6 * k;
-    g.save(); g.setLineDash([18, 14]); g.lineWidth = 3; g.strokeStyle = 'rgba(123,79,201,0.55)';
-    g.beginPath(); g.moveTo(sx(p.from.x), sy(p.from.y)); g.lineTo(sx(p.to.x), sy(p.to.y)); g.stroke(); g.restore();
+    if (p.from) {
+      g.save(); g.setLineDash([18, 14]); g.lineWidth = 3; g.strokeStyle = 'rgba(123,79,201,0.55)';
+      g.beginPath(); g.moveTo(sx(p.from.x), sy(p.from.y)); g.lineTo(sx(p.to.x), sy(p.to.y)); g.stroke(); g.restore();
+    }
     g.fillStyle = 'rgba(123,79,201,0.12)'; g.strokeStyle = PASS_COLOR; g.lineWidth = 2;
     g.beginPath(); g.arc(X, Y, RULES.pass * k, 0, 7); g.fill(); g.stroke();
     g.fillStyle = PASS_COLOR; g.strokeStyle = '#fff';
@@ -235,7 +240,7 @@ export function draw(g, s) {
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
   if (s.drop && lab.ring && far(s.drop, view)) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#e0a800', lab.ring, placed, s.goal === 'ring', s.time);
   if (s.next) { // its arrow only when it is the goal
-    if (!far(s.next, view)) { g.font = `600 ${Math.round(14 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#4b6070'; g.fillText("Santa's next rooftop", sx(s.next.x), sy(s.next.y)); }
+    if (!far(s.next, view)) { g.font = `600 ${Math.round(14 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#4b6070'; g.fillText(nextLabel(s.drop, s.next), sx(s.next.x), sy(s.next.y)); }
     else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time);
   }
   // the gate fades into the fog from FOG_NEAR, well inside the screen's half height

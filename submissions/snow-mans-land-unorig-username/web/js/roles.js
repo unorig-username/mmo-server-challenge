@@ -40,12 +40,13 @@ export function decodeFlags(flags, lastRole = ROLE.ELF, lastRoof = false) {
 }
 
 // The Yeti Pass spot for a period: midpoint of the previous (from) and current (to) Supply Drop. Null before the first drop.
-// A drop under 1,000 units from the last is on the same rooftop: then from is the middle of the world (royal.rs on_jump).
+// A drop under 1,000 units from the last is on the same rooftop: then the midpoint is taken from the middle of the
+// world (royal.rs on_jump) and from is null, as there is no stampede lane to draw.
+export const sameRoof = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2 < 1000 * 1000;
 export function passAt(forecast, period) {
   if (period <= 0) return null;
-  const b = forecast.at(period), prev = forecast.at(period - 1), dx = b.x - prev.x, dy = b.y - prev.y;
-  const a = dx * dx + dy * dy < 1000 * 1000 ? { x: 5000, y: 5000 } : prev;
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, from: a, to: b };
+  const b = forecast.at(period), prev = forecast.at(period - 1), same = sameRoof(b, prev), a = same ? { x: 5000, y: 5000 } : prev;
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, from: same ? null : prev, to: b };
 }
 
 export function unpackMeters(v) {
