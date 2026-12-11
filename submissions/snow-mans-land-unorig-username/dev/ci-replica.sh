@@ -76,14 +76,14 @@ if [ -n "$parse_log" ]; then
   checklist "$@"
   exit 0
 fi
-docker run --rm -v sml-target:/t:ro ubuntu:24.04 test -x /t/release/tide-bot ||
+docker run --rm -v "${SML_TARGET:-sml-target}":/t:ro ubuntu:24.04 test -x /t/release/tide-bot ||
   fail "no tide-bot in the sml-target volume: run dev/build-tools.sh"
 
 # "Start a clean Ubuntu 24.04 box". CI mounts the checkout writable at /repo; we copy in the files a
 # commit would hold instead, so no build output lands in the worktree. tide-bot stays outside /repo.
 echo "starting a clean ubuntu:24.04 box: $box"
 docker run -d --name "$box" --cpuset-cpus=0-3 --network host --ulimit nofile=1000000:1000000 \
-  -v sml-target:/tools:ro ubuntu:24.04 sleep infinity >/dev/null
+  -v "${SML_TARGET:-sml-target}":/tools:ro ubuntu:24.04 sleep infinity >/dev/null
 docker exec "$box" bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl wget git gnupg xz-utils python3 iproute2 procps sudo lsb-release >/dev/null'
 docker exec "$box" useradd -m -u "$(id -u)" -s /bin/bash entrant
 docker exec "$box" install -d -o entrant -g entrant /repo

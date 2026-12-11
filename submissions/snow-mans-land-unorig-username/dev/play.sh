@@ -14,7 +14,7 @@ if ! docker image inspect sml-dev >/dev/null 2>&1; then
   docker build -t sml-dev -f "$here/Dockerfile" "$sub"
 fi
 exec docker run --rm --init --name "${NAME:-sml-play}" -p 8080:8080 --ulimit nofile=1048576:1048576 \
-  -v "$WT:/repo" -v sml-target:/target -v sml-cargo:/home/entrant/.cargo \
+  -v "$WT:/repo" -v "${SML_TARGET:-sml-target}":/target -v sml-cargo:/home/entrant/.cargo \
   -e CARGO_TARGET_DIR=/target -e SEED="$SEED" -e BOT_SECS="$BOT_SECS" -e BOT_COUNT="$BOT_COUNT" -u entrant -w /repo/submissions/snow-mans-land-unorig-username sml-dev bash -c '
 set -euo pipefail
 cargo build --release --locked -p snow-mans-land-server
