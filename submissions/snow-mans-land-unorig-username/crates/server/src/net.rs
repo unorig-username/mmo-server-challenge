@@ -149,11 +149,13 @@ pub struct SendBatch {
     buf: Vec<u8>,
     /// (to, start in buf, len, segments)
     q: Vec<(SocketAddr, usize, usize, u16)>,
+    /// Benchmarks only: `flush` drops the queue as if it had all been sent, with no syscall.
+    pub dry: bool,
 }
 
 impl SendBatch {
     pub fn new() -> Self {
-        SendBatch { buf: Vec::new(), q: Vec::new() }
+        SendBatch { buf: Vec::new(), q: Vec::new(), dry: false }
     }
 
     pub fn push(&mut self, to: SocketAddr, buf: &[u8], segs: u16) {
@@ -167,6 +169,13 @@ impl SendBatch {
         let mut st = SendStats::default();
         let n = self.q.len();
         if n == 0 {
+            return st;
+        }
+        if self.dry {
+            // clear, not replace: the buffers keep their capacity as after a real flush
+            self.q.clear();
+            self.buf.clear();
+            st.sent_msgs = n as u32;
             return st;
         }
         let mut names: Vec<(libc::sockaddr_storage, libc::socklen_t)> = self.q.iter().map(|m| to_storage(m.0)).collect();
@@ -263,5 +272,18 @@ mod tests {
         }
         assert_eq!(got.iter().map(Vec::len).collect::<Vec<_>>(), vec![DGRAM_MAX, DGRAM_MAX, 100, 42]);
         assert!(got[0].iter().all(|&x| x == 1) && got[2].iter().all(|&x| x == 3) && got[3] == [9; 42]);
+    }
+
+    #[test]
+    fn dry_batch_drops_the_queue_unsent() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let tx = bind_ports("127.0.0.1".parse().unwrap(), 0, 1).unwrap().remove(0);
+        let mut b = SendBatch { dry: true, ..SendBatch::new() };
+        b.push(rx.local_addr().unwrap(), &[7; 42], 1);
+        assert_eq!(b.flush(&tx), SendStats { sent_msgs: 1, eagain: 0, other_err: 0 });
+        assert_eq!(b.flush(&tx), SendStats::default(), "the queue is empty");
+        rx.set_nonblocking(true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(rx.recv(&mut [0; 64]).is_err(), "nothing was sent");
     }
 }

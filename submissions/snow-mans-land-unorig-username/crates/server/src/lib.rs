@@ -1,4 +1,6 @@
 pub mod actions;
+#[doc(hidden)]
+pub mod bench;
 pub mod ext;
 pub mod game;
 pub mod names;

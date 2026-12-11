@@ -1,0 +1,114 @@
+//! Offline send-phase harness for `examples/sendbench.rs`: the production join (`tick::apply`), grid
+//! build and per-worker send phase (`tick::send`: vis, packer, net) on a crowd the caller moves. Clients
+//! ack everything sent at once, and datagrams go to one local UDP sink nobody reads, or nowhere when
+//! `send` is off (`SendBatch::dry`).
+
+use crate::net::bind_ports;
+use crate::players::{Players, SLOTS_PER_WORKER};
+use crate::server::{Msg, Net, Session, St};
+use crate::stats::Stats;
+use crate::tick::{self, Game, SendScratch};
+use crate::vis::Membership;
+use std::io;
+use std::net::UdpSocket;
+use std::sync::atomic::Ordering::Relaxed;
+use tide::rng::SplitMix64;
+
+pub use crate::stats::SendSplit;
+
+/// Ports the server binds; worker w owns 2w and 2w + 1.
+const PORTS: u32 = 16;
+
+pub struct Bench {
+    g: Game,
+    sess: Vec<Vec<Session>>,
+    nets: Vec<Net>,
+    members: Membership,
+    scratch: Vec<SendScratch>,
+    stats: Stats,
+    _sink: UdpSocket,
+}
+
+/// One worker's send phase of a tick; `errs` counts `sendmmsg` EAGAIN and other errors.
+pub struct WorkerTick {
+    pub split: SendSplit,
+    pub dgrams: u64,
+    pub bytes: u64,
+    pub errs: u64,
+}
+
+impl Bench {
+    /// `n` players joined on tick 0 through phase 2, each from a uniformly random port of the 16 as the bots
+    /// connect, so the worker slot blocks fill the way the server fills them. Spawn positions are the
+    /// server's; move players with `players` before the first `tick`.
+    pub fn new(n: usize, workers: usize, send: bool, seed: u64) -> io::Result<Bench> {
+        let sink = UdpSocket::bind("127.0.0.1:0")?;
+        let to = sink.local_addr()?;
+        let mut rng = SplitMix64(seed);
+        let mut sess: Vec<Vec<Session>> = (0..workers).map(|_| Vec::new()).collect();
+        for k in 0..n {
+            let port = rng.below(PORTS) as usize;
+            let mut s = Session::new(St::Open, k as u32, to, port % 2, 0, 0);
+            s.inbox.push(Msg::Hello(format!("Snow{}", k % 1000).into_bytes()));
+            sess[port / 2 % workers].push(s);
+        }
+        let (mut g, stats) = (Game::new(Players::new(workers), seed, seed), Stats::default());
+        tick::apply(&mut g, &mut sess.iter_mut().collect::<Vec<_>>(), 0, &stats);
+        let mut nets = Vec::new();
+        for _ in 0..workers {
+            let mut socks = bind_ports(to.ip(), 0, 1)?;
+            socks.extend(bind_ports(to.ip(), 0, 1)?);
+            let mut net = Net::new(socks);
+            net.batches.iter_mut().for_each(|b| b.dry = !send);
+            nets.push(net);
+        }
+        let (members, scratch) = (Membership::new(workers * SLOTS_PER_WORKER), (0..workers).map(|_| SendScratch::default()).collect());
+        Ok(Bench { g, sess, nets, members, scratch, stats, _sink: sink })
+    }
+
+    pub fn players(&mut self) -> &mut Players {
+        &mut self.g.players
+    }
+
+    /// The grid from the current positions, then each worker's send phase in turn, after its clients ack
+    /// everything sent so far.
+    pub fn tick(&mut self, tick: u32) -> Vec<WorkerTick> {
+        self.g.grid.build(&self.g.players, tick);
+        let wpr = self.members.words_per_row();
+        let mut out = Vec::new();
+        for (w, rows) in self.members.worker_rows(self.sess.len()).into_iter().enumerate() {
+            for s in &mut self.sess[w] {
+                s.out.on_ack(s.max_sent + 1);
+            }
+            let split = tick::send(&mut self.nets[w], &self.g, &mut self.sess[w], rows, wpr, w, tick, &mut self.scratch[w], &self.stats);
+            let st = &self.stats;
+            let errs = st.eagain.swap(0, Relaxed) + st.other_err.swap(0, Relaxed);
+            out.push(WorkerTick { split, dgrams: st.tx_pkts.swap(0, Relaxed), bytes: st.tx_bytes.swap(0, Relaxed), errs });
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 400 players within 135 units of each other: each sees the other 399, those within 50 every tick
+    /// and the rest a quarter at a time; the sink and dry runs build the same datagrams.
+    #[test]
+    fn sink_and_dry_runs_match() {
+        let run = |send: bool| {
+            let mut b = Bench::new(400, 2, send, 7).unwrap();
+            let p = b.players();
+            for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
+                (p.x[s], p.y[s]) = (5000.0 + (s % 20) as f32 * 5.0, 5000.0 + (s / 20 % 20) as f32 * 5.0);
+            }
+            (0..8).map(|t| b.tick(t).iter().map(|w| (w.split.records, w.dgrams, w.bytes, w.errs)).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        let (sink, dry) = (run(true), run(false));
+        assert_eq!(sink, dry);
+        let recs: u64 = sink[7].iter().map(|w| w.0).sum();
+        assert!(recs > 400 * 399 / 4 && recs <= 400 * 399, "{recs}");
+        assert!(sink[7].iter().all(|w| w.1 > 0 && w.2 > 0 && w.3 == 0));
+    }
+}

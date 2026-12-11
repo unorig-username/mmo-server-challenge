@@ -124,6 +124,11 @@ pub(crate) struct Net {
 }
 
 impl Net {
+    pub fn new(socks: Vec<UdpSocket>) -> Self {
+        let batches = socks.iter().map(|_| SendBatch::new()).collect();
+        Net { socks, batches, by_addr: HashMap::new(), rng: SplitMix64(entropy()) }
+    }
+
     pub fn close(&mut self, sess: &mut [Session], i: usize, bye: bool) {
         let s = &mut sess[i];
         if bye {
@@ -243,14 +248,15 @@ fn worker(w: usize, sh: &Shared, socks: Vec<UdpSocket>, rows: &mut [u64], wpr: u
     net::pin_current(w);
     // SAFETY: prctl with an integer argument has no memory effects; failure only means coarser sleeps.
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, 1 as libc::c_ulong) };
-    let batches = socks.iter().map(|_| SendBatch::new()).collect();
-    let mut net = Net { socks, batches, by_addr: HashMap::new(), rng: SplitMix64(entropy()) };
+    let mut net = Net::new(socks);
     let mut rb = RecvBatch::new(RECV_BATCH);
     let mut send = tick::SendScratch::default();
     let mut tick = sh.start_tick;
     loop {
-        tick::sleep_until(sh.t0 + (tick - sh.start_tick) as u64 * tick::TICK_NS);
+        let deadline = sh.t0 + (tick - sh.start_tick) as u64 * tick::TICK_NS;
+        tick::sleep_until(deadline);
         let t = tick::now_ns();
+        let late = t.saturating_sub(deadline);
         {
             // SAFETY: phase 1: worker w alone touches its own session table.
             let sess = unsafe { sh.sessions[w].get_mut() };
@@ -271,13 +277,13 @@ fn worker(w: usize, sh: &Shared, socks: Vec<UdpSocket>, rows: &mut [u64], wpr: u
         }
         sh.after_apply.wait();
         let t = tick::now_ns();
-        {
+        let sp = {
             // SAFETY: phase 3: the game is read-only for every worker; worker w alone touches its own
             // session table, and its membership rows are its own `rows` chunk.
             let (g, sess) = unsafe { (sh.game.get(), sh.sessions[w].get_mut()) };
-            tick::send(&mut net, g, sess, rows, wpr, w, tick, &mut send, &sh.stats);
-        }
-        tick::lap(&sh.stats, 2, t);
+            tick::send(&mut net, g, sess, rows, wpr, w, tick, &mut send, &sh.stats)
+        };
+        sh.stats.send_phase(tick, tick::now_ns() - t, late, &sp);
         tick += 1;
     }
 }

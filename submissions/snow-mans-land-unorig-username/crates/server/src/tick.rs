@@ -13,13 +13,13 @@ use crate::packer::{pack_tick, Hdr};
 use crate::players::{Players, ELF, NEVER, QUEEN, SLOTS_PER_WORKER, YETI};
 use crate::server::{Msg, Net, Session, St};
 use crate::spawn::{spawn, Occupancy};
-use crate::stats::Stats;
+use crate::stats::{SendSplit, Stats};
 use crate::vis::{view, ViewOut};
 use crate::wire;
 use std::sync::atomic::Ordering::Relaxed;
 use tide::core::{core, HotspotPath};
 use tide::map::TerrainMap;
-use tide::proto::C_USE;
+use tide::proto::{C_USE, STATE_RECORD};
 use tide::rng::SplitMix64;
 
 pub const TICK_NS: u64 = 50_000_000;
@@ -76,7 +76,7 @@ fn painted(scores: &mut Scores, fresh: &mut u32, old: u8, new: u8) {
 
 pub(crate) struct Game {
     pub players: Players,
-    grid: Grid,
+    pub(crate) grid: Grid,
     occ: Occupancy,
     names: Vec<String>,
     hot: HotspotPath,
@@ -667,10 +667,15 @@ pub(crate) struct SendScratch {
 /// Phase 3 (each worker, its own sessions): HOTSPOT on a period's first tick, LEAVE and INFO from the
 /// visibility pass, the extension pushes due for this player (`ext::due`), then due reliable messages,
 /// STATE records and TICK_END, sent as soon as each client is built (`sendmmsg` every 32 clients).
+/// Returns the phase's time split: the clock is read at the same points for every client every tick, so
+/// it adds a constant cost, not jitter.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u64], wpr: usize, w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) {
+pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u64], wpr: usize, w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) -> SendSplit {
     let p = &g.players;
     let mut built = 0;
+    let mut sp = SendSplit::default();
+    // skipped sessions and a closed client's frames count toward the next client's view
+    let mut t = now_ns();
     for i in 0..sess.len() {
         let Some(slot) = sess[i].slot.filter(|_| sess[i].st == St::Open) else { continue };
         let s = &mut sess[i];
@@ -684,6 +689,9 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
             g.hotspot(&mut x.frames, tick); // joiners already got this period's in their WELCOME bundle
         }
         view(tick, slot, p, &g.grid, row, &mut x.view);
+        let tv = now_ns();
+        sp.view += tv - t;
+        sp.records += (x.view.records.len() / STATE_RECORD) as u64;
         for ids in x.view.leaves.chunks(LEAVE_IDS) {
             wire::leave(&mut x.frames, tick, ids);
         }
@@ -750,12 +758,19 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
         stats.tx_bytes.fetch_add(x.out.len() as u64, Relaxed);
         stats.tx_pkts.fetch_add(pk.nseg as u64, Relaxed);
         stats.resends.fetch_add(resent as u64, Relaxed);
+        t = now_ns();
+        sp.pack += t - tv;
         built += 1;
         if built % FLUSH_EVERY == 0 {
             flush(net, stats);
+            let tf = now_ns();
+            sp.flush += tf - t;
+            t = tf;
         }
     }
     flush(net, stats);
+    sp.flush += now_ns() - t;
+    sp
 }
 
 fn flush(net: &mut Net, stats: &Stats) {
