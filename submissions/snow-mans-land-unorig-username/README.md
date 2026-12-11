@@ -88,6 +88,10 @@ The browser works all of this out from what it already receives, so it costs no 
   6. Your role's job, such as "Walk into teammates carrying gift boxes: stocking 33/250" or "Hunt enemy Queens (gold halos): 1/3 topples". A conscript Queen gets "Stay near Santa's ring, or press C to keep the crown".
 - **One message at a time:** the banners, the callout and the card share the top of the screen and show one at a time, the round's result first. The enlarged truce map waits until you have been in for 10 s.
 
+**Dropped connection**
+
+If the connection drops, the browser says "Reconnecting..." and tries again after 1 s, 2 s and 4 s, then every 10 s, for up to 2 minutes. Back in, you spawn somewhere new but keep your team and this round's merit ("Welcome back!"). Your role, crown, present and Fresh Tracks do not come back. When nothing has come from the server for 3 s, the browser says so; after 10 s it drops the connection and reconnects. A page reload starts you as a new player.
+
 ## Run it locally
 
 You need Docker for the easy path, or Ubuntu 24.04 for the real one.
@@ -130,7 +134,7 @@ The server logs two kinds of line to stderr. Every 5 s, a stats line: players, t
 
 - **Spawn rule.** Players spawn away from Santa's current ring and from crowds. That is a gameplay rule, allowed by `CORE.md`.
 - **The `flags` byte** carries team, role, whether you are out, and the throw tier and direction. It is game-defined, as `CORE.md` allows. Layout below.
-- **Pushes.** Every extension push (0xA0 to 0xA4) goes to every player, on one code path, whether human or bot. In the 200-player CI-replica run the extension frames are 11.6 to 15.1% of egress. That is high because per-player traffic is small at 200 players. PAINT_WINDOW was about three quarters of the extension bytes, so it now goes every 40 ticks instead of 20; before that, the 200-player share was about 21% (19.5 bytes per player per tick out of about 92). Computed at about 3 KB per player per tick, the roughly 19k-player regime, the halving takes the share from about 0.65%, over our own 0.5% target, to about 0.4%. AIM, TEAM_PICK and CROWN are player inputs. If a player doesn't send them, the server falls back to nearest-enemy targeting, auto-balance and conscript Queens.
+- **Pushes.** Every extension push (0xA0 to 0xA5) goes to every player, on one code path, whether human or bot. In the 200-player CI-replica run the extension frames are 11.6 to 15.1% of egress. That is high because per-player traffic is small at 200 players. PAINT_WINDOW was about three quarters of the extension bytes, so it now goes every 40 ticks instead of 20; before that, the 200-player share was about 21% (19.5 bytes per player per tick out of about 92). Computed at about 3 KB per player per tick, the roughly 19k-player regime, the halving takes the share from about 0.65%, over our own 0.5% target, to about 0.4%. AIM, TEAM_PICK, CROWN and RESUME are player inputs. If a player doesn't send them, the server falls back to nearest-enemy targeting, auto-balance and conscript Queens, and a rejoin is a new player. RESUME_TOKEN is 12 bytes once per join.
 - **Pacing.** Not implemented in this version. The plan is a fixed send slot per client within the tick, to spread egress evenly. Today each client is sent as soon as it is built.
 - **LEAVE radius.** 155, the standard. Nothing non-standard has shipped.
 - **sysctls.** `setup.sh` sets one: `net.core.rmem_max=67108864`, which raises the kernel's receive-buffer cap to 64 MB. The server asks for 16 MiB receive and 1 MiB send per socket.
@@ -161,6 +165,7 @@ The octant is the throw direction rounded to the nearest 45 degrees: 0 is +x, 2 
 | 0xA2 | PAINT_WINDOW | `u32 tick, u16 cx, u16 cy, u8 w, u8 h`, then 3-bit cells (32 x 24 = 288 B) | Every 40 ticks per player, phased by id |
 | 0xA3 | MINIMAP | `u32 tick`, then 50 x 50 regions, 3 bits each (938 B) | Every 400 ticks per player, phased by id |
 | 0xA4 | ROUND_BOARD | `u32 round, u8 n`, then n x (`str name, u8 team, u32 points`), n at most 10 | Every 200 ticks per player, phased by id |
+| 0xA5 | RESUME_TOKEN | `u64 token, u8 restored` | Once in the join bundle (WELCOME, GAME_HELLO, HOTSPOT, RESUME_TOKEN) with `restored` 0; again, with the same token and `restored` 1, after a RESUME that worked |
 
 **GAME_HELLO round fields:** `round_offset` is the current round's first tick and `round_len` its real length, so `round_offset + round_len` is the wipe tick. That is 600 for the warm-up and 6,000 for a later round, until a win cuts it to win + 200 - `round_offset`. A player who joins during a celebration learns the wipe tick from these alone. `round` in ROUND_BOARD counts rounds from 0 (the warm-up); the board is refreshed every 40 ticks and on each wipe tick.
 
@@ -191,6 +196,11 @@ WIN's `y` is win + 200 for an instant win and the wipe tick itself for Snow Day.
 | 0xB2 | AIM | `i16 dx, i16 dy` | Aim offset for the next throw, sent in the same message as USE. The server uses it only if the USE arrives within 20 ticks of the AIM |
 | 0xB3 | TEAM_PICK | `u8 team` | Accepted within 100 ticks of WELCOME, ignored after |
 | 0xB4 | CROWN | empty | Takes your team's crown when it is empty or held by a conscript and you are not out. From the conscript Queen herself it makes her a volunteer. A CROWN with any payload is ignored |
+| 0xB5 | RESUME | `u64 token` | Hands in a RESUME_TOKEN from an earlier connection: brings back its team and merit. See below |
+
+**Resume tokens.** Every player, bot or human, gets an unguessable random token in its join bundle (SipHash, keyed from OS randomness, over a counter). When a player leaves, the server keeps its team, merit and name under the token for 120 s (2,400 ticks), in memory, for at most 4,096 leavers (the oldest go first). A client that rejoins sends RESUME with its old token right after its WELCOME. If the token is good, the server restores the team (a GAME_HELLO says so), the name, and the merit when the round has not changed since the leave; role, crown, present and Fresh Tracks start fresh. The token is spent, and the reply is the new session's own token again with `restored` 1. A token whose player is still connected (the server has not yet seen that connection drop) works too: its merit moves over, and that old session keeps nothing when it leaves. A wrong, spent or expired token is ignored, and the player stays a normal new player.
+
+**Resume and the team-pick window.** RESUME is a team pick that also brings merit back, so it counts only inside the TEAM_PICK window, up to 100 ticks after WELCOME, and is ignored after it (the token stays good). Inside the window, TEAM_PICK and RESUME apply in arrival order and the later one sets the team. The browser sends its title-screen TEAM_PICK first and RESUME second, so a good token's team wins and an expired one leaves the pick standing. The rejoin's HELLO carries the name from the last WELCOME, so INFO sent before the restore shows the same name.
 
 Unknown or malformed extension frames from a client are ignored. There is no ROUND_END frame: the wipe tick comes from GAME_HELLO and WIN's `y`. The round's winner is the `win` byte of the last SCORES when it is set (the first win of a round stands), otherwise the team with the most territory in the last SCORES before the wipe (Snow Day). The truce freezes everything for 200 ticks, so every player gets those final SCORES at least 5 times.
 

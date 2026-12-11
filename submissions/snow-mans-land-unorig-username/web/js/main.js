@@ -14,6 +14,7 @@ import { Throws, SPLAT_R, landing } from './throws.js';
 import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, crownRefusal } from './hud.js';
 import { sound } from './audio.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
+import { Reconnect } from './reconnect.js';
 
 const TICK_MS = 50, HOTSPOT_EVERY = 1200, DIRS = 64, MAX_CATCHUP = 200;
 
@@ -195,14 +196,25 @@ function dispatch(op, view) {
   if (!m) return;
   const w = ctx.world, s = ctx.self;
   switch (op) {
-    case 0x81: // WELCOME
+    case 0x81: { // WELCOME; after a drop, forget the old session's world and hand in its token
+      const back = rc.welcomed(performance.now());
+      if (back) {
+        ctx.handlers[0x83]({ ids: [...w.players.keys()] });
+        ctx.world = new World();
+        sentDir = -1; selfWas = null; mine = null;
+        toast('Reconnected.');
+      }
       s.id = m.id; s.name = m.name; s.x = m.x; s.y = m.y;
       ctx.predictor = new Predictor(m.x, m.y, m.tick);
       localTick = m.tick; lastTickAt = performance.now();
       ctx.serverTick = m.tick; ctx.serverTickAt = lastTickAt;
-      if (chosenTeam !== null) ctx.net.send(enc.teamPick(chosenTeam)); // inside the server's 100-tick window
+      const f = [];
+      if (chosenTeam !== null) f.push(enc.teamPick(chosenTeam)); // inside the server's 100-tick window
+      if (back && token !== null) f.push(enc.resume(token)); // after the pick, so a good token's team wins
+      if (f.length) ctx.net.send(...f);
       hud.arm(m.tick, true); // the first-orders card
       break;
+    }
     case 0xa0: // GAME_HELLO
       ctx.forecast = new HotspotForecast(m.seed);
       s.team = m.yourTeam & 3;
@@ -216,13 +228,17 @@ function dispatch(op, view) {
     case 0x86: ctx.drop = { x: m.x, y: m.y, r: m.radius }; break;
     case 0x87: // TICK_END
       w.onTickEnd(m);
-      ctx.serverTick = m.tick; ctx.serverTickAt = performance.now();
+      ctx.serverTick = m.tick; ctx.serverTickAt = rc.heard = performance.now();
       if (ctx.predictor) {
         const n = ctx.predictor.reconcile(m); // ticks the clock was behind; see predict.js
         lastTickAt = creditTicks(lastTickAt, n, performance.now()); localTick += n;
         const d = decodeFlags(m.flags, s.role); // a throw showing keeps the role and the present, as in world.js
         Object.assign(s, { team: d.team, role: d.role, out: d.out, gift: d.throwing ? s.gift : d.gift });
       }
+      break;
+    case 0xa5: // RESUME_TOKEN: in the join bundle, and again when a RESUME brought your team and merit back
+      token = m.token;
+      if (m.restored) toast('Welcome back! Your team and merit are kept.');
       break;
   }
   ctx.handlers[op]?.(m);
@@ -289,9 +305,26 @@ function frame(now) {
   });
 }
 
-let chosenTeam = null;
+let chosenTeam = null, token = null; // token: the latest RESUME_TOKEN, in memory only, so a reload is a new player
+const rc = new Reconnect();
 const pick = await titleScreen(document.getElementById('title'));
 chosenTeam = pick.team;
-ctx.net = connect(onFrame, () => toast('Disconnected. Reload to rejoin.', 60000));
-ctx.net.send(enc.hello(pick.name));
+// The first join and every try after a drop. A rejoin sends the name from your WELCOME, so INFO matches the restore.
+function join() {
+  rc.opened(performance.now());
+  ctx.net = connect(onFrame, dropped);
+  ctx.net.send(enc.hello(ctx.self.name || pick.name));
+}
+function dropped() {
+  ctx.predictor = null; // no input and no local movement until the next WELCOME
+  const wait = rc.closed(performance.now());
+  if (wait !== null) setTimeout(join, wait);
+}
+const banner = document.getElementById('banner');
+join();
+setInterval(() => { // a timer, not the frame loop: frames stop in a hidden tab
+  const st = rc.status(performance.now());
+  if (banner.textContent !== st.banner) { banner.textContent = st.banner; banner.hidden = !st.banner; }
+  if (st.drop) { ctx.net.close(); dropped(); }
+}, 250);
 requestAnimationFrame(frame);

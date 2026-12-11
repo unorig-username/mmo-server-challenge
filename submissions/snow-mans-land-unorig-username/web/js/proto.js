@@ -110,6 +110,7 @@ export function decode(op, view) {
       for (let i = r.u8(); i > 0; i--) o.rows.push({ name: r.str(), team: r.u8(), points: r.u32() });
       break;
     }
+    case 0xa5: o = { token: r.u64(), restored: r.u8() === 1 }; break; // RESUME_TOKEN; the token is a BigInt
     default: return null;
   }
   r.done();
@@ -138,4 +139,5 @@ export const enc = {
   },
   crown: () => frame(0xb4, 0, () => {}),
   teamPick: (t) => frame(0xb3, 1, (v, p) => v.setUint8(p, t)),
+  resume: (token) => frame(0xb5, 8, (v, p) => v.setBigUint64(p, token, true)),
 };
