@@ -17,6 +17,8 @@ pub struct Players {
     pub ux: Vec<f32>,
     pub uy: Vec<f32>,
     pub move_seq: Vec<u32>,
+    /// Terrain layer (CORE.md -> Terrain); 0 on join.
+    pub layer: Vec<u8>,
     pub last_use: Vec<u32>,
     pub balance: Vec<u64>,
     pub team: Vec<u8>,
@@ -49,6 +51,7 @@ impl Players {
             ux: vec![0.0; n],
             uy: vec![0.0; n],
             move_seq: vec![0; n],
+            layer: vec![0; n],
             last_use: vec![NEVER; n],
             balance: vec![0; n],
             team: vec![0; n],
@@ -82,6 +85,7 @@ impl Players {
         self.ux[slot] = 0.0;
         self.uy[slot] = 0.0;
         self.move_seq[slot] = 0;
+        self.layer[slot] = 0;
         self.last_use[slot] = NEVER;
         self.balance[slot] = 0;
         self.team[slot] = 0;
@@ -163,6 +167,7 @@ mod tests {
         p.ux[s] = 0.5;
         p.uy[s] = 0.5;
         p.move_seq[s] = 9;
+        p.layer[s] = 1;
         p.last_use[s] = 3;
         p.balance[s] = 77;
         p.team[s] = 3;
@@ -180,7 +185,7 @@ mod tests {
         assert!(p.alive[s]);
         assert_eq!(p.id[s], 4);
         assert_eq!((p.x[s], p.y[s], p.ux[s], p.uy[s]), (0.0, 0.0, 0.0, 0.0));
-        assert_eq!(p.move_seq[s], 0);
+        assert_eq!((p.move_seq[s], p.layer[s]), (0, 0));
         assert_eq!(p.last_use[s], NEVER);
         assert_eq!((p.balance[s], p.team[s], p.throw_flags[s], p.throw_until[s]), (0, 0, 0, 0));
         assert_eq!((p.aim[s], p.fresh[s], p.joined[s], p.freed_at[s]), ((0, 0, NEVER), 0, 13, NEVER));

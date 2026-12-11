@@ -29,19 +29,23 @@ pub struct Config {
     pub map: TerrainMap,
 }
 
-/// The map at `path` (--terrain), which must exist and be valid; with no path, terrain.txt in the working
-/// directory (run.sh runs from the entry folder) if there is one, else the open map. Logs which one.
-pub fn load_terrain(path: Option<&str>) -> Result<TerrainMap, String> {
+/// The map at `path` (--terrain), which must exist and be valid; with no path, `default` (main: terrain.txt
+/// in the working directory, and run.sh runs from the entry folder) if it exists, else the open map. Logs which one.
+pub fn load_terrain(path: Option<&str>, default: &str) -> Result<TerrainMap, String> {
     let path = match path {
         Some(p) => p,
-        None if std::path::Path::new("terrain.txt").exists() => "terrain.txt",
+        None if std::path::Path::new(default).exists() => default,
         None => {
-            eprintln!("terrain: no terrain.txt, open map");
+            eprintln!("terrain: no {default}, open map");
             return Ok(TerrainMap::open());
         }
     };
     let m = TerrainMap::load(path)?;
     let s = m.validate().map_err(|e| format!("{path}: invalid map: {}", e.join("; ")))?;
+    // spawns ignore the map and layer 0 walks without it (actions::step)
+    if m.cells.iter().any(|&c| c & 1 == 0) {
+        return Err(format!("{path}: the server supports only maps that allow layer 0 in every cell"));
+    }
     eprintln!("terrain: {path} ({} layers, free {:X}, hotspot {:X}, {} hotspot cells)", s.layers, m.free, m.hot, (0..s.cells).filter(|&i| m.is_hot(i)).count());
     Ok(m)
 }

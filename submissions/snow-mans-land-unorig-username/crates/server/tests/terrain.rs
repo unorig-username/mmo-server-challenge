@@ -23,13 +23,19 @@ fn rooftop_pads() {
 
 #[test]
 fn server_loader() {
-    assert_eq!(load_terrain(Some(MAP)).unwrap(), TerrainMap::load(MAP).unwrap());
-    assert!(load_terrain(Some("no-such-terrain.txt")).is_err(), "a named map must exist");
-    // tests run in crates/server, which has no terrain.txt: the open map
-    assert!(load_terrain(None).unwrap().open);
+    let shipped = TerrainMap::load(MAP).unwrap();
+    assert_eq!(load_terrain(Some(MAP), "no-such-terrain.txt").unwrap(), shipped);
+    assert!(load_terrain(Some("no-such-terrain.txt"), MAP).is_err(), "a named map must exist");
+    // no flag: the default if it exists (run.sh: terrain.txt in the entry folder), else the open map
+    assert_eq!(load_terrain(None, MAP).unwrap(), shipped);
+    assert!(load_terrain(None, "no-such-terrain.txt").unwrap().open);
     let bad = std::env::temp_dir().join(format!("sml-bad-terrain-{}.txt", std::process::id()));
     std::fs::write(&bad, TerrainMap::open().to_text().replace('1', "0")).unwrap();
-    let e = load_terrain(Some(bad.to_str().unwrap())).unwrap_err();
+    let e = load_terrain(Some(bad.to_str().unwrap()), "").unwrap_err();
     std::fs::remove_file(&bad).unwrap();
     assert!(e.contains("invalid map"), "{e}");
+    // valid, but its water cells refuse layer 0, which the server's spawns and layer-0 steps assume
+    let tidepool = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/tidepool_terrain.txt");
+    TerrainMap::load(tidepool).unwrap().validate().unwrap();
+    assert!(load_terrain(Some(tidepool), "").unwrap_err().contains("layer 0 in every cell"));
 }

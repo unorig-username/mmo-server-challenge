@@ -27,6 +27,6 @@ fn main() -> std::io::Result<()> {
             _ => panic!("unknown flag {flag}"),
         }
     }
-    cfg.map = load_terrain(terrain.as_deref()).unwrap_or_else(|e| panic!("terrain: {e}"));
+    cfg.map = load_terrain(terrain.as_deref(), "terrain.txt").unwrap_or_else(|e| panic!("terrain: {e}"));
     run(cfg)
 }

@@ -1,7 +1,8 @@
 //! Pure rules for MOVE, USE and LAYER.
 
 use crate::players::{Players, NEVER};
-use tide::core::{core, step_pos, unit_dir};
+use tide::core::{core, step_pos, step_terrain, unit_dir};
+use tide::map::TerrainMap;
 
 /// A non-finite direction normalizes to (0, 0): stop.
 pub fn apply_move(p: &mut Players, slot: usize, seq: u32, dx: f32, dy: f32) {
@@ -11,10 +12,14 @@ pub fn apply_move(p: &mut Players, slot: usize, seq: u32, dx: f32, dy: f32) {
     p.move_seq[slot] = seq;
 }
 
-pub fn step(p: &mut Players, slots: std::ops::Range<usize>) {
+/// Every cell allows layer 0 (`load_terrain` refuses other maps), so layer 0 needs no map lookup.
+pub fn step(p: &mut Players, map: &TerrainMap, slots: std::ops::Range<usize>) {
     for s in slots {
         if p.alive[s] {
-            let (x, y) = step_pos(p.x[s], p.y[s], p.ux[s], p.uy[s]);
+            let (x, y) = match p.layer[s] {
+                0 => step_pos(p.x[s], p.y[s], p.ux[s], p.uy[s]),
+                l => step_terrain(map, p.x[s], p.y[s], p.ux[s], p.uy[s], l),
+            };
             p.x[s] = x;
             p.y[s] = y;
         }
@@ -38,12 +43,16 @@ pub fn apply_use(p: &mut Players, slot: usize, tick: u32, u: f64) -> UseReply {
     UseReply::Result { outcome: idx as u16, balance: p.balance[slot] }
 }
 
-/// None = no-op (layer 0), Some((opcode, reason)) = REJECT.
-pub fn apply_layer(layer: u8) -> Option<(u8, u8)> {
-    if layer == 0 {
-        None
-    } else {
+/// LAYER (CORE.md -> Terrain): the cell holding the player must allow the layer (else 16, also for
+/// layer >= 4), then the layer must be free (else 17; nothing unlocks a layer). None = switched.
+pub fn apply_layer(p: &mut Players, map: &TerrainMap, slot: usize, layer: u8) -> Option<(u8, u8)> {
+    if !map.allowed_at(p.x[slot], p.y[slot], layer) {
         Some((0x04, 16))
+    } else if !map.is_free(layer) {
+        Some((0x04, 17))
+    } else {
+        p.layer[slot] = layer;
+        None
     }
 }
 
@@ -73,7 +82,7 @@ mod tests {
             let (mut ex, mut ey) = (p.x[s], p.y[s]);
             for _ in 0..50 {
                 (ex, ey) = step_pos(ex, ey, ux, uy);
-                step(&mut p, s..s + 1);
+                step(&mut p, &TerrainMap::open(), s..s + 1);
             }
             assert_eq!((p.x[s].to_bits(), p.y[s].to_bits()), (ex.to_bits(), ey.to_bits()));
             // keep the walker near the middle so clamping stays rare
@@ -90,7 +99,7 @@ mod tests {
             apply_move(&mut p, s, 1, 1.0, 0.0);
             apply_move(&mut p, s, 2, dx, dy);
             let before = (p.x[s], p.y[s]);
-            step(&mut p, s..s + 1);
+            step(&mut p, &TerrainMap::open(), s..s + 1);
             assert_eq!((p.x[s], p.y[s]), before);
         }
     }
@@ -139,10 +148,41 @@ mod tests {
     }
 
     #[test]
-    fn layer_zero_noop_others_reject16() {
-        assert_eq!(apply_layer(0), None);
+    fn layer_open_map_zero_noop_others_reject16() {
+        let (mut p, s) = one();
+        let open = TerrainMap::open();
+        assert_eq!(apply_layer(&mut p, &open, s, 0), None);
         for l in (1..=7).chain([255]) {
-            assert_eq!(apply_layer(l), Some((0x04, 16)));
+            assert_eq!(apply_layer(&mut p, &open, s, l), Some((0x04, 16)));
         }
+        assert_eq!(p.layer[s], 0);
+    }
+
+    /// Cell (1, 0) allows layers 0-2, layer 1 is free and layer 2 locked; every other cell is layer 0 only.
+    #[test]
+    fn layer_checks_cell_then_free_and_confines_steps() {
+        let mut cells = TerrainMap::open().cells;
+        cells[1] = 7;
+        let map = TerrainMap::from_cells(cells).with_layers(3, 2);
+        let (mut p, s) = one();
+        (p.x[s], p.y[s]) = (10.0, 10.0);
+        assert_eq!(apply_layer(&mut p, &map, s, 1), Some((0x04, 16)), "cell (0, 0) has no layer 1");
+        p.x[s] = 30.0;
+        assert_eq!(apply_layer(&mut p, &map, s, 2), Some((0x04, 17)), "locked");
+        assert_eq!(apply_layer(&mut p, &map, s, 3), Some((0x04, 16)), "the map is checked first");
+        assert_eq!(apply_layer(&mut p, &map, s, 4), Some((0x04, 16)));
+        assert_eq!((apply_layer(&mut p, &map, s, 1), p.layer[s]), (None, 1));
+        assert_eq!((apply_layer(&mut p, &map, s, 1), p.layer[s]), (None, 1), "the layer it is on: a no-op");
+        // on layer 1 the walker slides to the cell's edge and stops there, both ways
+        for (dx, want) in [(1.0, 45.0), (-1.0, 25.0)] {
+            apply_move(&mut p, s, 1, dx, 0.0);
+            for _ in 0..10 {
+                step(&mut p, &map, s..s + 1);
+            }
+            assert_eq!((p.x[s], p.y[s]), (want, 10.0));
+        }
+        assert_eq!((apply_layer(&mut p, &map, s, 0), p.layer[s]), (None, 0));
+        step(&mut p, &map, s..s + 1);
+        assert_eq!(p.x[s], 20.0, "back on layer 0 it walks off");
     }
 }

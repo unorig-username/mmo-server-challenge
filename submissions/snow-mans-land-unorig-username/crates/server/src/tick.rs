@@ -263,6 +263,12 @@ impl Game {
         wire::hotspot(out, tick, self.hot.x as f32, self.hot.y as f32, core().hotspot.radius as f32);
     }
 
+    /// The player's own TICK_END: position, flags and terrain layer after this tick.
+    fn tick_end(&self, out: &mut Vec<u8>, slot: usize, tick: u32) {
+        let p = &self.players;
+        wire::tick_end(out, tick, p.move_seq[slot], p.x[slot], p.y[slot], p.flags(slot, tick), p.layer[slot]);
+    }
+
     /// One client message, at the tick boundary; replies go to `out`.
     fn handle(&mut self, w: usize, slot: &mut Option<usize>, m: Msg, tick: u32, out: &mut Vec<u8>) {
         match (m, *slot) {
@@ -312,8 +318,8 @@ impl Game {
                     self.make_queen(s, true);
                 }
             }
-            (Msg::Layer(layer), Some(_)) => {
-                if let Some((op, reason)) = apply_layer(layer) {
+            (Msg::Layer(layer), Some(s)) => {
+                if let Some((op, reason)) = apply_layer(&mut self.players, &self.map, s, layer) {
                     wire::reject(out, op, reason);
                 }
             }
@@ -330,7 +336,7 @@ impl Game {
     fn advance(&mut self, tick: u32) {
         self.royal.target = stocking_target(self.live);
         let n = self.players.alive.len();
-        step(&mut self.players, 0..n);
+        step(&mut self.players, &self.map, 0..n);
         let wipe = self.round.is_end(tick);
         if wipe {
             // the truce froze the scores every client saw last; this tick's footprints open the new round
@@ -739,7 +745,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
         s.max_sent = due.last().map_or(s.max_sent, |d| d.0.max(s.max_sent));
         let rel: Vec<(u32, &[u8])> = due.into_iter().map(|(seq, r)| (seq, s.out.body(r))).collect();
         x.tick_end.clear();
-        wire::tick_end(&mut x.tick_end, tick, p.move_seq[slot], p.x[slot], p.y[slot], p.flags(slot, tick), 0);
+        g.tick_end(&mut x.tick_end, slot, tick);
         x.out.clear();
         let hdr = Hdr { session: s.sid, ack: s.inp.ack(), tick, rel_next: s.out.rel_next() };
         let pk = pack_tick(&mut x.out, &hdr, &rel, &x.view.records, &x.tick_end);
@@ -771,6 +777,8 @@ mod tests {
     use crate::game::{land_tick, paint_cell, throw_flags, Queen, Round, Win, PAINT, SLEIGH_RIDE, SNOWDOWN, STOCKING};
     use crate::grid::cell_of;
     use crate::players::YETI;
+
+    const MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../terrain.txt");
 
     fn game() -> Game {
         Game::new(Players::new(1), 42, 7, TerrainMap::open())
@@ -1956,7 +1964,7 @@ mod tests {
     /// and every drop is on a rooftop pad.
     #[test]
     fn hotspot_follows_map_onto_pads() {
-        let map = crate::load_terrain(Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../terrain.txt"))).unwrap();
+        let map = crate::load_terrain(Some(MAP), "").unwrap();
         let mut g = Game::new(Players::new(1), 42, 7, map.clone());
         let mut want = HotspotPath::new(42, &map);
         let mut out = Vec::new();
@@ -1970,5 +1978,27 @@ mod tests {
             assert_eq!((f(7), f(11)), (want.x as f32, want.y as f32), "period {k}");
             assert!(map.hot_at(want.x, want.y), "period {k} off the pads: ({}, {})", want.x, want.y);
         }
+    }
+
+    /// On the shipped map LAYER 1 is accepted on a rooftop pad (TICK_END then says layer 1, and the player
+    /// can't walk off the pad) and gets REJECT 16 off one; the pads allow no layer 2.
+    #[test]
+    fn layer_1_on_pads_only() {
+        let mut g = Game::new(Players::new(1), 42, 7, crate::load_terrain(Some(MAP), "").unwrap());
+        let (a, b) = (join(&mut g, 0, (2000.0, 2000.0)), join(&mut g, 0, (1000.0, 2000.0)));
+        let mut reject16 = Vec::new();
+        wire::reject(&mut reject16, 0x04, 16);
+        assert_eq!(msg(&mut g, b, Msg::Layer(1), 0), reject16, "off the pads");
+        assert_eq!(msg(&mut g, a, Msg::Layer(2), 0), reject16);
+        assert_eq!(msg(&mut g, a, Msg::Layer(1), 0), Vec::<u8>::new());
+        msg(&mut g, a, Msg::Move(1, 1.0, 0.0), 0);
+        msg(&mut g, b, Msg::Move(1, 1.0, 0.0), 0);
+        run(&mut g, 0..40);
+        let mut te = Vec::new();
+        g.tick_end(&mut te, a, 39);
+        assert_eq!((g.players.x[a], te.last()), (2095.0, Some(&1)), "the pad ends at x = 2100");
+        te.clear();
+        g.tick_end(&mut te, b, 39);
+        assert_eq!((g.players.x[b], te.last()), (1200.0, Some(&0)));
     }
 }
