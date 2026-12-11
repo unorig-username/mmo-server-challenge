@@ -377,6 +377,17 @@ test('Hud: the first-orders card after WELCOME and after Fresh Snowfall, the joi
   assert.equal(slotTop(w.slot, 3360), null);
 });
 
+test('Hud: a GAME_HELLO (the reply to your TEAM_PICK or RESUME) thinks again at the next TICK_END, so the card names your pick from then on, not the team you were first given', () => {
+  const h = new Hud(names);
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
+  h.arm(1500, true);
+  h.think(me({ tick: 1500, x: 4000 })); // WELCOME's tick: still the team the server gave
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
+  h.think(me({ tick: 1502, x: 4000, team: 3 }));
+  assert.deepEqual(slotTop(h.slot, 1502).lines, ["You're an ELF on the Frostbites", "Follow the big arrow to Santa's ring and grab a present"]);
+  assert.match(h.badge.text, /^You: ELF \(Frostbites\)/);
+});
+
 test('Hud: a Snow Day win gets its banner in the team colour; a tie keeps the Christmas Truce in ink', () => {
   const h = new Hud(names), sc = (territory) => ({ ...S0, tick: 6420, win: null, territory, events: [] });
   h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });

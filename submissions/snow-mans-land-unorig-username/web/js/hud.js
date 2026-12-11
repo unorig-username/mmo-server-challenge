@@ -235,6 +235,7 @@ export class Hud {
     this.line = null; this.badge = null; this.lift = null; this.slot = []; this.orders = null; this.joinTick = -Infinity;
   }
   hello(m) {
+    this.thinkAt = -Infinity; // it can move you to another team (a TEAM_PICK or RESUME reply): the card and badge follow at once
     if (m.roundOffset + m.roundLen <= this.start) return; // a late one from before the wipe (a TEAM_PICK reply)
     if (m.roundOffset !== this.start) this.n = m.roundOffset === 0 ? 0 : null; // only the warm-up starts at 0
     this.start = m.roundOffset; this.end = m.roundOffset + m.roundLen; this.targets = m.targets;

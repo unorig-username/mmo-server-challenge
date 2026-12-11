@@ -250,7 +250,7 @@ function dispatch(op, view) {
   if (!m) return;
   const w = ctx.world, s = ctx.self;
   switch (op) {
-    case 0x81: { // WELCOME; after a drop, forget the old session's world and hand in its token
+    case 0x81: { // WELCOME; after a drop, forget the old session's world (join() handed in its token)
       const back = rc.welcomed(performance.now());
       if (back) {
         ctx.handlers[0x83]({ ids: [...w.players.keys()] });
@@ -262,10 +262,6 @@ function dispatch(op, view) {
       ctx.predictor = new Predictor(m.x, m.y, m.tick);
       localTick = m.tick; lastTickAt = performance.now();
       ctx.serverTick = m.tick; ctx.serverTickAt = lastTickAt;
-      const f = [];
-      if (chosenTeam !== null) f.push(enc.teamPick(chosenTeam)); // inside the server's 100-tick window
-      if (back && token !== null) f.push(enc.resume(token)); // after the pick, so a good token's team wins
-      if (f.length) ctx.net.send(...f);
       hud.arm(m.tick, true); // the first-orders card
       break;
     }
@@ -368,10 +364,15 @@ const rc = new Reconnect();
 const pick = await titleScreen(document.getElementById('title'));
 chosenTeam = pick.team;
 // The first join and every try after a drop. A rejoin sends the name from your WELCOME, so INFO matches the restore.
+// The pick and a rejoin's token ride with HELLO: the server takes them in the join's tick, so its first TICK_END already
+// has your team. The token goes after the pick, so a good token's team wins.
 function join() {
   rc.opened(performance.now());
   ctx.net = connect(onFrame, dropped);
-  ctx.net.send(enc.hello(ctx.self.name || pick.name));
+  const f = [enc.hello(ctx.self.name || pick.name)];
+  if (chosenTeam !== null) f.push(enc.teamPick(chosenTeam));
+  if (token !== null) f.push(enc.resume(token));
+  ctx.net.send(...f);
 }
 function dropped() {
   ctx.predictor = null; // no input and no local movement until the next WELCOME
