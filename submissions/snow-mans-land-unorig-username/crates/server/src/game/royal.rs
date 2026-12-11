@@ -26,7 +26,7 @@ pub const MERIT_SUIT: u32 = 50;
 pub const MERIT_DELIVER: u32 = 20;
 /// To the receiving Queen, per present.
 pub const MERIT_COLLECT: u32 = 5;
-/// To the player whose action won the round (not a sleigh, fallen-target or Snow Day win).
+/// To the player whose action won the round (not a sleigh or Snow Day win).
 pub const MERIT_WIN: u32 = 500;
 
 pub const SNOWDOWN: u8 = 0;

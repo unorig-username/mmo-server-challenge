@@ -37,7 +37,7 @@
 //!     x and y = the departing ring's centre.
 //!   - TOPPLE (8): id = the Yeti's player id, team = the Yeti's team in bits 0-1 and the toppled
 //!     Queen's team in bits 4-5, x and y = the Queen's position.
-//!   - WIN (9): id = the player whose action won (0 for a sleigh, lowered-target or Snow Day win), team =
+//!   - WIN (9): id = the player whose action won (0 for a sleigh or Snow Day win), team =
 //!     the winning team, x = the path (0 Snowdown, 1 Stocking, 2 Sleigh, 3 Snow Day, sent on the wipe tick), y = the
 //!     wipe tick's low 16 bits: win + 200 for an instant win, the wipe tick itself for Snow Day.
 //!

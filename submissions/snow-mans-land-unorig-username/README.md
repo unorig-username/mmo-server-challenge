@@ -66,7 +66,7 @@ The first win of a round ends it.
 | Path | Rule |
 |---|---|
 | Snowdown | Your Yetis topple enemy Queens 3 times |
-| Stuffed Stocking | Your stocking reaches the target: max(30, players online / 4) presents, rounded down, so 250 at 1,000 players, sent in SCORES. It wins the moment it is met: at the delivery that reaches it, or, when players leaving lower the target to a stocking already there, at once, before anything else scores that tick (the fullest such team, ties to the lower team, sealed by nobody) |
+| Stuffed Stocking | Your stocking reaches the target: max(30, players online / 4) presents, rounded down, so 250 at 1,000 players, sent in SCORES. It is checked at each delivery: the present that takes the stocking to the target wins, sealed by its carrier. When players leaving lower the target to a stocking already there, that team wins at its next delivery |
 | Sleigh Ride | Each time Santa's ring jumps, the team with the most paint in the ring Santa is leaving gets a sleigh load (a tie gives nobody one). 3 loads in a row win (a load for one team sends every rival back to 0; a tie or an empty ring changes nothing). A jump in a truce or in a round's first 30 s loads nobody, so a full round has at most 5 that count |
 | Snow Day | Nobody has won by the 5-minute cap: the team with the most painted cells wins (a tie, nobody) |
 
@@ -192,7 +192,7 @@ The octant is the throw direction rounded to the nearest 45 degrees: 0 is +x, 2 
 | 5, 6 | Avalanche, Snowmageddon | the thrower | the thrower's team | the landing point |
 | 7 | SLEIGH | the departing period (tick / 1200 - 1) | the team that got the load | the departing ring's centre |
 | 8 | TOPPLE | the Yeti's player id | the Yeti's team in bits 0-1, the toppled Queen's team in bits 4-5 | the Queen's position |
-| 9 | WIN | the player whose action won (0 for a sleigh, a lowered-target Stocking or a Snow Day win) | the winning team | x = path (0 Snowdown, 1 Stocking, 2 Sleigh, 3 Snow Day, sent on the wipe tick), y = the wipe tick's low 16 bits |
+| 9 | WIN | the player whose action won (0 for a sleigh or Snow Day win) | the winning team | x = path (0 Snowdown, 1 Stocking, 2 Sleigh, 3 Snow Day, sent on the wipe tick), y = the wipe tick's low 16 bits |
 
 WIN's `y` is win + 200 for an instant win and the wipe tick itself for Snow Day. To recover the whole tick, take the nearest tick to the SCORES tick `t` with those low bits: `wipe = t + (((y - (t & 0xFFFF) + 0x8000) & 0xFFFF) - 0x8000)`. An instant win's wipe is ahead of `t`; a Snow Day wipe is up to 39 ticks behind it.
 
