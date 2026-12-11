@@ -1,6 +1,6 @@
 //! Per-viewer visibility (spec 6.4): near pass, phased far pass, leaves from the membership bitset.
 
-use crate::grid::{axis, Grid, GRID};
+use crate::grid::{axis, Grid, CELL, GRID};
 use crate::players::{Players, SLOTS_PER_WORKER};
 use std::cell::RefCell;
 
@@ -71,6 +71,18 @@ pub(crate) fn span(v: f32, r: f32) -> std::ops::RangeInclusive<usize> {
     axis(v - r - 0.01)..=axis(v + r + 0.01)
 }
 
+/// The rows of `span(vy, r)`, each with the columns its chord of the radius-`r` circle crosses. Every
+/// point of a row lies at least `dy` from vy (positions are clamped to the world, so a point lies
+/// within its cell), and the chord's radius gets the 0.01 pad too: near a tangent row the chord's
+/// width swings far more than f32 rounding, and 0.01 on r leaves room for it.
+fn chords(vx: f32, vy: f32, r: f32) -> impl Iterator<Item = (usize, std::ops::RangeInclusive<usize>)> {
+    let r2 = (r + 0.01) * (r + 0.01);
+    span(vy, r).map(move |cy| {
+        let dy = (cy as f32 * CELL - vy).max(vy - (cy + 1) as f32 * CELL).max(0.0);
+        (cy, span(vx, (r2 - dy * dy).max(0.0).sqrt()))
+    })
+}
+
 /// Spec 6.4 for one viewer at `tick`. `row` is this viewer's own membership row, the only state written.
 pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], out: &mut ViewOut) {
     out.info.clear();
@@ -83,8 +95,7 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
             seen.resize(row.len(), 0);
         }
         // near pass: every phase within 50; a row of cells is one contiguous range
-        for cy in span(vy, 50.0) {
-            let xs = span(vx, 50.0);
+        for (cy, xs) in chords(vx, vy, 50.0) {
             for i in g.run(cy * GRID + xs.start(), 0).start..g.run(cy * GRID + xs.end(), 3).end {
                 let s = g.slot(i);
                 let (x, y) = g.xy(i);
@@ -103,8 +114,8 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
             }
         }
         // far pass: phase p only, (50, 150]; the viewer is at 0 and skipped
-        for cy in span(vy, VIEW) {
-            for cx in span(vx, VIEW) {
+        for (cy, xs) in chords(vx, vy, VIEW) {
+            for cx in xs {
                 for i in g.run(cy * GRID + cx, ph) {
                     let (x, y) = g.xy(i);
                     let (dx, dy) = (x - vx, y - vy);
@@ -146,6 +157,7 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tide::rng::SplitMix64;
 
     /// Builds the grid, runs `view` and returns the recorded ids in output order.
     fn step(tick: u32, v: usize, p: &Players, g: &mut Grid, m: &mut Membership, out: &mut ViewOut) -> Vec<u32> {
@@ -275,6 +287,80 @@ mod tests {
             step(tick, v, &p, &mut g, &mut m, &mut out);
             assert!(out.info.is_empty() && out.leaves.is_empty(), "tick {tick}");
             assert_eq!(m.row_mut(v), &before[..], "row, tick {tick}");
+        }
+    }
+
+    /// The passes scan only the cells each row's chord crosses: from a cell centre the 150 square loses
+    /// its 4 corner cells, and from near a cell corner the 50 square loses the far corner.
+    #[test]
+    fn chords_clip_the_square_to_the_circle() {
+        let cells = |vx, vy, r| chords(vx, vy, r).map(|(cy, xs)| (cy, *xs.start(), *xs.end())).collect::<Vec<_>>();
+        let mid = (98..=102).map(|cy| (cy, 97, 103));
+        assert_eq!(cells(5025.0, 5025.0, VIEW), [vec![(97, 98, 102)], mid.collect(), vec![(103, 98, 102)]].concat());
+        assert_eq!(cells(5045.0, 5045.0, 50.0), [(99, 100, 101), (100, 99, 101), (101, 99, 101)]);
+    }
+
+    /// The chord clip drops no candidate. Viewers sit on and near cell edges and the world edges; players
+    /// sit where the 50 and 150 circles cross cell edges, one f32 step either side. `view` must record
+    /// exactly what testing every grid member records, in grid order (the order of the unclipped scan).
+    #[test]
+    fn clipped_scan_matches_a_full_scan() {
+        let mut rng = SplitMix64(0xC40D);
+        let mut p = Players::new(2);
+        let mut id = 0u32;
+        let mut add = |p: &mut Players, x: f32, y: f32| {
+            id += 1;
+            let s = p.alloc((id as usize / 4) % 2, id, 0).unwrap();
+            (p.x[s], p.y[s]) = (x.clamp(0.0, 10_000.0), y.clamp(0.0, 10_000.0));
+            s
+        };
+        let mut coord = || {
+            let k = [0, 1, 2, 100, 101, 102, 198, 199, 200][rng.below(9) as usize] as f32;
+            (k * CELL + [0.0, 0.004, -0.004, 0.02, -0.02, 12.5, 25.0, 49.99][rng.below(8) as usize]).clamp(0.0, 10_000.0)
+        };
+        let mut viewers = Vec::new();
+        for _ in 0..32 {
+            let (vx, vy) = (coord(), coord());
+            viewers.push(add(&mut p, vx, vy));
+            let (vx, vy) = (vx as f64, vy as f64);
+            for r in [50.0, 150.0] {
+                let mut on = vec![(vx - r, vy), (vx + r, vy), (vx, vy - r), (vx, vy + r)];
+                for e in (0..=200).map(|k| k as f64 * 50.0) {
+                    if (e - vx).abs() < r {
+                        let h = (r * r - (e - vx).powi(2)).sqrt();
+                        on.extend([(e, vy - h), (e, vy + h)]);
+                    }
+                    if (e - vy).abs() < r {
+                        let h = (r * r - (e - vy).powi(2)).sqrt();
+                        on.extend([(vx - h, e), (vx + h, e)]);
+                    }
+                }
+                for (x, y) in on.into_iter().map(|(x, y)| (x as f32, y as f32)) {
+                    for x in [x.next_down(), x, x.next_up()] {
+                        for y in [y.next_down(), y, y.next_up()] {
+                            add(&mut p, x, y);
+                        }
+                    }
+                }
+            }
+        }
+        let mut g = Grid::new(p.alive.len());
+        let (mut rows, mut out) = (vec![vec![0u64; p.alive.len().div_ceil(64)]; viewers.len()], ViewOut::default());
+        for tick in 0..4 {
+            g.build(&p, tick);
+            let all = g.run(GRID * GRID - 1, 3).end;
+            for (&v, row) in viewers.iter().zip(&mut rows) {
+                view(tick, v, &p, &g, row, &mut out);
+                let d2 = |i: usize| {
+                    let (x, y) = g.xy(i);
+                    let (dx, dy) = (x - p.x[v], y - p.y[v]);
+                    dx * dx + dy * dy
+                };
+                let near = (0..all).filter(|&i| g.slot(i) != v && d2(i) <= NEAR2);
+                let far = (0..all).filter(|&i| g.slot(i) % 4 == tick as usize && d2(i) > NEAR2 && d2(i) <= VIEW2);
+                let want: Vec<u32> = near.chain(far).map(|i| i as u32).collect();
+                assert_eq!(out.records, want, "viewer at ({}, {}), tick {tick}", p.x[v], p.y[v]);
+            }
         }
     }
 
