@@ -131,8 +131,9 @@ mod tests {
 
     /// Every message `send` queues for a fixed scene, in queue order per socket, against the GSO message
     /// count, byte count and FNV-1a hash captured from the build that copied each record three times
-    /// (cda107e). The scene has joins, near and phased far records, multi-segment clients, leaves and
-    /// re-entries, extension pushes (a MINIMAP on tick 1300) and a hotspot tick.
+    /// (cda107e), then recaptured when view began leaving at 150 instead of 155 (more LEAVE and INFO
+    /// for the walkers). The scene has joins, near and phased far records, multi-segment clients, leaves
+    /// and re-entries, extension pushes (a MINIMAP on tick 1300) and a hotspot tick.
     #[test]
     fn fixed_scene_bytes_unchanged() {
         let mut b = Bench::new(300, 2, false, 11).unwrap();
@@ -154,6 +155,6 @@ mod tests {
             }
         }
         assert!(multi > 0, "some clients need more than one segment");
-        assert_eq!((msgs, bytes, h), (4500, 9_483_222, 0xbfdf_9191_4d9e_9656));
+        assert_eq!((msgs, bytes, h), (4500, 9_484_459, 0x3531_fc9a_b13f_c51f));
     }
 }

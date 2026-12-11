@@ -1,5 +1,6 @@
 //! Brute-force oracle for the grid + visibility engine: every checked viewer against every subject,
-//! every tick, using the same f32 squared distances as the engine (CORE.md "Seeing other players").
+//! every tick (CORE.md "What every player sees"). Near is the engine's f32 squared distance; the view
+//! edge is 150 measured the bots' way, the f32 square root of it. We enter and leave view at 150.
 
 use snow_mans_land_server::grid::Grid;
 use snow_mans_land_server::players::Players;
@@ -11,8 +12,6 @@ use tide::rng::SplitMix64;
 const WORLD: f32 = 10_000.0;
 const TICKS: u32 = 400;
 const NEAR2: f32 = 50.0 * 50.0;
-const ENTER2: f32 = 150.0 * 150.0;
-const KEEP2: f32 = 155.0 * 155.0;
 const NEVER: u32 = u32::MAX;
 const NONE: usize = usize::MAX;
 /// Position of a player that is not alive: every comparison with NaN is false, so it is never in range.
@@ -23,6 +22,11 @@ const GROUP: usize = 30;
 fn d2(a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     dx * dx + dy * dy
+}
+
+/// Within 150 as the bots measure it; false for a player who is not alive (NaN).
+fn in_view(a: (f32, f32), b: (f32, f32)) -> bool {
+    d2(a, b).sqrt() <= 150.0
 }
 
 #[derive(Clone, Copy)]
@@ -242,7 +246,7 @@ fn run_world(n: usize, side: f32, sampled: bool, seed: u64) {
             for &lid in &out.leaves {
                 let sid = lid as usize;
                 assert!(pr[sid].member, "{}: LEAVE for a player not in view", ctx(sid));
-                assert!(!(d2(vp, now[sid]) <= KEEP2), "{}: (5) LEAVE while alive within 155", ctx(sid));
+                assert!(!in_view(vp, now[sid]), "{}: (5) LEAVE while alive within 150", ctx(sid));
                 pr[sid].member = false;
                 sim.st.leaves += 1;
             }
@@ -259,7 +263,7 @@ fn run_world(n: usize, side: f32, sampled: bool, seed: u64) {
                 assert_ne!(sid, vid, "{}: (6) self record", ctx(sid));
                 assert_ne!(pr[sid].last_rec, t, "{}: (7) duplicate record", ctx(sid));
                 assert!(pr[sid].member, "{}: (4) record without INFO since the last LEAVE", ctx(sid));
-                assert!(d2(vp, now[sid]) <= KEEP2, "{}: (3) record beyond 155 or for a dead player", ctx(sid));
+                assert!(in_view(vp, now[sid]), "{}: (3) record beyond 150 or for a dead player", ctx(sid));
                 let s = sim.slot_of[sid];
                 assert_eq!(r, wire::record(sid as u32, sim.p.x[s], sim.p.y[s], sim.p.flags(s, t)), "{}: record bytes", ctx(sid));
                 pr[sid].last_rec = t;
@@ -277,12 +281,12 @@ fn run_world(n: usize, side: f32, sampled: bool, seed: u64) {
                     sim.st.coincident += (d == 0.0) as usize;
                     assert_eq!(e.last_rec, t, "{}: (1) no record within 50", ctx(sid));
                 }
-                if d <= ENTER2 && t >= 4 && (1..=4).all(|k| d2(h(k, vid), h(k, sid)) <= ENTER2) {
+                if t >= 4 && (0..=4).all(|k| in_view(h(k, vid), h(k, sid))) {
                     sim.st.window += 1;
                     assert!(e.last_rec != NEVER && e.last_rec + 3 >= t, "{}: (2) within 150 for t-4..t, no record in t-3..t", ctx(sid));
                 }
-                if e.member && t >= 3 && (0..4).all(|k| !(d2(h(k, vid), h(k, sid)) <= KEEP2)) {
-                    panic!("{}: (5) still in view 4 ticks after passing 155 or dying", ctx(sid));
+                if e.member && t >= 3 && (0..4).all(|k| !in_view(h(k, vid), h(k, sid))) {
+                    panic!("{}: (5) still in view 4 ticks after passing 150 or dying", ctx(sid));
                 }
             }
         }

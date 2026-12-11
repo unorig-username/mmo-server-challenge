@@ -5,9 +5,11 @@ use crate::players::{Players, SLOTS_PER_WORKER};
 use std::cell::RefCell;
 
 const NEAR2: f32 = 50.0 * 50.0;
-const ENTER2: f32 = 150.0 * 150.0;
-const KEEP: f32 = 155.0;
-const KEEP2: f32 = KEEP * KEEP;
+/// Players enter and leave view at 150 (CORE allows keeping them to 155).
+const VIEW: f32 = 150.0;
+/// The bots measure `(dx.powi(2) + dy.powi(2)).sqrt()` in f32, which rounds one ulp above 150 * 150 down
+/// to 150.0, so `d2 <= VIEW2` is exactly their "within 150".
+const VIEW2: f32 = (VIEW * VIEW).next_up();
 /// Bits whose index is 0 mod 4; shifted by p it selects phase-p slots (slot % 4 == bit % 4).
 const PHASE0: u64 = 0x1111_1111_1111_1111;
 
@@ -100,22 +102,19 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
                 out.records.push(i as u32);
             }
         }
-        // far pass: phase p only, (50, 155] for members, (50, 150] to enter; the viewer is at 0 and skipped
-        for cy in span(vy, KEEP) {
-            for cx in span(vx, KEEP) {
+        // far pass: phase p only, (50, 150]; the viewer is at 0 and skipped
+        for cy in span(vy, VIEW) {
+            for cx in span(vx, VIEW) {
                 for i in g.run(cy * GRID + cx, ph) {
                     let (x, y) = g.xy(i);
                     let (dx, dy) = (x - vx, y - vy);
                     let d2 = dx * dx + dy * dy;
-                    if d2 <= NEAR2 || d2 > KEEP2 {
+                    if d2 <= NEAR2 || d2 > VIEW2 {
                         continue;
                     }
                     let s = g.slot(i);
                     let (w, b) = (s / 64, 1u64 << (s % 64));
                     if row[w] & b == 0 {
-                        if d2 > ENTER2 {
-                            continue;
-                        }
                         row[w] |= b;
                         out.info.push(s);
                     }
@@ -124,7 +123,7 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
                 }
             }
         }
-        // leaves: phase-p members not seen are beyond 155 or dead. Members and seen bits are only ever
+        // leaves: phase-p members not seen are beyond 150 or dead. Members and seen bits are only ever
         // slots below their worker block's high-water mark, so only those words are scanned (and cleared).
         let mask = PHASE0 << ph;
         for (k, &hi) in p.hi.iter().enumerate() {
@@ -175,33 +174,57 @@ mod tests {
         }
     }
 
-    /// CORE.md: records every tick within 50, enter within 150, keep to 155, leave beyond 155.
+    /// CORE.md: records every tick within 50, enter within 150. We also leave at 150 (CORE allows
+    /// keeping players to 155): a player exactly 150 away is in view, one 150.01 away is not.
     #[test]
-    fn edges_50_150_155() {
+    fn edges_50_150() {
         let mut p = Players::new(1);
         let (mut g, mut m, mut out) = (Grid::new(p.alive.len()), Membership::new(p.alive.len()), ViewOut::default());
         // ids 1..=4 land in slots 1, 2, 3, 0, so id 3 has phase 3 and id 2 (inside 50) has phase 2
-        let [v, _, at150, _] = [(1, 1000.0), (2, 1050.0), (3, 1150.0), (4, 1155.0)].map(|(id, x)| {
+        let [v, _, at150, _] = [(1, 1000.0), (2, 1050.0), (3, 1150.0), (4, 1150.01)].map(|(id, x)| {
             let s = p.alloc(0, id, 0).unwrap();
             (p.x[s], p.y[s]) = (x, 1000.0);
             s
         });
         for tick in 0..12 {
             match tick {
-                4 => p.x[at150] = 1155.0,
-                8 => p.x[at150] = 1155.5,
+                4 => p.x[at150] = 1150.01,
+                8 => p.x[at150] = 1150.0,
                 _ => {}
             }
             let ids = step(tick, v, &p, &mut g, &mut m, &mut out);
-            assert_eq!(ids, if tick == 3 || tick == 7 { vec![2, 3] } else { vec![2] }, "records, tick {tick}");
+            assert_eq!(ids, if tick == 3 || tick == 11 { vec![2, 3] } else { vec![2] }, "records, tick {tick}");
             let info: Vec<u32> = out.info.iter().map(|&s| p.id[s]).collect();
-            assert_eq!(info, match tick { 0 => vec![2], 3 => vec![3], _ => vec![] }, "info, tick {tick}");
-            assert_eq!(out.leaves, if tick == 11 { vec![3] } else { vec![] }, "leaves, tick {tick}");
+            assert_eq!(info, match tick { 0 => vec![2], 3 | 11 => vec![3], _ => vec![] }, "info, tick {tick}");
+            assert_eq!(out.leaves, if tick == 7 { vec![3] } else { vec![] }, "leaves, tick {tick}");
         }
     }
 
+    /// The view edge is the bots' metric: `d2 <= VIEW2` is exactly `d2.sqrt() <= 150.0` in f32 (the bots
+    /// take `(dx.powi(2) + dy.powi(2)).sqrt()`), so a pair the bots put at 150.0 is in view even when its
+    /// squared distance rounds above 150 * 150.
+    #[test]
+    fn view_edge_is_the_bots_metric() {
+        let mut d2 = 22_400f32;
+        while d2 < 22_600.0 {
+            assert_eq!(d2 <= VIEW2, d2.sqrt() <= 150.0, "squared distance {d2}");
+            d2 = d2.next_up();
+        }
+        let mut p = Players::new(1);
+        let (mut g, mut m, mut out) = (Grid::new(p.alive.len()), Membership::new(p.alive.len()), ViewOut::default());
+        let [v, edge] = [(1, (1000.0, 1000.0)), (2, (1150.0, 1000.04))].map(|(id, xy)| {
+            let s = p.alloc(0, id, 0).unwrap();
+            (p.x[s], p.y[s]) = xy;
+            s
+        });
+        let (dx, dy) = (p.x[v] - p.x[edge], p.y[v] - p.y[edge]);
+        assert!(dx * dx + dy * dy > 150.0 * 150.0 && (dx.powi(2) + dy.powi(2)).sqrt() == 150.0);
+        let ids: Vec<u32> = (0..4).flat_map(|t| step(t, v, &p, &mut g, &mut m, &mut out)).collect();
+        assert_eq!(ids, [2]);
+    }
+
     /// Two members high in worker 1's block, above every other slot ever used there: one walks out past
-    /// 155 and one dies on the same phase tick, and both get their LEAVE.
+    /// 150 and one dies on the same phase tick, and both get their LEAVE.
     #[test]
     fn leaves_reach_high_slots_of_a_later_block() {
         let mut p = Players::new(2);
