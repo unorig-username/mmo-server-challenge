@@ -1,6 +1,7 @@
 //! The shipped map, terrain.txt (dev/gen_terrain.py): valid, and nine 7 x 7-cell pads of '3' on '1'.
 
 use snow_mans_land_server::load_terrain;
+use tide::core::HotspotPath;
 use tide::map::TerrainMap;
 
 const MAP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../terrain.txt");
@@ -38,4 +39,50 @@ fn server_loader() {
     let tidepool = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/tidepool_terrain.txt");
     TerrainMap::load(tidepool).unwrap().validate().unwrap();
     assert!(load_terrain(Some(tidepool), "").unwrap_err().contains("layer 0 in every cell"));
+}
+
+/// Seeds 1..=100, periods 1..=60: Santa's ring either stays on its rooftop (a jump that runs off the box
+/// and reflects back onto the same pad) or moves exactly 3,000 units along x or y to the next pad, so the
+/// crowd's transit is axis-aligned or absent. `-- --nocapture` prints the shares beside the open map's.
+#[test]
+fn rooftop_jumps_stay_or_go_one_pad_along_an_axis() {
+    let (roof, open) = (TerrainMap::load(MAP).unwrap(), TerrainMap::open());
+    let pad = |v: f64| ((v - 2000.0) / 3000.0).round() as i32; // pads at 2000, 5000, 8000 -> 0, 1, 2
+    let (mut stays, mut stay_sum, mut stay_max, mut streak, mut longest) = (0u32, 0.0, 0.0f64, 0, 0);
+    let (mut open_full, mut open_short) = (0u32, [0u32; 6]); // shorter open jumps by 500-unit bucket
+    for seed in 1..=100 {
+        let (mut p, mut o) = (HotspotPath::new(seed, &roof), HotspotPath::new(seed, &open));
+        for k in 1..=60 {
+            let (from, ofrom) = ((p.x, p.y), (o.x, o.y));
+            p.advance(&roof);
+            o.advance(&open);
+            let d = (p.x - from.0).hypot(p.y - from.1);
+            let (dc, dr) = (pad(p.x) - pad(from.0), pad(p.y) - pad(from.1));
+            assert!(roof.hot_at(p.x, p.y), "seed {seed} period {k} off the pads: ({}, {})", p.x, p.y);
+            if (dc, dr) == (0, 0) {
+                (stays, stay_sum, stay_max, streak) = (stays + 1, stay_sum + d, stay_max.max(d), streak + 1);
+                longest = longest.max(streak);
+            } else {
+                assert!(dc.abs() + dr.abs() == 1 && (d - 3000.0).abs() < 1e-6, "seed {seed} period {k}: {from:?} -> ({}, {})", p.x, p.y);
+                streak = 0;
+            }
+            let od = (o.x - ofrom.0).hypot(o.y - ofrom.1);
+            if (od - 3000.0).abs() < 1e-6 {
+                open_full += 1;
+            } else {
+                open_short[(od / 500.0) as usize] += 1;
+            }
+            if seed == 42 && k <= 8 {
+                eprintln!("seed 42 period {k}: rooftops ({:.0}, {:.0}) open ({:.0}, {:.0})", p.x, p.y, o.x, o.y);
+            }
+        }
+        streak = 0;
+    }
+    eprintln!(
+        "rooftops: {stays} of 6000 jumps stay on the pad (mean move {:.0}, max {stay_max:.0}), {} go 3,000 along one axis, longest stay {longest} periods",
+        stay_sum / stays as f64,
+        6000 - stays
+    );
+    eprintln!("open map: {open_full} of 6000 jumps are 3,000; shorter (reflected) by 500-unit bucket from 0: {open_short:?}");
+    assert!(stays > 0 && stays < 6000, "both kinds of jump happen");
 }
