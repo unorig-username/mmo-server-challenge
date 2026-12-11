@@ -256,6 +256,7 @@ function dispatch(op, view) {
         ctx.handlers[0x83]({ ids: [...w.players.keys()] });
         ctx.world = new World();
         sentDir = -1; selfWas = null; mine = null;
+        s.lastPick = s.pickedAt = s.outAt = null; // the old session's timers: the director line must not use them
         toast('Reconnected.');
       }
       s.id = m.id; s.name = m.name; s.x = m.x; s.y = m.y;
