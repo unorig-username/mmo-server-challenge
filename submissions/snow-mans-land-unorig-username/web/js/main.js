@@ -289,7 +289,7 @@ function dispatch(op, view) {
       break;
     case 0xa5: // RESUME_TOKEN: in the join bundle, and again when a RESUME brought your team and merit back
       token = m.token;
-      if (m.restored) toast('Welcome back! Your team and merit are kept.');
+      if (m.restored) toast('Welcome back! Team and merit kept; paint points restart.'); // Fresh Tracks are not kept
       break;
   }
   ctx.handlers[op]?.(m);

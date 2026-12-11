@@ -96,7 +96,7 @@ The browser works all of this out from what it already receives, so it costs no 
 
 **Dropped connection**
 
-If the connection drops, the browser says "Reconnecting..." and tries again after 1 s, 2 s and 4 s, then every 10 s, for up to 2 minutes. Back in, you spawn somewhere new but keep your team and this round's merit ("Welcome back!"). Your role, crown, present and Fresh Tracks do not come back. When nothing has come from the server for 3 s, the browser says so; after 10 s it drops the connection and reconnects. A page reload starts you as a new player.
+If the connection drops, the browser says "Reconnecting..." and tries again after 1 s, 2 s and 4 s, then every 10 s, for up to 2 minutes. Back in, you spawn somewhere new but keep your team and this round's merit ("Welcome back! Team and merit kept; paint points restart."). Your role, crown, present and Fresh Tracks do not come back, so your points drop by your paint share. A crown your old session still held empties as soon as you are back. When nothing has come from the server for 3 s, the browser says so; after 10 s it drops the connection and reconnects. A page reload starts you as a new player.
 
 ## Run it locally
 
