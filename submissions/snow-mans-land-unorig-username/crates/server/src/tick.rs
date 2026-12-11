@@ -5,7 +5,7 @@ use crate::ext::{self, due, Event, BOARD, MAX_EVENTS, SLEIGH, TOPPLE, WIN, MINIM
 use crate::game::{
     assign_team, beats, for_each_near, land_tick, landing, leader, nearest_enemy, paint_cell, ranks, ring_leader, stocking_target, team_pick_allowed, throw_flags, Paint, Queen,
     Round, Royal, Scores, Tele, Win, Zone, AIM_FRESH, CONSCRIPT_EVERY, STRAY, DELIVER_RANGE, EFFECT_RANGE, FREEZE_TICKS, MELT_TICKS, MERIT_COLLECT, MERIT_DELIVER, MERIT_FREEZE, MERIT_FREEZE_CARRIER, MERIT_SUIT, MERIT_TOPPLE, MERIT_WIN, MERIT_WRAP, PAINT_CELL,
-    PASS_RANGE, SNOW_DAY, SPLAT_R, TEAMS, THROW_HOLD,
+    PASS_RANGE, SNOW_DAY, SPLAT_R, TEAMS, THROW_HOLD, Kept, Taken, Tokens, TEAM_PICK_WINDOW,
 };
 use crate::grid::Grid;
 use crate::names;
@@ -118,6 +118,7 @@ pub(crate) struct Game {
     pub ext_bytes: u64,
     /// The hotspot period of each team's last stray hand-off (u32::MAX: none yet).
     handed: [u32; TEAMS],
+    tokens: Tokens,
 }
 
 impl Game {
@@ -155,6 +156,7 @@ impl Game {
             near: Vec::new(),
             ext_bytes: 0,
             handed: [u32::MAX; TEAMS],
+            tokens: Tokens::new(n),
         }
     }
 
@@ -163,6 +165,23 @@ impl Game {
         let r = self.round;
         ext::game_hello(out, self.seed, r.end - r.start, r.start, team);
         self.ext_bytes += (out.len() - at) as u64;
+    }
+
+    fn resume_token(&mut self, out: &mut Vec<u8>, s: usize, restored: bool) {
+        let at = out.len();
+        ext::resume_token(out, self.tokens.of(s), restored);
+        self.ext_bytes += (out.len() - at) as u64;
+    }
+
+    /// `s` joins `team` (re-picking her own team keeps a Queen's crown), and a GAME_HELLO says so.
+    fn set_team(&mut self, s: usize, team: u8, out: &mut Vec<u8>) {
+        if team != self.players.team[s] {
+            self.vacate(s);
+        }
+        self.team_n[self.players.team[s] as usize] -= 1;
+        self.team_n[team as usize] += 1;
+        self.players.team[s] = team;
+        self.game_hello(out, team);
     }
 
     /// The SCORES events for `tick`'s window (see `ext`): WIN, TOPPLE, SLEIGH, then big throws, each
@@ -286,6 +305,8 @@ impl Game {
                 wire::welcome(out, id, tick, x, y, &self.names[s]);
                 self.game_hello(out, team);
                 self.hotspot(out, tick);
+                self.tokens.issue(s);
+                self.resume_token(out, s, false);
             }
             (Msg::Move(seq, dx, dy), Some(s)) => apply_move(&mut self.players, s, seq, dx, dy),
             (Msg::Use(seq), Some(s)) => match apply_use(&mut self.players, s, tick, self.rng.f64()) {
@@ -297,14 +318,21 @@ impl Game {
                 UseReply::TooSoon => wire::reject(out, C_USE, 15),
             },
             (Msg::Aim(dx, dy), Some(s)) => self.players.aim[s] = (dx, dy, tick),
-            (Msg::TeamPick(team), Some(s)) if team_pick_allowed(self.players.joined[s], tick, team) => {
-                if team != self.players.team[s] {
-                    self.vacate(s); // re-picking her own team keeps a Queen's crown
+            (Msg::TeamPick(team), Some(s)) if team_pick_allowed(self.players.joined[s], tick, team) => self.set_team(s, team, out),
+            // a team pick that also brings back merit: inside the same window, the later of the two wins
+            (Msg::Resume(token), Some(s)) if token != self.tokens.of(s) && tick.wrapping_sub(self.players.joined[s]) <= TEAM_PICK_WINDOW => {
+                let k = match self.tokens.take(token, tick) {
+                    Some(Taken::Left(k)) => k,
+                    // the old session is still open (its drop not seen yet): its merit moves over
+                    Some(Taken::Live(o)) => Kept { team: self.players.team[o], merit: std::mem::take(&mut self.players.merit[o]), round: self.round.n, name: self.names[o].clone() },
+                    None => return,
+                };
+                if k.round == self.round.n {
+                    self.players.merit[s] = self.players.merit[s].saturating_add(k.merit);
                 }
-                self.team_n[self.players.team[s] as usize] -= 1;
-                self.team_n[team as usize] += 1;
-                self.players.team[s] = team;
-                self.game_hello(out, team);
+                self.names[s] = k.name;
+                self.set_team(s, k.team, out);
+                self.resume_token(out, s, true);
             }
             (Msg::Crown, Some(s)) => {
                 // spec 14.3: an empty or conscript crown, to a player who is not out; a conscript's own makes her a volunteer
@@ -318,7 +346,7 @@ impl Game {
                     wire::reject(out, op, reason);
                 }
             }
-            _ => {} // nothing counts before HELLO (CROWN too), only the first HELLO does, and a bad TEAM_PICK is ignored
+            _ => {} // nothing counts before HELLO (CROWN too), only the first HELLO does, and a bad TEAM_PICK or RESUME is ignored
         }
     }
 
@@ -627,6 +655,8 @@ pub(crate) fn apply(g: &mut Game, workers: &mut [&mut Vec<Session>], tick: u32, 
                         g.team_n[g.players.team[slot] as usize] -= 1;
                         g.players.free(slot, tick);
                         g.live -= 1;
+                        let k = Kept { team: g.players.team[slot], merit: g.players.merit[slot], round: g.round.n, name: std::mem::take(&mut g.names[slot]) };
+                        g.tokens.leave(slot, tick, k);
                     }
                     s.st = St::Free;
                 }
@@ -769,7 +799,7 @@ fn flush(net: &mut Net, stats: &Stats) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{land_tick, paint_cell, throw_flags, Queen, Round, Win, PAINT, SLEIGH_RIDE, SNOWDOWN, STOCKING};
+    use crate::game::{land_tick, paint_cell, throw_flags, Queen, Round, Win, KEEP_TICKS, PAINT, SLEIGH_RIDE, SNOWDOWN, STOCKING};
     use crate::grid::cell_of;
     use crate::players::YETI;
 
@@ -884,6 +914,89 @@ mod tests {
         assert_eq!(g.team_n, [1, 0, 1, 2]);
         let next = join(&mut g, 112, (0.0, 0.0));
         assert_eq!(g.players.team[next], 1);
+    }
+
+    /// The opcodes of the frames in `out`.
+    fn ops(out: &[u8]) -> Vec<u8> {
+        let (mut v, mut at) = (vec![], 0);
+        while at < out.len() {
+            v.push(out[at + 2]);
+            at += 2 + u16::from_le_bytes([out[at], out[at + 1]]) as usize;
+        }
+        v
+    }
+
+    #[test]
+    fn join_bundle_ends_with_a_resume_token() {
+        let mut g = game();
+        let (mut slot, mut out) = (None, vec![]);
+        g.handle(0, &mut slot, Msg::Hello(b"t".to_vec()), 0, &mut out);
+        assert_eq!(ops(&out), [tide::proto::S_WELCOME, ext::GAME_HELLO, tide::proto::S_HOTSPOT, ext::RESUME_TOKEN]);
+        let (s, mut want) = (slot.unwrap(), vec![]);
+        ext::resume_token(&mut want, g.tokens.of(s), false);
+        assert!(out.ends_with(&want) && g.tokens.of(s) != 0);
+    }
+
+    #[test]
+    fn resume_restores_team_merit_and_name() {
+        let mut g = game_at(1000);
+        let a = join_team(&mut g, 1000, (1000.0, 1000.0), 2);
+        (g.players.merit[a], g.names[a]) = (130, "Ann".into());
+        let tok = g.tokens.of(a);
+        leave(&mut g, a, 1001);
+        let b = join(&mut g, 1100, (9000.0, 9000.0));
+        assert_eq!(g.players.team[b], 0);
+        let mut want = vec![];
+        crate::ext::game_hello(&mut want, 42, 6000, 600, 2);
+        crate::ext::resume_token(&mut want, g.tokens.of(b), true);
+        assert_eq!(msg(&mut g, b, Msg::Resume(tok), 1101), want, "GAME_HELLO with the team, then b's own token again");
+        assert_eq!((g.players.team[b], g.players.merit[b], g.names[b].as_str(), g.team_n), (2, 130, "Ann", [0, 0, 1, 0]));
+        assert!(msg(&mut g, b, Msg::Resume(tok), 1102).is_empty(), "spent");
+        // a later TEAM_PICK inside the window still moves her
+        msg(&mut g, b, Msg::TeamPick(1), 1103);
+        assert_eq!((g.players.team[b], g.players.merit[b]), (1, 130));
+    }
+
+    #[test]
+    fn resume_only_in_the_pick_window_and_merit_only_in_its_round() {
+        let mut g = game_at(1000);
+        let a = join_team(&mut g, 1000, (1000.0, 1000.0), 3);
+        g.players.merit[a] = 50;
+        let tok = g.tokens.of(a);
+        leave(&mut g, a, 1000);
+        let b = join(&mut g, 1000, (9000.0, 9000.0));
+        assert!(msg(&mut g, b, Msg::Resume(tok), 1000 + TEAM_PICK_WINDOW + 1).is_empty(), "after the window");
+        assert!(msg(&mut g, b, Msg::Resume(tok ^ 1), 1001).is_empty(), "a wrong token");
+        assert_eq!((g.players.team[b], g.players.merit[b]), (0, 0));
+        // the token survived both; in the next round it brings the team back but not the merit
+        g.round.next();
+        let c = join(&mut g, 1200, (5000.0, 9000.0));
+        assert!(!msg(&mut g, c, Msg::Resume(tok), 1200).is_empty());
+        assert_eq!((g.players.team[c], g.players.merit[c]), (3, 0));
+        // 120 s after a leave the token is gone
+        let d = join(&mut g, 1300, (9000.0, 5000.0));
+        let tok = g.tokens.of(d);
+        leave(&mut g, d, 1300);
+        let e = join(&mut g, 1301 + KEEP_TICKS, (9000.0, 1000.0));
+        assert!(msg(&mut g, e, Msg::Resume(tok), 1301 + KEEP_TICKS).is_empty());
+    }
+
+    #[test]
+    fn resume_from_a_session_not_yet_dropped_moves_its_merit() {
+        let mut g = game_at(1000);
+        let a = join_team(&mut g, 1000, (1000.0, 1000.0), 1);
+        g.players.merit[a] = 70;
+        let tok = g.tokens.of(a);
+        let b = join(&mut g, 1010, (9000.0, 9000.0));
+        let own = g.tokens.of(b);
+        assert!(msg(&mut g, b, Msg::Resume(own), 1011).is_empty(), "her own token does nothing");
+        assert!(!msg(&mut g, b, Msg::Resume(tok), 1011).is_empty());
+        assert_eq!((g.players.team[b], g.players.merit[b], g.players.merit[a], g.team_n), (1, 70, 0, [0, 2, 0, 0]));
+        // the old session's drop keeps nothing, and b's token is unchanged
+        leave(&mut g, a, 1012);
+        let c = join(&mut g, 1013, (5000.0, 9000.0));
+        assert!(msg(&mut g, c, Msg::Resume(tok), 1013).is_empty());
+        assert_eq!(g.tokens.of(b), own);
     }
 
     fn painted_cells(g: &Game) -> Vec<usize> {

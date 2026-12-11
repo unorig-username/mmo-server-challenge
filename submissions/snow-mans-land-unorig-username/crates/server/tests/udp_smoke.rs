@@ -500,7 +500,7 @@ fn next_settled(c: &mut Client, op: u8) -> Vec<u8> {
     }
 }
 
-/// The join bundle is reliable message 1: WELCOME, GAME_HELLO, HOTSPOT. An accepted TEAM_PICK gets a
+/// The join bundle is reliable message 1: WELCOME, GAME_HELLO, HOTSPOT, RESUME_TOKEN. An accepted TEAM_PICK gets a
 /// GAME_HELLO with the new team; SCORES and PAINT_WINDOW then arrive on their phased cadence. The round
 /// fields and the paint follow the WELCOME tick, so a join that a loaded host delays into the warm-up's
 /// truce or past it still passes.
@@ -511,7 +511,8 @@ fn game_hello_follows_welcome_in_seq1() {
     let (mut c, w) = Client::join(port, "painter");
     let seq1 = &c.rel.iter().find(|r| r.0 == 1).expect("WELCOME came in seq 1").1;
     let f = frames(seq1);
-    assert_eq!(f.iter().map(|f| f.0).collect::<Vec<_>>(), [p::S_WELCOME, GAME_HELLO, p::S_HOTSPOT]);
+    assert_eq!(f.iter().map(|f| f.0).collect::<Vec<_>>(), [p::S_WELCOME, GAME_HELLO, p::S_HOTSPOT, ext::RESUME_TOKEN]);
+    assert_eq!((f[3].1.len(), f[3].1[8]), (9, 0), "u64 token, restored 0");
     let (len, off) = round_at(w.tick);
     assert_eq!(game_hello(&f[1].1), (2, SEED, len, off, 30, 3, 3, 12, 4, 0));
     assert_eq!(c.next().0, GAME_HELLO, "the join bundle's, already checked");
@@ -552,4 +553,29 @@ fn game_hello_follows_welcome_in_seq1() {
     let cells = r.rest();
     let v = (cells[i / 8] as u32 | (cells.get(i / 8 + 1).copied().unwrap_or(0) as u32) << 8) >> (i % 8) & 7;
     assert_eq!(v, 3, "the player's own cell, in team 2's stored value");
+}
+
+/// A player who says BYE and joins again on another worker hands in her token: the server answers with a
+/// GAME_HELLO naming her old team, then her new session's token again with `restored` set.
+#[test]
+fn resume_after_bye_restores_the_team() {
+    const TEAM_PICK: u8 = 0xB3;
+    const RESUME: u8 = 0xB5;
+    let port = server(0);
+    let (mut a, _) = Client::join(port, "comeback");
+    let tok = a.next_of(&[ext::RESUME_TOKEN]).1;
+    a.send(TEAM_PICK, &[3]);
+    assert_eq!(game_hello(&a.next_of(&[GAME_HELLO]).1).9, 3);
+    let Client { sock, conn, .. } = &mut a;
+    conn.bye(|d| {
+        let _ = sock.send(d);
+    });
+
+    let (mut b, _) = Client::join(port + 2, "comeback");
+    let own = b.next_of(&[ext::RESUME_TOKEN]).1;
+    assert_ne!(own[..8], tok[..8]);
+    b.send(RESUME, &tok[..8]);
+    assert_eq!(game_hello(&b.next_of(&[GAME_HELLO]).1).9, 3, "her old team");
+    let again = b.next_of(&[ext::RESUME_TOKEN]).1;
+    assert_eq!((&again[..8], again[8]), (&own[..8], 1));
 }
