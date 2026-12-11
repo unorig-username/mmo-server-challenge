@@ -46,7 +46,9 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn new(slots: usize) -> Self {
-        Tokens { key: RandomState::new(), n: 0, slot: vec![0; slots], map: HashMap::new(), left: VecDeque::new() }
+        // sized for every slot live plus KEEP_MAX leavers (and the one a leave adds before expiring): no rehash in a run
+        let (map, left) = (HashMap::with_capacity(slots + KEEP_MAX + 1), VecDeque::with_capacity(KEEP_MAX + 1));
+        Tokens { key: RandomState::new(), n: 0, slot: vec![0; slots], map, left }
     }
 
     /// A new token for the player joining slot `s`.
