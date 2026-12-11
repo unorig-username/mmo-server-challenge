@@ -2001,4 +2001,28 @@ mod tests {
         g.tick_end(&mut te, b, 39);
         assert_eq!((g.players.x[b], te.last()), (1200.0, Some(&0)));
     }
+
+    /// LAYER counts from the tick it is read: 3 units inside a pad's east edge, LAYER 1 with an east MOVE
+    /// stays put that tick (on foot it would step off). Heading north-east it then slides north along the
+    /// edge and stops in the pad's corner, every step bit for bit core::step_terrain's.
+    #[test]
+    fn layer_1_slides_along_pad_edge_like_step_terrain() {
+        use tide::core::{step_terrain, unit_dir};
+        let map = crate::load_terrain(Some(MAP), "").unwrap();
+        let mut g = Game::new(Players::new(1), 42, 7, map.clone());
+        let a = join(&mut g, 0, (2097.0, 2000.0));
+        msg(&mut g, a, Msg::Move(1, 1.0, 0.0), 0);
+        assert_eq!(msg(&mut g, a, Msg::Layer(1), 0), Vec::<u8>::new());
+        run(&mut g, 0..1);
+        assert_eq!((g.players.x[a], g.players.y[a]), (2097.0, 2000.0));
+        msg(&mut g, a, Msg::Move(2, 1.0, 1.0), 1);
+        let (dx, dy) = unit_dir(1.0, 1.0);
+        let mut want = (2097.0f32, 2000.0f32);
+        for t in 1..40 {
+            run(&mut g, t..t + 1);
+            want = step_terrain(&map, want.0, want.1, dx, dy, 1);
+            assert_eq!((g.players.x[a].to_bits(), g.players.y[a].to_bits()), (want.0.to_bits(), want.1.to_bits()), "tick {t}");
+        }
+        assert!(want.0 == 2097.0 && want.1 > 2095.0 && want.1 < 2100.0, "stopped in the corner below y = 2100: {want:?}");
+    }
 }
