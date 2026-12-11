@@ -57,8 +57,10 @@ const RING = 'stroke #fff 3.5', PIP = 'fill #fff', RED_RING = 'stroke #ff2a2a 5'
 test('draw: at a packed ring, plain sprites fold into +N, names thin to the 6 nearest, and one in front of you fades', () => {
   const me = p(1, 5001, 5002, 0), ents = [];
   for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4950 + (i % 20) * 5, 4950 + Math.floor(i / 20) * 5, 1 + (i % 3)));
-  const { texts, alphas } = frame(me, ents);
+  ents[42].flashAt = 990; // (4960, 4960): at the back of a packed cell, just hit
+  const { texts, alphas, ops } = frame(me, ents);
   assert.ok(texts.includes('YOU') && texts.includes('p1'));
+  assert.equal(count(ops, 'fill #fff'), 2, 'the fresh hit never folds: its white body and hat');
   assert.ok(texts.filter((t) => /^\+\d+$/.test(t)).length > 10, 'badges');
   assert.equal(texts.filter((t) => /^p\d{3}$/.test(t)).length, 6, 'names: the 6 nearest within 70');
   assert.ok(alphas.includes(0.35), 'the sprite at (5000, 5005) is drawn over you, faded');
@@ -79,17 +81,28 @@ test('draw: as a Yeti in a packed crowd only the nearest threat keeps the red ri
   ents.push(p(900, 5006, 5005, 1, ROLE.QUEEN), p(901, 4970, 4960.5, 2, ROLE.QUEEN)); // prey: the nearest, and one at the back of a packed cell
   const { texts, ops } = frame(me, ents);
   assert.equal(count(ops, RED_RING), 1);
-  assert.ok(count(ops, RED_PIP) > 0, 'threat pips');
+  assert.equal(count(ops, RED_PIP), count(ops, SPRITE) - 4, 'a pip on every threat drawn (you and 2 Queens aside), none on a folded one');
   assert.deepEqual([count(ops, RING), count(ops, PIP), count(ops, 'fill #ffd23f')], [1, 1, 2], 'Queen 901 in a packed cell: drawn, with a pip');
   assert.ok(count(texts, /^\+\d+$/) > 10, 'threats fold');
   assert.ok(count(ops, SPRITE) < 100, `${count(ops, SPRITE)} sprites drawn`);
 });
 
+test('draw: as a Queen in a packed Elf crowd, enemy Yetis at the back of packed cells never fold', () => {
+  const me = p(1, 5001, 5002, 0, ROLE.QUEEN), ents = [];
+  for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4960 + (i % 20) * 4, 4960 + Math.floor(i / 20) * 4, 1 + (i % 3))); // prey
+  for (let i = 0; i < 25; i++) ents.push(p(600 + i, 4962 + (i % 5) * 16, 4960.5 + Math.floor(i / 5) * 16, 1 + (i % 3), ROLE.YETI)); // threats
+  const { texts, ops } = frame(me, ents);
+  assert.ok(count(texts, /^\+\d+$/) > 10, 'prey folds');
+  assert.deepEqual([count(ops, 'fill #f3f7fa'), count(ops, RED_RING), count(ops, RED_PIP)], [25, 1, 24]);
+});
+
 test('draw: only what is in front of you fades over you: a sprite, its prey mark (not a threat mark), and a badge on you', () => {
   const me = p(1, 5000, 5000, 0, ROLE.QUEEN); // prey in front, prey behind, a threat in front
-  const ents = [p(10, 5000, 5006, 1), p(11, 5002, 4994, 2), p(12, 5003, 5010, 3, ROLE.YETI)];
-  assert.equal(count(frame(me, ents).alphas, 0.35), 3, 'prey 10 and its mark, threat 12');
+  const ents = [p(10, 5000, 5006, 1), p(11, 5002, 4994, 2), p(12, 5003, 5010, 3, ROLE.YETI), p(13, 5017, 5006, 1), p(14, 5000, 5025, 2)];
+  assert.equal(count(frame(me, ents).alphas, 0.35), 3, 'prey 10 and its mark, threat 12; not prey 13 off to the side or 14 far in front');
+  assert.deepEqual(frame(me, [{ ...p(15, 5000, 5006, 1, ROLE.QUEEN), out: true }]).alphas, [0.35, 0.35 * 0.6, 0.35, 1], 'a melted Queen over you');
   const team = Array.from({ length: 12 }, (_, i) => p(20 + i, 4993 + (i % 6) * 2.5, 5009 + Math.floor(i / 6) * 3, 0)); // in your cell, behind you
-  const { texts, alphas } = frame(p(1, 5004, 5014, 0), team);
-  assert.deepEqual([count(texts, '+6'), count(alphas, 0.35)], [1, 1], 'the 6 unnamed fold into a badge on you');
+  const back = Array.from({ length: 12 }, (_, i) => p(40 + i, 4993 + (i % 6) * 2.5, 4980 + Math.floor(i / 6) * 3, 0)); // a pile 30 behind you
+  const { texts, alphas } = frame(p(1, 5004, 5014, 0), [...team, ...back]);
+  assert.deepEqual([count(texts, '+6'), count(texts, '+9'), count(alphas, 0.35)], [1, 1, 1], 'the 6 unnamed fold into a badge on you; the pile behind into one off you');
 });

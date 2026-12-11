@@ -19,14 +19,14 @@ const CALM = 50; // a crowd (over CROWD on screen) lasts until under CALM, so a 
 // Per-frame buffers, reused so draw's own code allocates nothing per player (sort's work array aside).
 const order = [], marks = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
 let crowd = false;
-let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, cx = new Float64Array(0), cy = cx;
-const F = { hide: new Uint8Array(0), nb: 0, bx: cx, by: cx, bn: ci };
+let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, sumX = new Float64Array(0), sumY = sumX;
+const F = { hide: new Uint8Array(0), nb: 0, bx: sumX, by: sumX, bn: ci };
 
-// Heavy overlap: es in depth order (y ascending), keep[i] set for one that always draws (you, named, a threat, a Queen,
-// a fresh hit). In each world-aligned CELL x CELL cell over [x0, x1] x [y0, y1] with more than CAP sprites, the plain
-// ones at the back fold until CAP show (keepers count, and never fold), unless that folds just one (a '+1' hides
-// nothing). Returns F (buffers reused by the next call): hide[i] for a folded sprite, and nb badges, badge j at
-// (bx[j], by[j]), the mean of its bn[j] folded sprites.
+// Heavy overlap: es in depth order (y ascending), keep[i] set for one that always draws (you, named, a threat outside a
+// crowd or a Yeti one in it, a Queen, a fresh hit). In each world-aligned CELL x CELL cell over [x0, x1] x [y0, y1]
+// with more than CAP sprites, the plain ones at the back fold until CAP show (keepers count, and never fold), unless
+// that folds just one (a '+1' hides nothing). Returns F (buffers reused by the next call): hide[i] for a folded
+// sprite, and nb badges, badge j at (bx[j], by[j]), the mean of its bn[j] folded sprites.
 // shortcut: a pile on a cell edge splits across cells and folds late (16 on a corner never fold), upgrade to overlap
 // clustering if ring screenshots show it.
 export function fold(es, keep, x0, y0, x1, y1) {
@@ -34,10 +34,10 @@ export function fold(es, keep, x0, y0, x1, y1) {
   const rows = Math.floor(y1 / CELL) - r0 + 1, cells = cols * rows, n = es.length;
   if (cn.length < cells) {
     [cn, ck, cs] = [0, 0, 0].map(() => new Int32Array(cells));
-    [cx, cy, F.bx, F.by] = [0, 0, 0, 0].map(() => new Float64Array(cells)); F.bn = new Int32Array(cells);
+    [sumX, sumY, F.bx, F.by] = [0, 0, 0, 0].map(() => new Float64Array(cells)); F.bn = new Int32Array(cells);
   }
   if (ci.length < n) { ci = new Int32Array(n * 2); F.hide = new Uint8Array(n * 2); }
-  cn.fill(0, 0, cells); ck.fill(0, 0, cells); cs.fill(0, 0, cells); cx.fill(0, 0, cells); cy.fill(0, 0, cells);
+  cn.fill(0, 0, cells); ck.fill(0, 0, cells); cs.fill(0, 0, cells); sumX.fill(0, 0, cells); sumY.fill(0, 0, cells);
   for (let i = 0; i < n; i++) {
     const c = Math.floor(es[i].x / CELL) - c0, r = Math.floor(es[i].y / CELL) - r0;
     ci[i] = c >= 0 && c < cols && r >= 0 && r < rows ? r * cols + c : -1;
@@ -50,8 +50,8 @@ export function fold(es, keep, x0, y0, x1, y1) {
     if (c < 0 || keep[i]) continue;
     const folds = cn[c] - Math.max(CAP, ck[c]); // plain ones beyond what CAP leaves after the keepers
     if (folds < 2 || cs[c] >= folds) continue;
-    F.hide[i] = 1; cx[c] += es[i].x; cy[c] += es[i].y;
-    if (++cs[c] === folds) { F.bx[F.nb] = cx[c] / folds; F.by[F.nb] = cy[c] / folds; F.bn[F.nb++] = folds; }
+    F.hide[i] = 1; sumX[c] += es[i].x; sumY[c] += es[i].y;
+    if (++cs[c] === folds) { F.bx[F.nb] = sumX[c] / folds; F.by[F.nb] = sumY[c] / folds; F.bn[F.nb++] = folds; }
   }
   return F;
 }
@@ -246,8 +246,8 @@ export function draw(g, s) {
     const e = order[i], m = me && e !== me ? markFor(me, e, Math.hypot(e.x - me.x, e.y - me.y)) : null;
     if (e === me) mi = i;
     marks[i] = m;
-    // a threat with the full ring never folds; in a crowd that is the nearest one, which namedIds names
-    kept[i] = e === me || (m === 'threat' && !crowd) || e.role === ROLE.QUEEN || named.has(e.id) || s.time - e.flashAt < FLASH_MS ? 1 : 0;
+    // threats never fold, but in a crowd a Yeti's threats are most Elves around: those fold all but the nearest (named)
+    kept[i] = e === me || (m === 'threat' && (!crowd || e.role === ROLE.YETI)) || e.role === ROLE.QUEEN || named.has(e.id) || s.time - e.flashAt < FLASH_MS ? 1 : 0;
   }
   const f = fold(order, kept, vx0, vy0, vx1, vy1);
   let youTop = 0;
