@@ -1,5 +1,6 @@
 //! Counters the workers bump, printed as one line every 5 s by a side thread (spec 6.10).
 
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -90,7 +91,8 @@ impl Stats {
     pub fn print_forever(&self) {
         loop {
             std::thread::sleep(EVERY);
-            eprintln!("{}", self.line(EVERY.as_secs_f64()));
+            // not eprintln!: a failed write must not panic, which with panic = "abort" would end the server
+            let _ = writeln!(std::io::stderr(), "{}", self.line(EVERY.as_secs_f64()));
         }
     }
 

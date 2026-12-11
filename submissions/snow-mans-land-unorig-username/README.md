@@ -95,7 +95,7 @@ You need Docker for the easy path, or Ubuntu 24.04 for the real one.
 ```
 ./install.sh          # as root, once: installs the Rust toolchain
 ./setup.sh            # as root: the sysctls below
-./build.sh            # release build of the server
+./build.sh            # release build of the server, for this machine's CPU
 ./run.sh              # UDP server on port 7000 (PORT and HOTSPOT_SEED override)
 ```
 

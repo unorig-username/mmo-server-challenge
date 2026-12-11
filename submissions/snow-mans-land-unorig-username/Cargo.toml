@@ -11,4 +11,5 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 debug = 1
-panic = "unwind"
+# abort, not unwind: about 10% faster visibility in sendbench (perf findings A6); a panic stops the server either way
+panic = "abort"
