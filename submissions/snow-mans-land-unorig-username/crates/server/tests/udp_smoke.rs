@@ -47,11 +47,11 @@ fn ready(port: u16, h: &JoinHandle<std::io::Result<()>>) -> bool {
     false
 }
 
-/// Starts a server; `run` returns early only when a port is taken, so retry on another block.
-fn server(start_tick: u32) -> u16 {
+/// Starts a server on `map`; `run` returns early only when a port is taken, so retry on another block.
+fn server(start_tick: u32, map: TerrainMap) -> u16 {
     for _ in 0..20 {
         let port = next_base();
-        let cfg = Config { bind: "127.0.0.1".parse().unwrap(), port, seed: SEED, workers: 2, start_tick, map: TerrainMap::open() };
+        let cfg = Config { bind: "127.0.0.1".parse().unwrap(), port, seed: SEED, workers: 2, start_tick, map: map.clone() };
         let h = std::thread::spawn(move || run(cfg));
         if ready(port, &h) {
             return port;
@@ -99,12 +99,13 @@ struct TickEnd {
     x: f32,
     y: f32,
     flags: u8,
+    layer: u8,
 }
 
 fn tick_end(b: &[u8]) -> TickEnd {
     let mut r = Rd::new(b);
-    let t = TickEnd { tick: r.u32().unwrap(), seq: r.u32().unwrap(), x: r.f32().unwrap(), y: r.f32().unwrap(), flags: r.u8().unwrap() };
-    assert_eq!((r.u8(), r.done()), (Some(0), true), "TICK_END layer");
+    let t = TickEnd { tick: r.u32().unwrap(), seq: r.u32().unwrap(), x: r.f32().unwrap(), y: r.f32().unwrap(), flags: r.u8().unwrap(), layer: r.u8().unwrap() };
+    assert!(r.done(), "TICK_END length");
     t
 }
 
@@ -207,7 +208,7 @@ impl Client {
 
 #[test]
 fn welcome_hotspot_and_ticks() {
-    let port = server(0);
+    let port = server(0, TerrainMap::open());
     let (mut c, w) = Client::join(port, "tester");
     assert_ne!(w.id, 0);
     assert_eq!(w.name, "tester");
@@ -228,7 +229,9 @@ fn welcome_hotspot_and_ticks() {
         c.pump();
         while let Some((op, b)) = c.frame() {
             if op == p::S_TICK_END {
-                ticks.push(tick_end(&b).tick);
+                let t = tick_end(&b);
+                assert_eq!(t.layer, 0, "the open map has only layer 0");
+                ticks.push(t.tick);
             }
         }
         sleep(Duration::from_millis(1));
@@ -240,7 +243,7 @@ fn welcome_hotspot_and_ticks() {
 
 #[test]
 fn move_advances_5_per_tick() {
-    let port = server(0);
+    let port = server(0, TerrainMap::open());
     let (mut c, w) = Client::join(port, "mover");
     // walk toward the middle so the world edge never clamps
     let dx = if w.x < 5000.0 { 1.0 } else { -1.0 };
@@ -262,7 +265,7 @@ fn move_advances_5_per_tick() {
 
 #[test]
 fn use_result_then_reject15() {
-    let port = server(0);
+    let port = server(0, TerrainMap::open());
     let (mut c, _) = Client::join(port, "user");
     c.send(p::C_USE, &1u32.to_le_bytes());
     let (op, b) = c.next_of(&[p::S_RESULT, p::S_REJECT]);
@@ -285,7 +288,7 @@ fn use_result_then_reject15() {
 fn hostile_team_pick_and_aim_keep_the_client() {
     const AIM: u8 = 0xB2;
     const TEAM_PICK: u8 = 0xB3;
-    let port = server(0);
+    let port = server(0, TerrainMap::open());
     let (mut c, _) = Client::join(port, "rogue");
     c.send(TEAM_PICK, &[255]);
     c.send(TEAM_PICK, &[4]);
@@ -306,9 +309,26 @@ fn hostile_team_pick_and_aim_keep_the_client() {
     assert!(c.conn.is_open());
 }
 
+/// LAYER through the real send path: on a map whose every cell allows layers 0 and 1 (both free), LAYER 1
+/// shows in TICK_END's layer byte, and a later LAYER 0 brings it back to 0.
+#[test]
+fn layer_shows_in_tick_end() {
+    let port = server(0, TerrainMap::from_cells(vec![3; 400 * 400]).with_layers(3, 2));
+    let (mut c, _) = Client::join(port, "roofer");
+    for (seq, layer) in [(1u32, 1u8), (2, 0)] {
+        c.send(p::C_LAYER, &[&seq.to_le_bytes()[..], &[layer]].concat());
+        let shown = (0..40).any(|_| {
+            let (op, b) = c.next_of(&[p::S_TICK_END, p::S_REJECT]);
+            assert_eq!(op, p::S_TICK_END, "LAYER {layer} got REJECT {b:?}");
+            tick_end(&b).layer == layer
+        });
+        assert!(shown, "no TICK_END with layer {layer} within 40 ticks");
+    }
+}
+
 #[test]
 fn malformed_move_gets_bye() {
-    let port = server(0);
+    let port = server(0, TerrainMap::open());
     let (mut c, _) = Client::join(port, "bad");
     c.send(p::C_MOVE, &[0u8; 11]);
     wait_until("BYE", || {
@@ -334,7 +354,7 @@ fn join_on_period_boundary_gets_new_hotspot() {
 /// False when the timing missed the boundary tick, which proves nothing either way.
 fn boundary_attempt() -> bool {
     let every = core().hotspot.every_ticks;
-    let port = server(every - 40);
+    let port = server(every - 40, TerrainMap::open());
     let (mut a, wa) = Client::join(port, "watcher");
     let mut b = Client::open(port + 2); // the other worker's port
     let mut seen = wa.tick;
@@ -403,7 +423,7 @@ impl Watch {
 
 #[test]
 fn two_clients_see_each_other() {
-    let port = server(0);
+    let port = server(0, TerrainMap::open());
     // Spawns are random, so join a crowd at once and walk the closest pair together.
     let mut cs: Vec<Client> = (0..48u16).map(|i| Client::new(port + i % 16)).collect();
     wait_until("48 handshakes", || {
@@ -507,7 +527,7 @@ fn next_settled(c: &mut Client, op: u8) -> Vec<u8> {
 #[test]
 fn game_hello_follows_welcome_in_seq1() {
     const TEAM_PICK: u8 = 0xB3;
-    let port = server(0);
+    let port = server(0, TerrainMap::open());
     let (mut c, w) = Client::join(port, "painter");
     let seq1 = &c.rel.iter().find(|r| r.0 == 1).expect("WELCOME came in seq 1").1;
     let f = frames(seq1);
