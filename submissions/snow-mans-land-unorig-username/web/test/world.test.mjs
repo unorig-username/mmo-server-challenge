@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { World, isSnowman, observe, matchHits } from '../js/world.js';
+import { World, isSnowman, observe, matchHits, interpDelay } from '../js/world.js';
 import { ROLE } from '../js/roles.js';
 
 // Ticks are 50 ms: 5 s idle = 100 ticks, 2 s of motion = 40 ticks.
@@ -55,8 +55,8 @@ test('far_players_interpolate_between_samples', () => {
   w.onState(100, [rec(9, 0, 0)]);
   w.onState(104, [rec(9, 40, 0)]); // a far player: one record every 4 ticks
   w.onTickEnd({ tick: 107 });
-  // far players render 250 ms (5 ticks) behind: 107 - 5 = 102 is halfway
-  const e = w.entities(107).find((q) => q.id === 9);
+  // a record every 4 ticks draws 4.6 ticks behind: 106.6 - 4.6 = 102 is halfway
+  const e = w.entities(106.6).find((q) => q.id === 9);
   assert.ok(Math.abs(e.x - 20) < 1e-9, `x=${e.x}`);
   assert.equal(e.y, 0);
   w.onInfo(9, 'Kai');
@@ -168,4 +168,49 @@ test('drops: a carrier who loses the present as an Elf, not out (a delivery, or 
   w.onState(13, [rec(10, 0, 0, fl(0, 0))]);
   w.onState(14, [rec(11, 0, 0, fl(0, 0))], false);
   assert.deepEqual(w.drops, [], 'out of sight for 9 ticks, or the wipe');
+});
+
+test('interpDelay: max(1.6, cadence EMA + 0.6) ticks, the EMA following the latest record gap in time', () => {
+  assert.equal(interpDelay({ gap: 1, cad: 1, cadAt: 0 }, 9), 1.6);
+  assert.equal(interpDelay({ gap: 4, cad: 4, cadAt: 0 }, 9), 4.6);
+  const e = { gap: 4, cad: 1, cadAt: 10 };
+  assert.equal(interpDelay(e, 10), 1.6, 'no time passed, no change');
+  assert.ok(Math.abs(interpDelay(e, 15) - (1.6 + 3 * (1 - Math.exp(-1)))) < 1e-9, 'one time constant (5 ticks) covers 63% of the way');
+  assert.ok(Math.abs(interpDelay(e, 14) - (1.6 + 3 * (1 - Math.exp(-1)))) < 1e-9, 'render time stepping back changes nothing');
+  assert.ok(Math.abs(interpDelay(e, 100) - 4.6) < 1e-6);
+  // through World: a record every tick draws 1.6 ticks behind, every 4th tick 4.6, a lost record or a re-sighting counts as 4
+  const w = new World();
+  for (let t = 0; t <= 60; t++) w.onState(t, [rec(1, 5 * t), ...(t % 4 ? [] : [rec(2, 5 * t)])]);
+  w.onState(80, [rec(3, 0)]); w.onState(81, [rec(3, 0)]); w.onState(99, [rec(3, 0)]);
+  const at = (t) => Object.fromEntries(w.entities(t).map((q) => [q.id, q.x]));
+  const x = at(60);
+  assert.ok(Math.abs(x[1] - 5 * 58.4) < 1e-3, `near x=${x[1]}`);
+  assert.ok(Math.abs(x[2] - 5 * 55.4) < 1e-9, `far x=${x[2]}`);
+  assert.equal(w.players.get(3).gap, 4);
+});
+
+test('a player crossing 50 units glides: the cadence going 1 -> 4 -> 1 never makes the drawn player jump or step back', () => {
+  const w = new World(), xs = [];
+  for (let t = 0; t <= 200; t++) {
+    if (t < 60 || t > 140 || t % 4 === 0) w.onState(t, [rec(1, 5 * t)]); // near, far (a record every 4th tick), near again
+    for (const f of [0, 1, 2]) xs.push(w.entities(t + f / 3)[0].x); // 60 frames a second
+  }
+  const steps = xs.slice(91).map((x, i) => x - xs[90 + i]); // from tick 30, past the newcomer's catch-up
+  // a steady 5 units a tick is 1.67 a frame; the old fixed 2 / 5 tick delays stepped 15 units back, then 15 forward
+  assert.ok(Math.min(...steps) > 0.6 && Math.max(...steps) < 2.8, `frame steps ${Math.min(...steps)}..${Math.max(...steps)}`);
+});
+
+test('a step over 120 units between two records is drawn as a jump, not a slide', () => {
+  const w = new World(), at = (t) => Object.fromEntries(w.entities(t).map((q) => [q.id, q.x]));
+  w.onState(1, [rec(1, 0), rec(2, 0)]);
+  w.onState(2, [rec(1, 5), rec(2, 5)]);
+  w.onState(3, [rec(1, 126), rec(2, 125)]); // 121 units: a jump; 120: still a slide
+  const x = at(5.5);
+  assert.equal(x[1], 126);
+  assert.ok(x[2] > 5 && x[2] < 125, `x=${x[2]}`);
+  w.onState(4, [rec(1, 131)]);
+  w.onState(5, [rec(1, 136)]);
+  const y = at(6)[1];
+  assert.ok(y > 126 && y < 136, `after the jump it slides again: x=${y}`);
+  assert.equal(isSnowman(w.players.get(1), 5), false, 'the motion state still saw every record');
 });
