@@ -155,3 +155,17 @@ test('a transition seen after more than 8 ticks out of sight is not recorded (it
   w.onState(19, [rec(2, 0, 0, fl(2, 0, 7))]);
   assert.deepEqual(live(), [[1, 18]], 'a gap of 8 counts, 9 does not');
 });
+
+test('drops: a carrier who loses the present as an Elf, not out (a delivery, or a melt); a throw hides it until it ends', () => {
+  const w = new World();
+  w.onState(1, [rec(4, 10, 0, fl(1, 1)), rec(5, 0, 0, fl(2, 1)), rec(6, 0, 0, fl(1, 1)), rec(7, 0, 0, fl(3, 1)), rec(8, 0, 0, fl(1, 1)), rec(9, 0, 0, fl(1, 0))]);
+  assert.deepEqual(w.drops, [], 'first sight');
+  w.onState(2, [rec(4, 15, 5, fl(1, 0)), rec(5, 0, 0, fl(2, 0, 7)), rec(6, 0, 0, fl(1, 2)), rec(7, 0, 0, fl(3, 0, 3)), rec(8, 0, 0, fl(1, 3)), rec(9, 0, 0, fl(1, 0))]);
+  assert.deepEqual(w.drops, [{ team: 1, x: 15, y: 5 }], 'not frozen (it drops the present), suited up, throwing, crowned, or never carrying');
+  w.onState(3, [rec(7, 2, 0, fl(3, 0))]);
+  assert.deepEqual(w.drops, [{ team: 3, x: 2, y: 0 }], 'after the throw, and the last call\'s drops are gone');
+  w.onState(4, [rec(10, 0, 0, fl(0, 1)), rec(11, 0, 0, fl(0, 1))]);
+  w.onState(13, [rec(10, 0, 0, fl(0, 0))]);
+  w.onState(14, [rec(11, 0, 0, fl(0, 0))], false);
+  assert.deepEqual(w.drops, [], 'out of sight for 9 ticks, or the wipe');
+});

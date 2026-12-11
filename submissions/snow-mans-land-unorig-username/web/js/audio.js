@@ -1,16 +1,19 @@
 // Synthesized sounds (WebAudio, no files). Browsers start the context only after a gesture; the title click is one.
-let ac = null;
+// Every voice goes through one master gain, which M (mute) sets to 0; muted, nothing is made at all.
+let ac = null, master = null, muted = false;
+const MASTER = 0.8, NOISE = {}; // NOISE: one buffer per length, made once
 const noise = (len) => {
+  if (NOISE[len]) return NOISE[len];
   const b = ac.createBuffer(1, Math.floor(ac.sampleRate * len), ac.sampleRate), d = b.getChannelData(0);
   for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
-  return b;
+  return (NOISE[len] = b);
 };
 function burst(len, freq, gain, type, sweep) {
   const src = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
   src.buffer = noise(len); f.type = type; f.frequency.setValueAtTime(freq, ac.currentTime);
   if (sweep) f.frequency.exponentialRampToValueAtTime(sweep, ac.currentTime + len);
   g.gain.value = gain;
-  src.connect(f); f.connect(g); g.connect(ac.destination); src.start();
+  src.connect(f); f.connect(g); g.connect(master); src.start();
 }
 // An oscillator sweeping f0 to f1 over len s, starting `at` s from now, decaying from gain.
 function tone(type, f0, f1, len, gain, at = 0) {
@@ -18,9 +21,32 @@ function tone(type, f0, f1, len, gain, at = 0) {
   o.type = type; o.frequency.setValueAtTime(f0, t);
   if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + len);
   g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + len);
-  o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + len);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + len);
 }
-const wake = () => { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); };
+// False when muted; else starts the context (and the master gain) if it is not running.
+const wake = () => {
+  if (muted) return false;
+  if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); master = ac.createGain(); master.gain.value = MASTER; master.connect(ac.destination); }
+  if (ac.state === 'suspended') ac.resume();
+  return true;
+};
+// Sound on or off (on: true mutes); returns whether it is now muted.
+export function mute(on = !muted) {
+  muted = on;
+  if (master) master.gain.value = on ? 0 : MASTER;
+  return muted;
+}
+// Whether one more capped voice may start at t (s) and play len s: at most cap at once, in ends (their end times).
+export const VOICES = 8;
+export function voice(ends, t, len, cap = VOICES) {
+  for (let i = ends.length - 1; i >= 0; i--) if (ends[i] <= t) ends.splice(i, 1);
+  if (ends.length >= cap) return false;
+  ends.push(t + len);
+  return true;
+}
+// The crowd's throw sounds and jingles share VOICES (own ones always play), so a crowd cannot flood the audio graph.
+const playing = [], LEN = { throw: 0.18, splat: 0.25, avalanche: 1.6, jingle: 0.3 };
+const capped = (kind, own) => kind in LEN && !own && !voice(playing, ac.currentTime, LEN[kind]);
 // The announcer's stings (hud.js), one per beat kind: chime notes [Hz, start s].
 const STINGS = {
   topple: [[784, 0], [622.3, 0.12], [523.3, 0.24]], // G5 Eb5 C5: a Queen falls
@@ -31,13 +57,13 @@ const STINGS = {
   win: [[523.3, 0], [659.3, 0.12], [784, 0.24], [1046.5, 0.36]], // C5 E5 G5 C6: a fanfare
 };
 export function sting(kind) {
-  try { wake(); for (const [f, at] of STINGS[kind]) tone('triangle', f, f, 0.45, 0.3, at); } catch { /* no audio is fine */ }
+  try { if (wake()) for (const [f, at] of STINGS[kind]) tone('triangle', f, f, 0.45, 0.3, at); } catch { /* no audio is fine */ }
 }
 // kind: 'throw' | 'splat' | 'avalanche' | 'ping', or a hit you caused: 'freeze' | 'wrap' | 'topple' (played at full volume); vol 0..1 (distance).
-export function sound(kind, vol = 1) {
+// own: your own throw's sound, never capped.
+export function sound(kind, vol = 1, own = false) {
   try {
-    wake();
-    if (!(vol > 0.02)) return;
+    if (!wake() || !(vol > 0.02) || capped(kind, own)) return;
     if (kind === 'throw') burst(0.18, 1800, 0.25 * vol, 'bandpass', 500);
     else if (kind === 'splat') burst(0.25, 700, 0.5 * vol, 'lowpass', 150);
     else if (kind === 'avalanche') { burst(1.6, 400, 0.9 * vol, 'lowpass', 60); burst(1.0, 120, 0.9 * vol, 'lowpass', 40); }
@@ -45,5 +71,12 @@ export function sound(kind, vol = 1) {
     else if (kind === 'wrap') { burst(0.12, 3000, 0.6 * vol, 'bandpass'); tone('sine', 1320, 1320, 0.3, 0.4 * vol); }
     else if (kind === 'ping') { tone('sine', 987.8, 987.8, 0.12, 0.35 * vol); tone('sine', 1318.5, 1318.5, 0.25, 0.35 * vol, 0.1); } // B5 E6
     else if (kind === 'topple') { tone('sine', 160, 50, 0.4, 0.8 * vol); [1046.5, 1318.5, 1568].forEach((f, i) => tone('sine', f, f, 0.6, 0.35 * vol, 0.4 + i * 0.07)); } // bells C6, E6, G6
+  } catch { /* no audio is fine */ }
+}
+// A bell at hz and its octave: a delivery spirit's arrival, or a step of the hit ladder (juice.js); own: never capped.
+export function jingle(hz, vol = 1, own = false) {
+  try {
+    if (!wake() || !(vol > 0.02) || capped('jingle', own)) return;
+    tone('triangle', hz, hz, 0.3, 0.3 * vol); tone('sine', hz * 2, hz * 2, 0.2, 0.12 * vol, 0.03);
   } catch { /* no audio is fine */ }
 }

@@ -10,9 +10,10 @@ import { World, observe, isSnowman, matchHits, ROLE_WINDOW } from './world.js';
 import { draw, pxPerUnit } from './render.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
-import { Throws, SPLAT_R, landing } from './throws.js';
+import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
 import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, crownRefusal } from './hud.js';
-import { sound, sting } from './audio.js';
+import { sound, sting, jingle, mute } from './audio.js';
+import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, SPIRIT_MS, SLEIGH_MS } from './juice.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
 import { Reconnect } from './reconnect.js';
 import { pingKind, addPing, drawPings } from './pings.js';
@@ -49,10 +50,14 @@ const paintCv = Object.assign(document.createElement('canvas'), { width: 400, he
 const paint = new PaintCanvas(paintCv.getContext('2d'));
 const hud = new Hud((id) => (id === ctx.self.id ? ctx.self.name : ctx.world.players.get(id)?.name || ''), sting);
 const estTick = () => ctx.serverTick + (performance.now() - ctx.serverTickAt) / TICK_MS;
-let useSeq = 0, shakeUntil = 0, curStart = null, holding = false, mouse = null, aimWorld = null; // curStart: the round's start at the last TICK_END
+let useSeq = 0, curStart = null, holding = false, mouse = null, aimWorld = null; // curStart: the round's start at the last TICK_END
 let selfWas = null; // your {role, gift, out} at the previous TICK_END, for pop-ups
 // Your latest landing that can still confirm hits: one is enough, since the 20-tick cooldown outlasts the 8-tick window.
 let mine = null, hitSoundTick = -1, toppleAt = -Infinity;
+// payoff juice (juice.js): the camera shake (none under reduced motion), the hit and delivery ladders, and spirits in flight
+const sh = { amp: 0, at: 0 }, combo = { n: 0, at: -Infinity }, chain = { n: 0, at: -Infinity }, spirits = [], still = matchMedia('(prefers-reduced-motion: reduce)');
+const HURT = { 'Frozen 3s': 'freeze', 'Wrapped! Back to Elf': 'wrap', 'Melted! 10s': 'topple' }; // your own pop-ups that shake the screen
+const loud = (x, y) => Math.max(0, 1 - Math.hypot(x - ctx.self.x, y - ctx.self.y) / 300); // a sound's volume by its distance from you
 // TOPPLED! from local detection or your TOPPLE event, whichever comes first (a SCORES covers 40 ticks)
 const toppled = (tick) => { if (tick - toppleAt > 40) { toppleAt = tick; hud.popup('TOPPLED!', performance.now()); } };
 function landed(tick, tier, from, to, aimed) {
@@ -78,9 +83,25 @@ function confirmHits(tick) {
     const e = ctx.world.players.get(h.id);
     if (e) e.flashAt = now;
     hud.hit(mine.tick, h, now);
+    kick(sh, h.kind, now);
     if (h.kind === 'topple') toppled(mine.tick);
   }
-  if (hits.length && tick !== hitSoundTick) { hitSoundTick = tick; sound(hits[0].kind); } // one per tick, whatever the victim count
+  if (hits.length && tick !== hitSoundTick) { hitSoundTick = tick; sound(hits[0].kind); jingle(penta(climb(combo, now)), 0.6, true); } // one per tick, whatever the victim count
+}
+// A present gone from a carrier of `team` at (x, y): with that team's Queen in reach it was delivered (else it melted), and a
+// spirit flies to her. Your team's deliveries jingle as it lands, a step up the ladder each. own: your own delivery.
+function delivered(team, x, y, own = false) {
+  const q = queenFor([...ctx.world.players.values(), ctx.self], team, x, y), now = performance.now();
+  if (!q) return;
+  const p = q.s?.at(-1) ?? q;
+  addSpirit(spirits, [x, y], [p.x, p.y], team, now);
+  if (team === ctx.self.team) { const hz = penta(climb(chain, now)), v = loud(x, y); setTimeout(() => jingle(hz, v, own), SPIRIT_MS); }
+}
+// Santa lifts off from (x, y) with a load for `team`, its loads-th in a row: a spirit rises from the ring to the sleigh,
+// and for your team a jingle a step higher for each load in the streak.
+function lifted(team, x, y, loads) {
+  addSpirit(spirits, [x, y], [x, y - 400], team, performance.now(), SLEIGH_MS);
+  if (team === ctx.self.team) setTimeout(() => jingle(penta(2 * loads), 1, true), SLEIGH_MS);
 }
 const throws = new Throws({
   send: (...f) => ctx.net.send(...f), now: estTick, seq: () => ++useSeq,
@@ -92,11 +113,11 @@ const throws = new Throws({
     const to = landing(from, e.octant, aim), now = performance.now();
     if (isSelf) landed(e.tick, e.tier, from, to, !!aim);
     paint.splat(to[0], to[1], SPLAT_R[e.tier - 1], e.team, e.tick);
-    throws.addFx({ from, to, team: e.team, tier: e.tier, name: ctx.world.players.get(e.id)?.name }, now);
-    const vol = Math.max(0, 1 - Math.hypot(to[0] - ctx.self.x, to[1] - ctx.self.y) / 300);
-    sound('throw', vol * 0.6);
-    setTimeout(() => sound(e.tier >= 5 ? 'avalanche' : 'splat', vol), 350);
-    if (e.tier === 6 && vol > 0.3) shakeUntil = now + 600;
+    const fx = { from, to, team: e.team, tier: e.tier, name: ctx.world.players.get(e.id)?.name }, f = isSelf ? throws.confirm(fx, now) : throws.addFx(fx, now);
+    const vol = loud(to[0], to[1]);
+    if (!f.guessed) sound('throw', vol * 0.6, isSelf); // a guess played it at the key press
+    setTimeout(() => sound(e.tier >= 5 ? 'avalanche' : 'splat', vol, isSelf), Math.max(0, f.t + FLIGHT_MS - now)); // as its ball lands
+    if (e.tier === 6 && vol > 0.3) kick(sh, 'topple', now);
   },
 });
 const last = new Map(); // id -> [x, y, tick] of the previous STATE sample, to fill footprints between samples
@@ -122,15 +143,23 @@ Object.assign(ctx.handlers, {
       last.set(r.id, [r.x, r.y, m.tick]);
       throws.onFlags(r.id, r.flags, m.tick);
     }
+    for (const d of ctx.world.drops) delivered(d.team, d.x, d.y);
     confirmHits(m.tick);
   },
   0x83: (m) => { for (const id of m.ids) last.delete(id); throws.onLeave(m.ids); },
-  0x85: (m) => { throws.onResult(ctx.serverTick + 1); hud.onResult(m); }, // RESULT comes before that tick's TICK_END
+  0x85: (m) => { throws.onResult(ctx.serverTick + 1, m.outcome); hud.onResult(m); }, // RESULT comes before that tick's TICK_END
+  0x88: (m) => { if (m.opcode === 0x03) throws.reject(); }, // a USE too soon: no throw, so your guessed arc goes
   0x87: (m) => {
     throws.onFlags(ctx.self.id, m.flags, m.tick);
     wiped(hud.roll(m.tick));
     const s = ctx.self, cur = { role: s.role, gift: s.gift, out: s.out };
-    if (curStart === null || hud.start === curStart) for (const t of selfPopups(selfWas, cur)) hud.popup(t, performance.now()); // the wipe resets every role: no pop-ups
+    if (curStart === null || hud.start === curStart) { // the wipe resets every role: no pop-ups
+      for (const t of selfPopups(selfWas, cur)) {
+        hud.popup(t, performance.now());
+        if (HURT[t]) kick(sh, HURT[t], performance.now());
+        if (t === 'Delivered!') delivered(s.team, m.x, m.y, true);
+      }
+    }
     if (selfWas && cur.gift && !selfWas.gift) s.meltWarned = false;
     s.pickedAt = pickedAtNext(selfWas, cur, m.tick, s.pickedAt ?? null);
     if (s.pickedAt != null) s.lastPick = s.pickedAt; // the next present comes 200 ticks after it
@@ -142,14 +171,17 @@ Object.assign(ctx.handlers, {
   0xa1: (m) => {
     const near = (id) => { const p = ctx.world.players.get(id)?.s?.at(-1); return p && Math.hypot(p.x - ctx.self.x, p.y - ctx.self.y) <= 150; };
     wiped(hud.onScores(m, performance.now(), ctx.self.id, new Set(m.events.map((e) => e.id).filter(near))));
-    if (m.tick >= hud.start) ctx.scores = m; // not a late one from before the wipe
+    if (m.tick >= hud.start) { // not a late one from before the wipe
+      ctx.scores = m;
+      for (const e of m.events) if (e.kind === 7) lifted(e.team & 3, e.x, e.y, m.loads[e.team & 3]);
+    }
     if (m.events.some((e) => e.kind === 8 && e.id === ctx.self.id)) toppled(m.tick); // shown already if detected locally
   },
   // a window or minimap from before the wipe would repaint the old round
   0xa2: (m) => { wiped(hud.roll(m.tick)); if (m.tick >= hud.start) paint.applyWindow(m); },
   0xa3: (m) => { wiped(hud.roll(m.tick)); if (m.tick >= hud.start) paint.applyMinimap(m); },
   0xa4: (m) => wiped(hud.onBoard(m, ctx.serverTick + 1)), // reliable frames come before their tick's TICK_END
-  0xa6: (m) => { addPing(pings, m, performance.now()); sound('ping', Math.max(0, 1 - Math.hypot(m.x - ctx.self.x, m.y - ctx.self.y) / 300)); }, // ctx.self can lag the server (hidden tab)
+  0xa6: (m) => { addPing(pings, m, performance.now()); sound('ping', loud(m.x, m.y)); }, // ctx.self can lag the server (hidden tab)
 });
 let prevSelf = null;
 ctx.onTick.push((t) => {
@@ -162,6 +194,7 @@ ctx.overlays.push((g, v) => {
   const now = performance.now();
   throws.draw(g, v, now, TEAMS.map((t) => t.color));
   drawPings(g, v, pings, now);
+  drawSpirits(g, v, spirits, now);
   if (mouse && ctx.predictor) {
     // every throw is aimed, and an aimed throw only hits within RULES.effect of you: a faint ring there, and a dashed cursor past it
     const cd = throws.cooldown(), near = !aimWorld || inEffectRange(ctx.self, aimWorld);
@@ -190,6 +223,9 @@ addEventListener('keydown', (e) => { // C: take your team's crown, or keep it as
 addEventListener('keydown', (e) => { // 1-4: a quick-ping to everyone within 150 units; the server takes one per 2 s
   const k = pingKind(e.code);
   if (k && !e.repeat && !typing(e)) ctx.net.send(enc.ping(k));
+});
+addEventListener('keydown', (e) => { // M: sound off or on
+  if (e.key.toLowerCase() === 'm' && !e.repeat && !typing(e)) toast(mute() ? 'Sound off (M)' : 'Sound on (M)', 1500);
 });
 
 let seq = 0, sentDir = -1, localTick = 0, lastTickAt = 0, disp = null, firstSnowmanShown = false;
@@ -295,10 +331,14 @@ function frame(now) {
   if (ctx.predictor && mouse) { // the cursor in world units, then auto-throw while held (throwAt checks the cooldown)
     const k = pxPerUnit(canvas.height);
     aimWorld = [s.x + (mouse[0] - canvas.width / 2) / k, s.y + (mouse[1] - canvas.height / 2) / k];
-    if (holding) throws.throwAt(aimWorld[0], aimWorld[1]);
+    if (holding && throws.throwAt(aimWorld[0], aimWorld[1]) && !s.out) { // your arc and whoosh at once; the server's throw adopts the arc
+      const to = landing([s.x, s.y], 0, aimWorld);
+      throws.guess({ from: [s.x, s.y], to, team: s.team }, now);
+      sound('throw', 0.6 * loud(to[0], to[1]), true);
+    }
   }
   paint.flush();
-  const shake = performance.now() < shakeUntil ? 6 : 0;
+  const shake = still.matches ? 0 : shakeAt(sh, now);
   const renderTick = ctx.serverTick + (now - ctx.serverTickAt) / TICK_MS;
   const period = Math.floor(renderTick / HOTSPOT_EVERY);
   const next = ctx.forecast && ctx.drop ? { ...ctx.forecast.at(period + 1), r: ctx.drop.r } : null;

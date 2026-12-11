@@ -83,19 +83,22 @@ export class World {
     // {id, tick, team, x, y, role, gift (before), out (went out), after (role), hit}: a fixed ring, oldest tick overwritten first
     this.transitions = Array.from({ length: RING }, () => ({ id: 0, tick: -Infinity, team: 0, x: 0, y: 0, role: 0, gift: false, out: false, after: 0, hit: true }));
     this.ringAt = 0;
+    this.drops = []; // {team, x, y}: carriers who lost the present as Elves, not out, in the last onState (delivered, or melted)
   }
   // track: false on the round's wipe, where every Queen and Yeti changes role. A change seen after a gap of more than
-  // SIGHT_GAP ticks happened out of sight, so it is never recorded (it must not count as your hit).
+  // SIGHT_GAP ticks happened out of sight, so it is never recorded (it must not count as your hit), nor is a drop.
   onState(tick, recs, track = true) {
+    this.drops.length = 0;
     for (const r of recs) {
       let e = this.players.get(r.id);
       if (!e) this.players.set(r.id, (e = { id: r.id, name: '', team: 0, flags: 0, role: ROLE.ELF, gift: false, out: false, flashAt: -Infinity }));
       const d = decodeFlags(r.flags, e.role);
-      const gap = e.s ? tick - e.s[e.s.length - 1].t : 0;
-      if (track && gap > 0 && gap <= SIGHT_GAP && ((d.out && !e.out) || d.role !== e.role)) {
+      const gap = e.s ? tick - e.s[e.s.length - 1].t : 0, seen = track && gap > 0 && gap <= SIGHT_GAP;
+      if (seen && ((d.out && !e.out) || d.role !== e.role)) {
         const t = this.transitions[this.ringAt++ % RING];
         Object.assign(t, { id: e.id, tick, team: d.team, x: r.x, y: r.y, role: e.role, gift: e.gift, out: d.out && !e.out, after: d.role, hit: false });
       }
+      if (seen && e.gift && !d.gift && !d.throwing && !d.out && d.role === ROLE.ELF) this.drops.push({ team: d.team, x: r.x, y: r.y });
       Object.assign(e, { team: d.team, flags: r.flags, role: d.role, out: d.out, gift: d.throwing ? e.gift : d.gift });
       observe(e, tick, r.x, r.y);
     }

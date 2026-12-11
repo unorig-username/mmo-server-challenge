@@ -13,7 +13,7 @@ export function titleScreen(root) {
     root.innerHTML = `<div class="card">
       <h1>Snow Man's Land</h1>
       <p class="tag">No man's land? Snow man's land.</p>
-      <p class="how">WASD or arrows: walk. Mouse or Space: throw. <b>C</b>: take the crown.</p>
+      <p class="how">WASD or arrows: walk. Mouse or Space: throw. <b>C</b>: take the crown. <b>M</b>: sound on or off.</p>
       <p class="how"><b>1-4</b>: ping everyone near you: Queen here! · Yeti incoming! · Got a present! · Help!</p>
       <p class="how"><b>QUEEN &gt; ELF &gt; YETI &gt; QUEEN</b></p>
       <ul><li>Queens freeze Elves.</li>
