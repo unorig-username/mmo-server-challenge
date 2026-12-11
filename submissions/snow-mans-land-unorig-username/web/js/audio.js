@@ -33,7 +33,7 @@ const STINGS = {
 export function sting(kind) {
   try { wake(); for (const [f, at] of STINGS[kind]) tone('triangle', f, f, 0.45, 0.3, at); } catch { /* no audio is fine */ }
 }
-// kind: 'throw' | 'splat' | 'avalanche', or a hit you caused: 'freeze' | 'wrap' | 'topple' (played at full volume); vol 0..1 (distance).
+// kind: 'throw' | 'splat' | 'avalanche' | 'ping', or a hit you caused: 'freeze' | 'wrap' | 'topple' (played at full volume); vol 0..1 (distance).
 export function sound(kind, vol = 1) {
   try {
     wake();
@@ -43,6 +43,7 @@ export function sound(kind, vol = 1) {
     else if (kind === 'avalanche') { burst(1.6, 400, 0.9 * vol, 'lowpass', 60); burst(1.0, 120, 0.9 * vol, 'lowpass', 40); }
     else if (kind === 'freeze') { tone('triangle', 1800, 2400, 0.06, 0.5 * vol); burst(0.08, 4000, 0.5 * vol, 'highpass'); }
     else if (kind === 'wrap') { burst(0.12, 3000, 0.6 * vol, 'bandpass'); tone('sine', 1320, 1320, 0.3, 0.4 * vol); }
+    else if (kind === 'ping') { tone('sine', 987.8, 987.8, 0.12, 0.35 * vol); tone('sine', 1318.5, 1318.5, 0.25, 0.35 * vol, 0.1); } // B5 E6
     else if (kind === 'topple') { tone('sine', 160, 50, 0.4, 0.8 * vol); [1046.5, 1318.5, 1568].forEach((f, i) => tone('sine', f, f, 0.6, 0.35 * vol, 0.4 + i * 0.07)); } // bells C6, E6, G6
   } catch { /* no audio is fine */ }
 }

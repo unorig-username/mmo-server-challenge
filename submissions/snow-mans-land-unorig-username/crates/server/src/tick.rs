@@ -3,7 +3,7 @@
 use crate::actions::{apply_layer, apply_move, apply_use, step, UseReply};
 use crate::ext::{self, due, Event, BOARD, MAX_EVENTS, SLEIGH, TOPPLE, WIN, MINIMAP, PAINT_WINDOW, ROUND_BOARD, SCORES, SCORES_EVERY};
 use crate::game::{
-    assign_team, beats, for_each_near, land_tick, landing, leader, nearest_enemy, paint_cell, ranks, ring_leader, stocking_target, team_pick_allowed, throw_flags, Paint, Queen,
+    assign_team, beats, for_each_near, land_tick, landing, leader, nearest_enemy, paint_cell, ping_allowed, ranks, relay, ring_leader, stocking_target, team_pick_allowed, throw_flags, Paint, Queen,
     Round, Royal, Scores, Tele, Win, Zone, AIM_FRESH, CONSCRIPT_EVERY, STRAY, DELIVER_RANGE, EFFECT_RANGE, FREEZE_TICKS, MELT_TICKS, MERIT_COLLECT, MERIT_DELIVER, MERIT_FREEZE, MERIT_FREEZE_CARRIER, MERIT_SUIT, MERIT_TOPPLE, MERIT_WIN, MERIT_WRAP, PAINT_CELL,
     PASS_RANGE, SNOW_DAY, SPLAT_R, TEAMS, THROW_HOLD, Kept, Taken, Tokens, TEAM_PICK_WINDOW,
 };
@@ -119,6 +119,10 @@ pub(crate) struct Game {
     /// The hotspot period of each team's last stray hand-off (u32::MAX: none yet).
     handed: [u32; TEAMS],
     tokens: Tokens,
+    /// This tick's accepted PINGs (pinger slot, kind), then their relays (recipient slot, pinger slot, kind),
+    /// sorted by recipient (`game::pings::relay`).
+    pings: Vec<(usize, u8)>,
+    relays: Vec<(usize, usize, u8)>,
 }
 
 impl Game {
@@ -157,6 +161,8 @@ impl Game {
             ext_bytes: 0,
             handed: [u32::MAX; TEAMS],
             tokens: Tokens::new(n),
+            pings: Vec::new(),
+            relays: Vec::new(),
         }
     }
 
@@ -341,12 +347,16 @@ impl Game {
                     self.make_queen(s, true);
                 }
             }
+            (Msg::Ping(kind), Some(s)) if ping_allowed(self.players.ping_at[s], tick, kind) => {
+                self.players.ping_at[s] = tick;
+                self.pings.push((s, kind));
+            }
             (Msg::Layer(layer), Some(_)) => {
                 if let Some((op, reason)) = apply_layer(layer) {
                     wire::reject(out, op, reason);
                 }
             }
-            _ => {} // nothing counts before HELLO (CROWN too), only the first HELLO does, and a bad TEAM_PICK or RESUME is ignored
+            _ => {} // nothing counts before HELLO (CROWN too), only the first HELLO does, and a bad TEAM_PICK, RESUME or PING is ignored
         }
     }
 
@@ -433,6 +443,14 @@ impl Game {
             self.rank();
         }
         self.grid.encode(&self.players, tick);
+    }
+
+    /// The PINGED frames relayed to `slot` this tick, in ping order.
+    fn pinged(&self, slot: usize, out: &mut Vec<u8>) {
+        let (p, at) = (&self.players, self.relays.partition_point(|r| r.0 < slot));
+        for &(_, s, kind) in self.relays[at..].iter().take_while(|r| r.0 == slot) {
+            ext::pinged(out, p.id[s], kind, p.team[s], p.x[s], p.y[s]);
+        }
     }
 
     fn push_royal(&mut self, tick: u32, e: Event) {
@@ -641,8 +659,9 @@ impl Game {
 }
 
 /// Phase 2 (worker 0 alone): the hotspot period of `tick` first, so a join on a period's first tick gets
-/// the new HOTSPOT; then every worker's leaves and client messages in arrival order; then `advance`; and
-/// every 100 ticks the `[game]` line, handed to the stats thread to print.
+/// the new HOTSPOT; then every worker's leaves and client messages in arrival order; then `advance`; then
+/// the PING relays from this tick's positions; and every 100 ticks the `[game]` line, handed to the stats
+/// thread to print.
 pub(crate) fn apply(g: &mut Game, workers: &mut [&mut Vec<Session>], tick: u32, stats: &Stats) {
     g.hot.seek((tick / core().hotspot.every_ticks) as u64, &g.map);
     let mut out = Vec::new();
@@ -674,6 +693,7 @@ pub(crate) fn apply(g: &mut Game, workers: &mut [&mut Vec<Session>], tick: u32, 
         }
     }
     g.advance(tick);
+    relay(&g.grid, &g.players, &mut g.pings, &mut g.relays);
     if tick % 100 == 0 {
         stats.push_game_line(&g.game_line(tick));
     }
@@ -695,7 +715,7 @@ pub(crate) struct SendScratch {
 }
 
 /// Phase 3 (each worker, its own sessions): HOTSPOT on a period's first tick, LEAVE and INFO from the
-/// visibility pass, the extension pushes due for this player (`ext::due`), then due reliable messages,
+/// visibility pass, the extension pushes due for this player (`ext::due`) and PINGEDs, then due reliable messages,
 /// STATE records and TICK_END, sent as soon as each client is built (`sendmmsg` every 32 clients).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u64], wpr: usize, w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) {
@@ -755,6 +775,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
         if due(ROUND_BOARD, tick, id) {
             x.frames.extend_from_slice(&g.board);
         }
+        g.pinged(slot, &mut x.frames);
         if x.frames.len() > ext_at {
             stats.ext_bytes.fetch_add((x.frames.len() - ext_at) as u64, Relaxed);
         }
@@ -2064,5 +2085,34 @@ mod tests {
         g.conscript(2 * every + 600);
         g.conscript(2 * every + 620);
         assert_eq!((g.queen_of(0), g.tele.recrown), (Some(b), 2), "once more the next period");
+    }
+
+    /// PING through phase 2: the pinger and everyone within 150 (any team) get PINGED that tick only, with
+    /// her team and post-move position; a second PING inside 2 s and a bad kind are ignored.
+    #[test]
+    fn ping_relayed_once_within_150_and_rate_limited() {
+        let mut g = game();
+        let a = put(&mut g, 1, (5000.0, 5000.0), 2, ELF);
+        let b = put(&mut g, 1, (5005.0, 5150.0), 1, ELF); // another team, 150 from where a's move takes her
+        let c = put(&mut g, 1, (5005.0, 5156.0), 2, ELF); // a teammate past it
+        let frames = |g: &Game, s: usize| {
+            let mut o = vec![];
+            g.pinged(s, &mut o);
+            o
+        };
+        msg(&mut g, a, Msg::Move(1, 1.0, 0.0), 10);
+        msg(&mut g, a, Msg::Ping(3), 10);
+        run(&mut g, 10..11);
+        let mut want = vec![];
+        ext::pinged(&mut want, g.players.id[a], 3, 2, 5005.0, 5000.0);
+        assert_eq!([frames(&g, a), frames(&g, b), frames(&g, c)], [want.clone(), want, vec![]]);
+        msg(&mut g, a, Msg::Move(2, 0.0, 0.0), 11);
+        run(&mut g, 11..12);
+        assert!(frames(&g, a).is_empty(), "relayed on its own tick only");
+        for (t, kind, sent) in [(49, 1, false), (50, 0, false), (51, 5, false), (52, 4, true), (91, 4, false), (92, 4, true)] {
+            msg(&mut g, a, Msg::Ping(kind), t);
+            run(&mut g, t..t + 1);
+            assert_eq!(frames(&g, b).len(), if sent { 12 } else { 0 }, "tick {t} kind {kind}");
+        }
     }
 }

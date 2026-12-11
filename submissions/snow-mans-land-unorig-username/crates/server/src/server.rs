@@ -81,6 +81,7 @@ pub(crate) enum Msg {
     TeamPick(u8),
     Crown,
     Resume(u64),
+    Ping(u8),
 }
 
 pub(crate) struct Session {
@@ -214,6 +215,7 @@ impl Net {
                                 ClientMsg::TeamPick(team) => s.inbox.push(Msg::TeamPick(team)),
                                 ClientMsg::Crown => s.inbox.push(Msg::Crown),
                                 ClientMsg::Resume(t) => s.inbox.push(Msg::Resume(t)),
+                                ClientMsg::Ping(kind) => s.inbox.push(Msg::Ping(kind)),
                                 ClientMsg::IgnoredExt => {}
                             })
                             .is_err();

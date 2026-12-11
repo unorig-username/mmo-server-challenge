@@ -36,6 +36,7 @@ test('frames_roundtrip: encoders', () => {
     [enc.aim(-120, 300), 0xb2, (v) => assert.deepEqual([v.getInt16(0, true), v.getInt16(2, true)], [-120, 300])],
     [enc.teamPick(3), 0xb3, (v) => assert.equal(v.getUint8(0), 3)],
     [enc.resume(0x0102030405060708n), 0xb5, (v) => assert.deepEqual([v.byteLength, v.getBigUint64(0, true)], [8, 0x0102030405060708n])],
+    [enc.ping(4), 0xb6, (v) => assert.deepEqual([v.byteLength, v.getUint8(0)], [1, 4])],
   ]) {
     const { frames, rest } = readFrames(bytes);
     assert.equal(rest.length, 0);
@@ -79,6 +80,9 @@ test('frames_roundtrip: extension opcodes', () => {
   // RESUME_TOKEN, byte for byte as ext.rs writes it (its ext_sizes test)
   assert.deepEqual(one(Uint8Array.from([10, 0, 0xa5, 8, 7, 6, 5, 4, 3, 2, 1, 1])), { op: 0xa5, token: 0x0102030405060708n, restored: true });
   assert.deepEqual(one(frame(0xa5, ['u64', (1n << 64n) - 1n], ['u8', 0])), { op: 0xa5, token: (1n << 64n) - 1n, restored: false });
+  // PINGED, byte for byte as ext.rs writes it (its ext_sizes test): kind 2, team 3 in bits 4-5, at (5000, 10000)
+  assert.deepEqual(one(Uint8Array.from([10, 0, 0xa6, 4, 3, 2, 1, 0x32, 0x88, 0x13, 0x10, 0x27])), { op: 0xa6, id: 0x01020304, kind: 2, team: 3, x: 5000, y: 10_000 });
+  assert.throws(() => one(Uint8Array.from([9, 0, 0xa6, 4, 3, 2, 1, 0x32, 0x88, 0x13, 0x10])), 'a short PINGED');
 });
 
 test('3-bit unpack is a little-endian bit stream across bytes', () => {
@@ -108,7 +112,7 @@ test('decode ignores unknown opcodes and rejects short payloads', () => {
 });
 
 test('no_zero_length_frames', () => {
-  const frames = [enc.hello(''), enc.hello('x'.repeat(300)), enc.move(0, 0, 0), enc.use(0), enc.aim(0, 0), enc.aim(1e9, -1e9), enc.teamPick(0), enc.resume(0n)];
+  const frames = [enc.hello(''), enc.hello('x'.repeat(300)), enc.move(0, 0, 0), enc.use(0), enc.aim(0, 0), enc.aim(1e9, -1e9), enc.teamPick(0), enc.resume(0n), enc.ping(1)];
   for (const f of frames) {
     const len = f[0] | (f[1] << 8);
     assert.ok(len >= 1);

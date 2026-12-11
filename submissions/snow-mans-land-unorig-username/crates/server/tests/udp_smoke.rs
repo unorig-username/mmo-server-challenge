@@ -579,3 +579,16 @@ fn resume_after_bye_restores_the_team() {
     let again = b.next_of(&[ext::RESUME_TOKEN]).1;
     assert_eq!((&again[..8], again[8]), (&own[..8], 1));
 }
+
+/// A PING comes back to its sender as PINGED (she is within 150 of herself), through ingest, apply and send.
+#[test]
+fn ping_echoes_to_the_pinger() {
+    const PING: u8 = 0xB6;
+    let port = server(0);
+    let (mut c, w) = Client::join(port, "pinger");
+    c.send(PING, &[2]);
+    let (_, b) = c.next_of(&[ext::PINGED]);
+    let mut r = Rd::new(&b);
+    assert_eq!((r.u32(), r.u8().map(|k| k & 7)), (Some(w.id), Some(2)));
+    assert!(c.conn.is_open());
+}

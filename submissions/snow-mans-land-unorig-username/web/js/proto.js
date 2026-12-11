@@ -111,6 +111,7 @@ export function decode(op, view) {
       break;
     }
     case 0xa5: o = { token: r.u64(), restored: r.u8() === 1 }; break; // RESUME_TOKEN; the token is a BigInt
+    case 0xa6: { const id = r.u32(), k = r.u8(); o = { id, kind: k & 7, team: (k >> 4) & 3, x: r.u16(), y: r.u16() }; break; } // PINGED
     default: return null;
   }
   r.done();
@@ -140,4 +141,5 @@ export const enc = {
   crown: () => frame(0xb4, 0, () => {}),
   teamPick: (t) => frame(0xb3, 1, (v, p) => v.setUint8(p, t)),
   resume: (token) => frame(0xb5, 8, (v, p) => v.setBigUint64(p, token, true)),
+  ping: (kind) => frame(0xb6, 1, (v, p) => v.setUint8(p, kind)),
 };

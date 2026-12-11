@@ -15,6 +15,7 @@ import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, crownRefusal 
 import { sound, sting } from './audio.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
 import { Reconnect } from './reconnect.js';
+import { pingKind, addPing, drawPings } from './pings.js';
 
 const TICK_MS = 50, HOTSPOT_EVERY = 1200, DIRS = 64, MAX_CATCHUP = 200;
 
@@ -99,6 +100,7 @@ const throws = new Throws({
   },
 });
 const last = new Map(); // id -> [x, y, tick] of the previous STATE sample, to fill footprints between samples
+const pings = []; // live quick-pings (pings.js)
 // Fresh Snowfall, from whichever frame first shows the round changed (see Hud.roll)
 const wiped = (changed) => { if (changed) { paint.wipe(); ctx.scores = null; mine = null; ctx.self.lastPick = null; } };
 // What now (hud.think: the goal, arrow labels, director line, badge and top-centre slot) from your state, every 10th TICK_END
@@ -147,6 +149,7 @@ Object.assign(ctx.handlers, {
   0xa2: (m) => { wiped(hud.roll(m.tick)); if (m.tick >= hud.start) paint.applyWindow(m); },
   0xa3: (m) => { wiped(hud.roll(m.tick)); if (m.tick >= hud.start) paint.applyMinimap(m); },
   0xa4: (m) => wiped(hud.onBoard(m, ctx.serverTick + 1)), // reliable frames come before their tick's TICK_END
+  0xa6: (m) => { addPing(pings, m, performance.now()); sound('ping', 1 - Math.hypot(m.x - ctx.self.x, m.y - ctx.self.y) / 300); }, // PINGED: always within 150
 });
 let prevSelf = null;
 ctx.onTick.push((t) => {
@@ -158,6 +161,7 @@ ctx.onTick.push((t) => {
 ctx.overlays.push((g, v) => {
   const now = performance.now();
   throws.draw(g, v, now, TEAMS.map((t) => t.color));
+  drawPings(g, v, pings, now);
   if (mouse && ctx.predictor) {
     // every throw is aimed, and an aimed throw only hits within RULES.effect of you: a faint ring there, and a dashed cursor past it
     const cd = throws.cooldown(), near = !aimWorld || inEffectRange(ctx.self, aimWorld);
@@ -182,6 +186,10 @@ addEventListener('keydown', (e) => { // C: take your team's crown, or keep it as
   const no = crownRefusal(ctx.self.role, !!ctx.scores?.volunteer, ctx.self.out);
   if (no) toast(no, 2000);
   else ctx.net.send(enc.crown());
+});
+addEventListener('keydown', (e) => { // 1-4: a quick-ping to everyone within 150 units; the server takes one per 2 s
+  const k = pingKind(e.code);
+  if (k && !e.repeat && !typing(e)) ctx.net.send(enc.ping(k));
 });
 
 let seq = 0, sentDir = -1, localTick = 0, lastTickAt = 0, disp = null, firstSnowmanShown = false;

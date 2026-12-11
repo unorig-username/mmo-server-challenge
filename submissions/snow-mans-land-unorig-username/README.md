@@ -23,6 +23,7 @@ Pick one on the title screen. Anyone who doesn't pick, including every bot, is p
 - Aim: the mouse.
 - Throw: click or Space. Hold to keep throwing whenever the cooldown allows.
 - Take your team's crown: C.
+- Ping everyone within 150 units of you, on any team: 1 "Queen here!", 2 "Yeti incoming!", 3 "Got a present!", 4 "Help!". Each ping shows at your spot as an expanding ring and a line in your team's colour, with a short tone; a player who has your spot off screen gets a small marker on the screen's edge. The server takes one ping per player every 2 s.
 
 **Painting**
 - Every tick, you paint the cell under your feet in your team's colour (the map is 400 x 400 cells of 25 units).
@@ -136,7 +137,7 @@ The server logs two kinds of line to stderr. Every 5 s, a stats line: players, t
 
 - **Spawn rule.** Players spawn away from Santa's current ring and from crowds. That is a gameplay rule, allowed by `CORE.md`.
 - **The `flags` byte** carries team, role, whether you are out, and the throw tier and direction. It is game-defined, as `CORE.md` allows. Layout below.
-- **Pushes.** Every extension push (0xA0 to 0xA5) goes to every player, on one code path, whether human or bot. In the 200-player CI-replica run the extension frames are 11.6 to 15.1% of egress. That is high because per-player traffic is small at 200 players. PAINT_WINDOW was about three quarters of the extension bytes, so it now goes every 40 ticks instead of 20; before that, the 200-player share was about 21% (19.5 bytes per player per tick out of about 92). Computed at about 3 KB per player per tick, the roughly 19k-player regime, the halving takes the share from about 0.65%, over our own 0.5% target, to about 0.4%. AIM, TEAM_PICK, CROWN and RESUME are player inputs. If a player doesn't send them, the server falls back to nearest-enemy targeting, auto-balance and conscript Queens, and a rejoin is a new player. RESUME_TOKEN is 12 bytes once per join.
+- **Pushes.** Every extension push (0xA0 to 0xA5) goes to every player, on one code path, whether human or bot. PINGED (0xA6) is a relay, not a push: it goes out only when a player sends PING, to every player within 150 units of the pinger whatever they are, and bots never send PING. In the 200-player CI-replica run the extension frames are 11.6 to 15.1% of egress. That is high because per-player traffic is small at 200 players. PAINT_WINDOW was about three quarters of the extension bytes, so it now goes every 40 ticks instead of 20; before that, the 200-player share was about 21% (19.5 bytes per player per tick out of about 92). Computed at about 3 KB per player per tick, the roughly 19k-player regime, the halving takes the share from about 0.65%, over our own 0.5% target, to about 0.4%. AIM, TEAM_PICK, CROWN, RESUME and PING are player inputs. If a player doesn't send them, the server falls back to nearest-enemy targeting, auto-balance and conscript Queens, and a rejoin is a new player. RESUME_TOKEN is 12 bytes once per join.
 - **Pacing.** Not implemented in this version. The plan is a fixed send slot per client within the tick, to spread egress evenly. Today each client is sent as soon as it is built.
 - **LEAVE radius.** 155, the standard. Nothing non-standard has shipped.
 - **sysctls.** `setup.sh` sets one: `net.core.rmem_max=67108864`, which raises the kernel's receive-buffer cap to 64 MB. The server asks for 16 MiB receive and 1 MiB send per socket.
@@ -168,6 +169,7 @@ The octant is the throw direction rounded to the nearest 45 degrees: 0 is +x, 2 
 | 0xA3 | MINIMAP | `u32 tick`, then 50 x 50 regions, 3 bits each (938 B) | Every 400 ticks per player, phased by id |
 | 0xA4 | ROUND_BOARD | `u32 round, u8 n`, then n x (`str name, u8 team, u32 points`), n at most 10 | Every 200 ticks per player, phased by id |
 | 0xA5 | RESUME_TOKEN | `u64 token, u8 restored` | Once in the join bundle (WELCOME, GAME_HELLO, HOTSPOT, RESUME_TOKEN) with `restored` 0; again, with the same token and `restored` 1, after a RESUME that worked |
+| 0xA6 | PINGED | `u32 id, u8 kind, u16 x, u16 y` | On the tick a PING from player `id` is accepted, to every player within 150 units of the pinger (the pinger too, any team). `kind`: the ping in bits 0-2 (1 to 4, as PING), the pinger's team in bits 4-5. `x, y`: the pinger's position that tick. At most 2,000 PINGED go out per tick in all, in arrival order of the pings; the rest of that tick's are dropped |
 
 **GAME_HELLO round fields:** `round_offset` is the current round's first tick and `round_len` its real length, so `round_offset + round_len` is the wipe tick. That is 600 for the warm-up and 6,000 for a later round, until a win cuts it to win + 200 - `round_offset`. A player who joins during a celebration learns the wipe tick from these alone. `round` in ROUND_BOARD counts rounds from 0 (the warm-up); the board is refreshed every 40 ticks and on each wipe tick.
 
@@ -199,6 +201,7 @@ WIN's `y` is win + 200 for an instant win and the wipe tick itself for Snow Day.
 | 0xB3 | TEAM_PICK | `u8 team` | Accepted within 100 ticks of WELCOME, ignored after |
 | 0xB4 | CROWN | empty | Takes your team's crown when it is empty or held by a conscript and you are not out. From the conscript Queen herself it makes her a volunteer. A CROWN with any payload is ignored |
 | 0xB5 | RESUME | `u64 token` | Hands in a RESUME_TOKEN from an earlier connection: brings back its team and merit. See below |
+| 0xB6 | PING | `u8 kind` | A quick-ping: 1 Queen here!, 2 Yeti incoming!, 3 Got a present!, 4 Help!. Relayed as PINGED. A sender's PING less than 2 s (40 ticks) after its last accepted one is ignored, as is any other kind or payload size |
 
 **Resume tokens.** Every player, bot or human, gets an unguessable random token in its join bundle (SipHash, keyed from OS randomness, over a counter). When a player leaves, the server keeps its team, merit and name under the token for 120 s (2,400 ticks), in memory, for at most 4,096 leavers (the oldest go first). A client that rejoins sends RESUME with its old token right after its WELCOME. If the token is good, the server restores the team (a GAME_HELLO says so), the name, and the merit when the round has not changed since the leave; role, crown, present and Fresh Tracks start fresh. The token is spent, and the reply is the new session's own token again with `restored` 1. A token whose player is still connected (the server has not yet seen that connection drop) works too: its merit moves over, and that old session keeps nothing when it leaves. A wrong, spent or expired token is ignored, and the player stays a normal new player.
 
@@ -212,7 +215,7 @@ Unknown or malformed extension frames from a client are ignored. There is no ROU
 - **PAINT_WINDOW origin:** `cx, cy` is the window's top-left paint cell (0 to 399). The window is 32 x 24 cells with your cell at column 16, row 12, clamped to stay on the map (`cx` at most 368, `cy` at most 376).
 - **MINIMAP regions:** region (rx, ry) covers paint cells x 8rx to 8rx+7 and y 8ry to 8ry+7. Its value is the most common stored value among those 64 cells, ties going to the lowest value.
 - **Octant:** as above, 0 is +x, 2 is +y, 4 is -x, 6 is -y. See `crates/server/src/game/throws.rs`.
-- **Positions in frames** (event x and y, `queen_x`, `queen_y`) are whole world units, the fraction dropped.
+- **Positions in frames** (event x and y, `queen_x`, `queen_y`, PINGED x and y) are whole world units, the fraction dropped.
 - Full details are in the module doc of `crates/server/src/ext.rs`.
 
 ## Credits

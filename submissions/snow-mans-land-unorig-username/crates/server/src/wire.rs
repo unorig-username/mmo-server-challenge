@@ -11,6 +11,7 @@ pub enum ClientMsg<'a> {
     TeamPick(u8),
     Crown,
     Resume(u64),
+    Ping(u8),
     IgnoredExt,
 }
 
@@ -26,6 +27,7 @@ const C_AIM: u8 = 0xB2;
 const C_TEAM_PICK: u8 = 0xB3;
 const C_CROWN: u8 = 0xB4;
 const C_RESUME: u8 = 0xB5;
+const C_PING: u8 = 0xB6;
 
 fn decode(op: u8, b: &[u8]) -> Result<ClientMsg<'_>, Malformed> {
     let mut r = Rd::new(b);
@@ -49,6 +51,7 @@ fn decode(op: u8, b: &[u8]) -> Result<ClientMsg<'_>, Malformed> {
         C_TEAM_PICK if b.len() == 1 => ClientMsg::TeamPick(b[0]),
         C_CROWN if b.is_empty() => ClientMsg::Crown,
         C_RESUME if b.len() == 8 => ClientMsg::Resume(r.u64().unwrap()),
+        C_PING if b.len() == 1 => ClientMsg::Ping(b[0]),
         op if op >= p::EXT_FIRST => ClientMsg::IgnoredExt,
         op => return Err(Malformed::UnknownCore(op)),
     };
@@ -256,6 +259,17 @@ mod tests {
         let mut got = vec![];
         parse_frames(&b, |m| got.push(m)).unwrap();
         assert!(matches!(got[0], ClientMsg::Resume(0x0102_0304_0506_0708)));
+        assert!(got[1..].iter().all(|m| matches!(m, ClientMsg::IgnoredExt)));
+    }
+
+    #[test]
+    fn ping_parses_1_byte_payload_only() {
+        let mut b = frame(0xB6, &[4]);
+        b.extend(frame(0xB6, &[]));
+        b.extend(frame(0xB6, &[1, 2]));
+        let mut got = vec![];
+        parse_frames(&b, |m| got.push(m)).unwrap();
+        assert!(matches!(got[0], ClientMsg::Ping(4)));
         assert!(got[1..].iter().all(|m| matches!(m, ClientMsg::IgnoredExt)));
     }
 

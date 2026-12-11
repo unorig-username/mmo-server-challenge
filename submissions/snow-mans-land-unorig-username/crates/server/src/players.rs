@@ -36,6 +36,8 @@ pub struct Players {
     pub picked: Vec<u32>,
     /// This round's merit points.
     pub merit: Vec<u32>,
+    /// Tick of the last accepted PING; NEVER before any.
+    pub ping_at: Vec<u32>,
 }
 
 impl Players {
@@ -63,6 +65,7 @@ impl Players {
             out_until: vec![0; n],
             picked: vec![NEVER; n],
             merit: vec![0; n],
+            ping_at: vec![NEVER; n],
         }
     }
 
@@ -96,6 +99,7 @@ impl Players {
         self.out_until[slot] = 0;
         self.picked[slot] = NEVER;
         self.merit[slot] = 0;
+        self.ping_at[slot] = NEVER;
         Some(slot)
     }
 
