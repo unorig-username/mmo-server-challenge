@@ -21,9 +21,10 @@ export const inEffectRange = (self, aim) => Math.hypot(aim[0] - self.x, aim[1] -
 
 export const CROWD = 60, NEAR = 70; // with over CROWD players on screen, names stay within NEAR units
 const nd = [], ni = []; // the k nearest so far (distance squared, id), reused every frame
+export const nearest = { prey: null, threat: null }; // ids of the last crowd call's nearest prey and threat, else null
 // Ids whose names are drawn, into ids (cleared first): yours, every Queen and Yeti, and the k nearest others (the rest of
-// the crowd stays nameless). In a crowd: yours, your team's Queen, your nearest prey and threat, and the k nearest
-// within NEAR. One pass, each distance once, no sort.
+// the crowd stays nameless). In a crowd: yours, your team's Queen, your nearest prey and threat (also left in nearest,
+// so render.js rings the same ones), and the k nearest within NEAR. One pass, each distance once, no sort.
 export function namedIds(self, ents, k = 6, crowd = false, ids = new Set()) {
   ids.clear(); ids.add(self.id);
   let n = 0, prey = null, pd = Infinity, threat = null, td = Infinity;
@@ -44,6 +45,7 @@ export function namedIds(self, ents, k = 6, crowd = false, ids = new Set()) {
   for (let i = 0; i < n; i++) ids.add(ni[i]);
   if (prey !== null) ids.add(prey);
   if (threat !== null) ids.add(threat);
+  nearest.prey = prey; nearest.threat = threat;
   return ids;
 }
 

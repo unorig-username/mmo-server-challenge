@@ -1,6 +1,6 @@
 // Canvas2D renderer: snow ground, players by role, drop rings, the Yeti Pass, blizzard fog. Reads state, owns none.
 import { TEAMS } from './ui.js';
-import { ROLE, RULES, CROWD, markFor, namedIds } from './roles.js';
+import { ROLE, RULES, CROWD, markFor, namedIds, nearest } from './roles.js';
 
 const PX_PER_UNIT = 3.2; // at 1080p (spec 7.4): the 150-unit fog circle fills the screen height
 export const pxPerUnit = (h) => PX_PER_UNIT * (h / 1080);
@@ -14,9 +14,11 @@ const size = (e) => R * (e.role === ROLE.YETI ? 1.6 : 1);
 const overYou = (e, me) => Math.abs(e.x - me.x) < size(e) + size(me) && e.y - me.y < 2 * size(e) + size(me); // e in front: its hat reaches your feet
 export const CELL = 16, CAP = 3; // units, one Elf across: a cell with over CAP sprites folds its plain ones into '+N'
 const FADE = 0.35, MARGIN = 40; // alpha of a sprite drawn over you; units past the screen edge still drawn (gift box, name)
+const CALM = 50; // a crowd (over CROWD on screen) lasts until under CALM, so a count near CROWD doesn't flicker names and pips
 
-// Per-frame buffers, reused so a frame allocates nothing per player.
+// Per-frame buffers, reused so draw's own code allocates nothing per player (sort's work array aside).
 const order = [], marks = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
+let crowd = false;
 let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, cx = new Float64Array(0), cy = cx;
 const F = { hide: new Uint8Array(0), nb: 0, bx: cx, by: cx, bn: ci };
 
@@ -25,6 +27,8 @@ const F = { hide: new Uint8Array(0), nb: 0, bx: cx, by: cx, bn: ci };
 // ones at the back fold until CAP show (keepers count, and never fold), unless that folds just one (a '+1' hides
 // nothing). Returns F (buffers reused by the next call): hide[i] for a folded sprite, and nb badges, badge j at
 // (bx[j], by[j]), the mean of its bn[j] folded sprites.
+// shortcut: a pile on a cell edge splits across cells and folds late (16 on a corner never fold), upgrade to overlap
+// clustering if ring screenshots show it.
 export function fold(es, keep, x0, y0, x1, y1) {
   const c0 = Math.floor(x0 / CELL), r0 = Math.floor(y0 / CELL), cols = Math.floor(x1 / CELL) - c0 + 1;
   const rows = Math.floor(y1 / CELL) - r0 + 1, cells = cols * rows, n = es.length;
@@ -123,13 +127,14 @@ function person(g, x, y, k, e, named, flash = false) {
   return top;
 }
 
-// Prey: a white ring, or in a crowd a white pip but for your nearest prey (as a Queen most of the crowd is prey).
-// Threat: a heavier red ring. Each sits on a dark band and is drawn over everyone, so the matchup reads before the team
-// colour, on any team or on snow (no team is white or this red). u: px scale.
+// Prey: a white ring. Threat: a heavier red ring. In a crowd only your nearest prey and threat keep the ring, the rest
+// get a pip in the same colour (as a Queen most of the crowd is prey, as a Yeti most of it is a threat). Each sits on a
+// dark band and is drawn over everyone, so the matchup reads before the team colour, on any team or on snow (no team is
+// white or this red). u: px scale.
 function mark(g, x, y, r, m, u, pip) {
   const t = m === 'threat';
   g.beginPath();
-  if (pip) { g.arc(x, y, Math.max(3, r * 0.28), 0, 7); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.stroke(); return; }
+  if (pip) { g.arc(x, y, Math.max(3, r * 0.28), 0, 7); g.fillStyle = t ? '#ff2a2a' : '#fff'; g.fill(); g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.stroke(); return; }
   g.arc(x, y, r + (t ? 5 : 4) * u, 0, 7);
   g.strokeStyle = '#12202b'; g.lineWidth = (t ? 9 : 7) * u; g.stroke();
   g.strokeStyle = t ? '#ff2a2a' : '#fff'; g.lineWidth = (t ? 5 : 3.5) * u; g.stroke();
@@ -225,24 +230,24 @@ export function draw(g, s) {
     g.fillText(`Yeti Pass: ${p.suits} suit${p.suits === 1 ? '' : 's'}`, X, Y + 2 * u + 16 * fu);
   }
 
-  // players on screen in depth order, you among them. Over CROWD of them: fewer names (namedIds). Heavy overlap folds
-  // into '+N' badges (fold), and a sprite in front of you that overlaps you is drawn at FADE (its prey mark too, never
-  // a threat), so the crowd can't hide you.
+  // players on screen in depth order, you among them. In a crowd: fewer names (namedIds), and pips for all but your
+  // nearest prey and threat. Heavy overlap folds into '+N' badges (fold), and a sprite in front of you that overlaps you
+  // is drawn at FADE (its prey mark too, never a threat; a badge on you too), so the crowd can't hide you.
   const me = s.self, vx0 = cx - w / 2 / k - MARGIN, vx1 = cx + w / 2 / k + MARGIN; // the view in units
   const vy0 = cy - h / 2 / k - MARGIN, vy1 = cy + h / 2 / k + MARGIN;
   order.length = 0;
   for (const e of s.ents) if (e.x > vx0 && e.x < vx1 && e.y > vy0 && e.y < vy1) order.push(e);
-  const crowd = order.length > CROWD;
+  crowd = crowd ? order.length >= CALM : order.length > CROWD;
   if (me) { namedIds(me, order, 6, crowd, named); order.push(me); } else named.clear();
   order.sort(byY);
   if (kept.length < order.length) kept = new Uint8Array(order.length * 2);
-  let mi = Infinity, pi = -1, pd = Infinity; // your place in depth order; your nearest prey's, and its distance
-  for (let i = 0; i < order.length; i++) { // each distance once: the mark, then whether the sprite may fold
-    const e = order[i], d = me ? Math.hypot(e.x - me.x, e.y - me.y) : 0, m = me && e !== me ? markFor(me, e, d) : null;
+  let mi = Infinity; // your place in depth order
+  for (let i = 0; i < order.length; i++) { // the mark, then whether the sprite may fold
+    const e = order[i], m = me && e !== me ? markFor(me, e, Math.hypot(e.x - me.x, e.y - me.y)) : null;
     if (e === me) mi = i;
-    if (m === 'prey' && d < pd) { pi = i; pd = d; }
     marks[i] = m;
-    kept[i] = e === me || m === 'threat' || e.role === ROLE.QUEEN || named.has(e.id) || s.time - e.flashAt < FLASH_MS ? 1 : 0;
+    // a threat with the full ring never folds; in a crowd that is the nearest one, which namedIds names
+    kept[i] = e === me || (m === 'threat' && !crowd) || e.role === ROLE.QUEEN || named.has(e.id) || s.time - e.flashAt < FLASH_MS ? 1 : 0;
   }
   const f = fold(order, kept, vx0, vy0, vx1, vy1);
   let youTop = 0;
@@ -265,8 +270,11 @@ export function draw(g, s) {
     g.font = `700 ${Math.round(12 * fu)}px system-ui, sans-serif`; g.textAlign = 'center';
     for (let j = 0; j < f.nb; j++) {
       const X = sx(f.bx[j]), Y = sy(f.by[j]), t = (plus[f.bn[j]] ??= `+${f.bn[j]}`), bw = (7 * t.length + 6) * fu;
+      const on = me && Math.abs(f.bx[j] - me.x) < 2 * size(me) && Math.abs(f.by[j] - me.y) < 2 * size(me); // on your body
+      if (on) g.globalAlpha = FADE;
       g.fillStyle = '#12202b'; g.fillRect(X - bw / 2, Y - 8 * fu, bw, 16 * fu);
       g.fillStyle = '#fff'; g.fillText(t, X, Y + 4 * fu);
+      if (on) g.globalAlpha = 1;
     }
   }
   for (let i = 0; i < order.length; i++) { // after everyone, so the crowd can't cover a mark
@@ -274,7 +282,7 @@ export function draw(g, s) {
     if (!m || f.hide[i]) continue;
     const fade = m === 'prey' && i > mi && overYou(e, me);
     if (fade) g.globalAlpha = FADE;
-    mark(g, sx(e.x), sy(e.y), size(e) * k, m, fu, m === 'prey' && crowd && i !== pi);
+    mark(g, sx(e.x), sy(e.y), size(e) * k, m, fu, crowd && e.id !== nearest.prey && e.id !== nearest.threat);
     if (fade) g.globalAlpha = 1;
   }
   if (me) { // YOU over your name, over every mark

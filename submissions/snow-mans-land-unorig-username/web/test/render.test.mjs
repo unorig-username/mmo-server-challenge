@@ -44,16 +44,52 @@ test('fold: CAP or fewer per cell, world-aligned cells and sprites off the grid 
   assert.deepEqual([f.nb, ...hid(f, 4)], [0, 0, 0, 0, 0], 'off the grid');
 });
 
-test('draw: at a packed ring, plain sprites fold into +N, names thin to the 6 nearest, and one in front of you fades', () => {
-  const p = (id, x, y, team) => ({ id, name: `p${id}`, team, role: ROLE.ELF, out: false, x, y, flashAt: -Infinity });
-  const me = p(1, 5001, 5002, 0), ents = [];
-  for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4950 + (i % 20) * 5, 4950 + Math.floor(i / 20) * 5, 1 + (i % 3)));
+const p = (id, x, y, team, role = ROLE.ELF) => ({ id, name: `p${id}`, team, role, out: false, x, y, flashAt: -Infinity });
+const frame = (me, ents) => {
   const g = stubContext();
   draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents, drop: null, next: null, overlays: [] });
-  const { texts, alphas } = g.rec;
+  assert.equal(g.globalAlpha, 1);
+  return g.rec;
+};
+const count = (list, v) => list.filter((t) => (v instanceof RegExp ? v.test(t) : t === v)).length;
+const RING = 'stroke #fff 3.5', PIP = 'fill #fff', RED_RING = 'stroke #ff2a2a 5', RED_PIP = 'fill #ff2a2a', SPRITE = 'fill rgba(0,0,0,0.15)'; // at 1080p
+
+test('draw: at a packed ring, plain sprites fold into +N, names thin to the 6 nearest, and one in front of you fades', () => {
+  const me = p(1, 5001, 5002, 0), ents = [];
+  for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4950 + (i % 20) * 5, 4950 + Math.floor(i / 20) * 5, 1 + (i % 3)));
+  const { texts, alphas } = frame(me, ents);
   assert.ok(texts.includes('YOU') && texts.includes('p1'));
   assert.ok(texts.filter((t) => /^\+\d+$/.test(t)).length > 10, 'badges');
   assert.equal(texts.filter((t) => /^p\d{3}$/.test(t)).length, 6, 'names: the 6 nearest within 70');
   assert.ok(alphas.includes(0.35), 'the sprite at (5000, 5005) is drawn over you, faded');
-  assert.equal(g.globalAlpha, 1);
+});
+
+test('draw: over 60 on screen is a crowd until under 50: names thin and all prey but the nearest pip; off screen never counts', () => {
+  const me = p(1, 5000, 5000, 0); // an Elf among enemy Yetis (prey), one per cell; Yeti 9999 is below the view
+  const yetis = (n) => [p(9999, 5000, 5250, 1, ROLE.YETI), ...Array.from({ length: n }, (_, i) => p(100 + i, 4905 + (i % 10) * 20, 4935 + Math.floor(i / 10) * 20, 1 + (i % 3), ROLE.YETI))];
+  for (const [n, crowd] of [[49, false], [60, false], [61, true], [50, true], [49, false]]) {
+    const { texts, ops } = frame(me, yetis(n));
+    assert.deepEqual([count(texts, /^p\d{3,4}$/), count(ops, RING), count(ops, PIP)], crowd ? [6, 1, n - 1] : [n, n, 0], `${n} on screen`);
+  }
+});
+
+test('draw: as a Yeti in a packed crowd only the nearest threat keeps the red ring, the rest pip and fold; Queens never fold', () => {
+  const me = p(1, 5001, 5002, 0, ROLE.YETI), ents = [];
+  for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4960 + (i % 20) * 4, 4960 + Math.floor(i / 20) * 4, 1 + (i % 3))); // all threats
+  ents.push(p(900, 5006, 5005, 1, ROLE.QUEEN), p(901, 4970, 4960.5, 2, ROLE.QUEEN)); // prey: the nearest, and one at the back of a packed cell
+  const { texts, ops } = frame(me, ents);
+  assert.equal(count(ops, RED_RING), 1);
+  assert.ok(count(ops, RED_PIP) > 0, 'threat pips');
+  assert.deepEqual([count(ops, RING), count(ops, PIP), count(ops, 'fill #ffd23f')], [1, 1, 2], 'Queen 901 in a packed cell: drawn, with a pip');
+  assert.ok(count(texts, /^\+\d+$/) > 10, 'threats fold');
+  assert.ok(count(ops, SPRITE) < 100, `${count(ops, SPRITE)} sprites drawn`);
+});
+
+test('draw: only what is in front of you fades over you: a sprite, its prey mark (not a threat mark), and a badge on you', () => {
+  const me = p(1, 5000, 5000, 0, ROLE.QUEEN); // prey in front, prey behind, a threat in front
+  const ents = [p(10, 5000, 5006, 1), p(11, 5002, 4994, 2), p(12, 5003, 5010, 3, ROLE.YETI)];
+  assert.equal(count(frame(me, ents).alphas, 0.35), 3, 'prey 10 and its mark, threat 12');
+  const team = Array.from({ length: 12 }, (_, i) => p(20 + i, 4993 + (i % 6) * 2.5, 5009 + Math.floor(i / 6) * 3, 0)); // in your cell, behind you
+  const { texts, alphas } = frame(p(1, 5004, 5014, 0), team);
+  assert.deepEqual([count(texts, '+6'), count(alphas, 0.35)], [1, 1], 'the 6 unnamed fold into a badge on you');
 });

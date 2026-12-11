@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { HotspotForecast } from '../js/forecast.js';
-import { ROLE, RULES, THREAT, decodeFlags, beats, passAt, markFor, roleName, unpackMeters, unpackWin, namedIds, inEffectRange, CROWD, NEAR } from '../js/roles.js';
+import { ROLE, RULES, THREAT, decodeFlags, beats, passAt, markFor, roleName, unpackMeters, unpackWin, namedIds, nearest, inEffectRange, CROWD, NEAR } from '../js/roles.js';
 
 const f = (team, tier, hi) => team | (tier << 2) | (hi << 5);
 
@@ -103,8 +103,12 @@ test('namedIds in a crowd: you, your Queen, nearest prey and threat, and the k n
     p(40, ROLE.YETI, 1, 200), p(41, ROLE.YETI, 2, -150), p(50, ROLE.YETI, 0, 3)];
   const ids = (k, who = me) => [...namedIds(who, ents, k, true)].sort((a, b) => a - b);
   assert.deepEqual(ids(3), [1, 11, 15, 20, 30, 41, 50], 'own Yeti takes a nearest slot; Queen 30 is the nearest threat, Yeti 41 the nearest prey');
+  assert.deepEqual(nearest, { prey: 41, threat: 30 }, 'reported for render.js');
   assert.deepEqual(ids(20), [1, 11, 12, 13, 15, 20, 30, 31, 41, 50], 'nobody past 70 but your Queen and the marks');
   assert.deepEqual(ids(0, { ...me, out: true }), [1, 20], 'out: no prey, no threats');
+  assert.deepEqual(nearest, { prey: null, threat: null });
+  ids(3); namedIds(me, ents);
+  assert.deepEqual(nearest, { prey: null, threat: null }, 'outside a crowd: none');
 });
 
 test('inEffectRange: an aim point within RULES.effect (80) of you, edge included', () => {
