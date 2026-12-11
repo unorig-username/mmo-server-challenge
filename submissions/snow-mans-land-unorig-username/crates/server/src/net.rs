@@ -65,7 +65,10 @@ fn from_storage(a: &libc::sockaddr_storage) -> SocketAddr {
     }
 }
 
-fn to_storage(a: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+/// A peer address as `sendmmsg` takes it; each session converts its address once (`to_storage`).
+pub type Name = (libc::sockaddr_storage, libc::socklen_t);
+
+pub fn to_storage(a: SocketAddr) -> Name {
     // SAFETY: zeroed sockaddr_storage is valid, and each sockaddr kind written into it fits.
     unsafe {
         let mut s: libc::sockaddr_storage = zeroed();
@@ -95,39 +98,42 @@ pub struct RecvBatch {
     bufs: Vec<u8>,
     addrs: Vec<libc::sockaddr_storage>,
     lens: Vec<usize>,
+    /// `recvmmsg` arguments, rebuilt by each `recv` in buffers kept across calls.
+    iov: Vec<libc::iovec>,
+    hdrs: Vec<libc::mmsghdr>,
 }
 
 impl RecvBatch {
     pub fn new(n: usize) -> Self {
         // SAFETY: an all-zero sockaddr_storage is valid.
         let blank: libc::sockaddr_storage = unsafe { zeroed() };
-        RecvBatch { bufs: vec![0; n * RECV_BUF], addrs: vec![blank; n], lens: vec![0; n] }
+        RecvBatch { bufs: vec![0; n * RECV_BUF], addrs: vec![blank; n], lens: vec![0; n], iov: Vec::with_capacity(n), hdrs: Vec::with_capacity(n) }
     }
 
     /// One non-blocking `recvmmsg`: the number of datagrams now readable through `get` (0 if none).
     pub fn recv(&mut self, s: &UdpSocket) -> usize {
         let n = self.lens.len();
-        let mut iov: Vec<libc::iovec> = self.bufs.chunks_mut(RECV_BUF).map(|b| libc::iovec { iov_base: b.as_mut_ptr().cast(), iov_len: b.len() }).collect();
-        let mut hdrs: Vec<libc::mmsghdr> = (0..n)
-            .map(|i| {
-                // SAFETY: an all-zero msghdr is valid; the fields set below point into live buffers.
-                let mut h: libc::msghdr = unsafe { zeroed() };
-                h.msg_name = (&mut self.addrs[i] as *mut libc::sockaddr_storage).cast();
-                h.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-                h.msg_iov = &mut iov[i];
-                h.msg_iovlen = 1;
-                libc::mmsghdr { msg_hdr: h, msg_len: 0 }
-            })
-            .collect();
+        self.iov.clear();
+        self.iov.extend(self.bufs.chunks_mut(RECV_BUF).map(|b| libc::iovec { iov_base: b.as_mut_ptr().cast(), iov_len: b.len() }));
+        self.hdrs.clear();
+        self.hdrs.extend((0..n).map(|i| {
+            // SAFETY: an all-zero msghdr is valid; the fields set below point into live buffers.
+            let mut h: libc::msghdr = unsafe { zeroed() };
+            h.msg_name = (&mut self.addrs[i] as *mut libc::sockaddr_storage).cast();
+            h.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            h.msg_iov = &mut self.iov[i];
+            h.msg_iovlen = 1;
+            libc::mmsghdr { msg_hdr: h, msg_len: 0 }
+        }));
         let r = loop {
             // SAFETY: `hdrs` holds `n` headers whose buffers (iov, addrs, bufs) outlive the call.
-            let r = unsafe { libc::recvmmsg(s.as_raw_fd(), hdrs.as_mut_ptr(), n as _, libc::MSG_DONTWAIT as _, std::ptr::null_mut()) };
+            let r = unsafe { libc::recvmmsg(s.as_raw_fd(), self.hdrs.as_mut_ptr(), n as _, libc::MSG_DONTWAIT as _, std::ptr::null_mut()) };
             if r < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
             break r.max(0) as usize;
         };
-        for (len, h) in self.lens.iter_mut().zip(&hdrs[..r]) {
+        for (len, h) in self.lens.iter_mut().zip(&self.hdrs[..r]) {
             *len = h.msg_len as usize;
         }
         r
@@ -149,7 +155,11 @@ pub struct SendStats {
 pub struct SendBatch {
     buf: Vec<u8>,
     /// (to, start in buf, len, segments)
-    q: Vec<(SocketAddr, usize, usize, u16)>,
+    q: Vec<(Name, usize, usize, u16)>,
+    /// `sendmmsg` arguments, rebuilt by each `flush` in buffers kept across calls.
+    iov: Vec<libc::iovec>,
+    cmsg: Vec<[u64; 4]>,
+    hdrs: Vec<libc::mmsghdr>,
     /// Benchmarks only: `flush` drops the queue as if it had all been sent, with no syscall.
     pub dry: bool,
     /// Tests only: `flush` first appends each queued message's (to, bytes, segments) here.
@@ -162,22 +172,25 @@ impl SendBatch {
         SendBatch {
             buf: Vec::new(),
             q: Vec::new(),
+            iov: Vec::new(),
+            cmsg: Vec::new(),
+            hdrs: Vec::new(),
             dry: false,
             #[cfg(test)]
             tap: None,
         }
     }
 
-    pub fn push(&mut self, to: SocketAddr, buf: &[u8], segs: u16) {
-        self.q.push((to, self.buf.len(), buf.len(), segs));
+    pub fn push(&mut self, to: &Name, buf: &[u8], segs: u16) {
+        self.q.push((*to, self.buf.len(), buf.len(), segs));
         self.buf.extend_from_slice(buf);
     }
 
     /// Queues one client's tick packed in place: `pack` appends it to the batch buffer and returns its
     /// messages at their offsets there (as `packer::pack_tick` does), so it is never copied in user space.
-    pub fn push_packed(&mut self, to: SocketAddr, pack: impl FnOnce(&mut Vec<u8>) -> Packed) -> Packed {
+    pub fn push_packed(&mut self, to: &Name, pack: impl FnOnce(&mut Vec<u8>) -> Packed) -> Packed {
         let pk = pack(&mut self.buf);
-        self.q.extend(pk.msgs.iter().map(|&(at, len, segs)| (to, at, len, segs)));
+        self.q.extend(pk.msgs().map(|(at, len, segs)| (*to, at, len, segs)));
         pk
     }
 
@@ -191,7 +204,7 @@ impl SendBatch {
         }
         #[cfg(test)]
         if let Some(t) = &mut self.tap {
-            t.extend(self.q.iter().map(|m| (m.0, self.buf[m.1..m.1 + m.2].to_vec(), m.3)));
+            t.extend(self.q.iter().map(|m| (from_storage(&m.0 .0), self.buf[m.1..m.1 + m.2].to_vec(), m.3)));
         }
         if self.dry {
             // clear, not replace: the buffers keep their capacity as after a real flush
@@ -200,36 +213,37 @@ impl SendBatch {
             st.sent_msgs = n as u32;
             return st;
         }
-        let mut names: Vec<(libc::sockaddr_storage, libc::socklen_t)> = self.q.iter().map(|m| to_storage(m.0)).collect();
-        let mut iov: Vec<libc::iovec> = self.q.iter().map(|m| libc::iovec { iov_base: self.buf[m.1..].as_ptr() as *mut _, iov_len: m.2 }).collect();
-        let mut cmsg = vec![[0u64; 4]; n];
-        let mut hdrs: Vec<libc::mmsghdr> = (0..n)
-            .map(|i| {
-                // SAFETY: an all-zero msghdr is valid; the pointers set below stay live for the calls,
-                // and the 32-byte, 8-aligned cmsg buffer holds CMSG_SPACE(2) = 24 bytes.
-                unsafe {
-                    let mut h: libc::msghdr = zeroed();
-                    h.msg_name = (&mut names[i].0 as *mut libc::sockaddr_storage).cast();
-                    h.msg_namelen = names[i].1;
-                    h.msg_iov = &mut iov[i];
-                    h.msg_iovlen = 1;
-                    if self.q[i].3 > 1 {
-                        h.msg_control = cmsg[i].as_mut_ptr().cast();
-                        h.msg_controllen = libc::CMSG_SPACE(2) as _;
-                        let c = libc::CMSG_FIRSTHDR(&h);
-                        (*c).cmsg_level = SOL_UDP;
-                        (*c).cmsg_type = UDP_SEGMENT;
-                        (*c).cmsg_len = libc::CMSG_LEN(2) as _;
-                        std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<u16>(), DGRAM_MAX as u16);
-                    }
-                    libc::mmsghdr { msg_hdr: h, msg_len: 0 }
+        self.iov.clear();
+        self.iov.extend(self.q.iter().map(|m| libc::iovec { iov_base: self.buf[m.1..].as_ptr() as *mut _, iov_len: m.2 }));
+        if self.cmsg.len() < n {
+            self.cmsg.resize(n, [0; 4]);
+        }
+        self.hdrs.clear();
+        self.hdrs.extend((0..n).map(|i| {
+            // SAFETY: an all-zero msghdr is valid; the pointers set below stay live for the calls (the kernel
+            // only reads the name), and the 32-byte, 8-aligned cmsg buffer holds CMSG_SPACE(2) = 24 bytes.
+            unsafe {
+                let mut h: libc::msghdr = zeroed();
+                h.msg_name = (&self.q[i].0 .0 as *const libc::sockaddr_storage).cast_mut().cast();
+                h.msg_namelen = self.q[i].0 .1;
+                h.msg_iov = &mut self.iov[i];
+                h.msg_iovlen = 1;
+                if self.q[i].3 > 1 {
+                    h.msg_control = self.cmsg[i].as_mut_ptr().cast();
+                    h.msg_controllen = libc::CMSG_SPACE(2) as _;
+                    let c = libc::CMSG_FIRSTHDR(&h);
+                    (*c).cmsg_level = SOL_UDP;
+                    (*c).cmsg_type = UDP_SEGMENT;
+                    (*c).cmsg_len = libc::CMSG_LEN(2) as _;
+                    std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<u16>(), DGRAM_MAX as u16);
                 }
-            })
-            .collect();
+                libc::mmsghdr { msg_hdr: h, msg_len: 0 }
+            }
+        }));
         let mut done = 0;
         while done < n {
-            // SAFETY: `hdrs[done..]` are valid headers pointing into `names`, `iov`, `cmsg` and `self.buf`.
-            let r = unsafe { libc::sendmmsg(s.as_raw_fd(), hdrs[done..].as_mut_ptr(), (n - done) as _, 0) };
+            // SAFETY: `hdrs[done..]` are valid headers pointing into `q`, `iov`, `cmsg` and `buf`.
+            let r = unsafe { libc::sendmmsg(s.as_raw_fd(), self.hdrs[done..].as_mut_ptr(), (n - done) as _, 0) };
             if r > 0 {
                 st.sent_msgs += r as u32;
                 done += r as usize;
@@ -268,32 +282,48 @@ impl SendBatch {
 mod tests {
     use super::*;
 
-    #[test]
-    fn gso_batch_arrives_as_segments() {
-        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let tx = bind_ports("127.0.0.1".parse().unwrap(), 0, 1).unwrap().remove(0);
-        let to = rx.local_addr().unwrap();
-        let mut b = SendBatch::new();
-        let three: Vec<u8> = (0..2 * DGRAM_MAX + 100).map(|i| (i / DGRAM_MAX) as u8 + 1).collect();
-        b.push(to, &three, 3);
-        b.push(to, &[9; 42], 1);
-        assert_eq!(b.flush(&tx), SendStats { sent_msgs: 2, eagain: 0, other_err: 0 });
-        rx.set_nonblocking(true).unwrap();
-        let mut rb = RecvBatch::new(8);
+    /// Up to `n` datagrams that reach `rx`, each checked to come from `from`.
+    fn drain(rb: &mut RecvBatch, rx: &UdpSocket, from: SocketAddr, n: usize) -> Vec<Vec<u8>> {
         let mut got = Vec::new();
         for _ in 0..1000 {
-            for i in 0..rb.recv(&rx) {
-                let (from, d) = rb.get(i);
-                assert_eq!(from, tx.local_addr().unwrap());
+            for i in 0..rb.recv(rx) {
+                let (a, d) = rb.get(i);
+                assert_eq!(a, from);
                 got.push(d.to_vec());
             }
-            if got.len() == 4 {
+            if got.len() >= n {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        assert_eq!(got.iter().map(Vec::len).collect::<Vec<_>>(), vec![DGRAM_MAX, DGRAM_MAX, 100, 42]);
-        assert!(got[0].iter().all(|&x| x == 1) && got[2].iter().all(|&x| x == 3) && got[3] == [9; 42]);
+        got
+    }
+
+    /// Two flushes through one batch, the second with the order and the receivers swapped, so it reuses the
+    /// first's buffers with the GSO message in the other slot: each message reaches its own address, split
+    /// into its segments.
+    #[test]
+    fn gso_batch_arrives_as_segments() {
+        let rx = [(); 2].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let tx = bind_ports("127.0.0.1".parse().unwrap(), 0, 1).unwrap().remove(0);
+        let from = tx.local_addr().unwrap();
+        let (mut b, mut rb) = (SendBatch::new(), RecvBatch::new(8));
+        let three: Vec<u8> = (0..2 * DGRAM_MAX + 100).map(|i| (i / DGRAM_MAX) as u8 + 1).collect();
+        for k in 0..2 {
+            let (to3, to1) = (to_storage(rx[k].local_addr().unwrap()), to_storage(rx[1 - k].local_addr().unwrap()));
+            if k == 0 {
+                b.push(&to3, &three, 3);
+                b.push(&to1, &[9; 42], 1);
+            } else {
+                b.push(&to1, &[9; 42], 1);
+                b.push(&to3, &three, 3);
+            }
+            assert_eq!(b.flush(&tx), SendStats { sent_msgs: 2, eagain: 0, other_err: 0 });
+            let got = drain(&mut rb, &rx[k], from, 3);
+            assert_eq!(got.iter().map(Vec::len).collect::<Vec<_>>(), vec![DGRAM_MAX, DGRAM_MAX, 100]);
+            assert!((0..3).all(|i| got[i].iter().all(|&x| x == i as u8 + 1)));
+            assert_eq!(drain(&mut rb, &rx[1 - k], from, 1), vec![vec![9; 42]]);
+        }
     }
 
     /// Behind a queued message, the batch gets the same bytes and GSO messages, shifted to their place, as
@@ -301,18 +331,19 @@ mod tests {
     #[test]
     fn push_packed_appends_in_place() {
         use crate::packer::{pack_tick, Hdr};
-        let to = "127.0.0.1:9".parse().unwrap();
+        let addr = "127.0.0.1:9".parse().unwrap();
+        let to = to_storage(addr);
         let table: Vec<[u8; 13]> = (0..6000).map(|i| crate::wire::record(i, i as f32, 0.5, 1)).collect();
         let recs: Vec<u32> = (0..6000).rev().collect();
-        let pack = |out: &mut Vec<u8>| pack_tick(out, &Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 }, &[], &table, &recs, &[1, 0, 0x87]);
+        let pack = |out: &mut Vec<u8>| pack_tick(out, &Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 }, &[], &[], &table, &recs, &[1, 0, 0x87]);
         let mut b = SendBatch::new();
-        b.push(to, &[9; 42], 1);
-        let pk = b.push_packed(to, pack);
+        b.push(&to, &[9; 42], 1);
+        let pk = b.push_packed(&to, pack);
         let mut fresh = Vec::new();
         let want = pack(&mut fresh);
-        assert!(want.msgs.len() >= 2 && pk.msgs.iter().map(|m| m.0 - 42).eq(want.msgs.iter().map(|m| m.0)));
+        assert!(want.msgs().count() >= 2 && pk.msgs().map(|m| m.0 - 42).eq(want.msgs().map(|m| m.0)));
         assert_eq!(b.buf[42..], fresh[..]);
-        assert!(b.q[1..].iter().map(|m| (m.0, m.1 - 42, m.2, m.3)).eq(want.msgs.iter().map(|m| (to, m.0, m.1, m.2))));
+        assert!(b.q[1..].iter().map(|m| (from_storage(&m.0 .0), m.0 .1, m.1 - 42, m.2, m.3)).eq(want.msgs().map(|m| (addr, to.1, m.0, m.1, m.2))));
     }
 
     #[test]
@@ -320,7 +351,7 @@ mod tests {
         let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
         let tx = bind_ports("127.0.0.1".parse().unwrap(), 0, 1).unwrap().remove(0);
         let mut b = SendBatch { dry: true, ..SendBatch::new() };
-        b.push(rx.local_addr().unwrap(), &[7; 42], 1);
+        b.push(&to_storage(rx.local_addr().unwrap()), &[7; 42], 1);
         assert_eq!(b.flush(&tx), SendStats { sent_msgs: 1, eagain: 0, other_err: 0 });
         assert_eq!(b.flush(&tx), SendStats::default(), "the queue is empty");
         rx.set_nonblocking(true).unwrap();

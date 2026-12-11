@@ -109,6 +109,62 @@ fn small_pages(m: &mut Membership, workers: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Heap allocations and reallocations on this thread while counting; `None` when not counting.
+        static ALLOCS: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    struct Counting;
+
+    fn count() {
+        let _ = ALLOCS.try_with(|c| c.set(c.get().map(|n| n + 1)));
+    }
+
+    // SAFETY: forwards every call to the system allocator unchanged; counting only touches a thread-local Cell.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            count();
+            System.alloc(l)
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            System.dealloc(p, l)
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
+            count();
+            System.realloc(p, l, size)
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// Once every buffer has grown to its working size, a send phase allocates nothing. A crowd stands still
+    /// within 110 of each other; ticks 400..800 repeat every push cadence of 0..400 (MINIMAP is the longest).
+    #[test]
+    fn warm_send_phase_allocates_nothing() {
+        let mut b = Bench::new(100, 2, true, 5).unwrap();
+        let p = b.players();
+        for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
+            (p.x[s], p.y[s]) = (5000.0 + (s % 10) as f32 * 11.0, 5000.0 + (s / 10 % 10) as f32 * 11.0);
+        }
+        (0..400).for_each(|t| drop(b.tick(t)));
+        let mut n = 0;
+        for t in 400..800 {
+            // Bench::tick, counting only inside tick::send
+            b.g.grid.build(&b.g.players, t);
+            let wpr = b.members.words_per_row();
+            for (w, rows) in b.members.worker_rows(2).into_iter().enumerate() {
+                b.sess[w].iter_mut().for_each(|s| s.out.on_ack(s.max_sent + 1));
+                ALLOCS.set(Some(0));
+                tick::send(&mut b.nets[w], &b.g, &mut b.sess[w], rows, wpr, w, t, &mut b.scratch[w], &b.stats);
+                n += ALLOCS.take().unwrap();
+            }
+        }
+        assert_eq!(n, 0, "allocations in 400 warm ticks of 100 clients");
+    }
 
     /// 400 players within 135 units of each other: each sees the other 399, those within 50 every tick
     /// and the rest a quarter at a time; the sink and dry runs build the same datagrams.
@@ -138,6 +194,7 @@ mod tests {
     fn fixed_scene_bytes_unchanged() {
         let mut b = Bench::new(300, 2, false, 11).unwrap();
         b.nets.iter_mut().flat_map(|n| &mut n.batches).for_each(|t| t.tap = Some(Vec::new()));
+        let mut counted = (0, 0);
         for t in (0..12).chain([1200, 1201, 1300]) {
             let p = b.players();
             for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
@@ -145,16 +202,19 @@ mod tests {
                 let away = if s % 7 == 0 && (5..9).contains(&t) { 200.0 } else { 0.0 };
                 (p.x[s], p.y[s]) = (5000.0 + (s % 20) as f32 * 9.5 + (s % 3) as f32 * 0.37 + away, 5000.0 + (s / 20 % 15) as f32 * 9.5 + t as f32 * 0.25);
             }
-            b.tick(t);
+            for w in b.tick(t) {
+                counted = (counted.0 + w.dgrams, counted.1 + w.bytes);
+            }
         }
-        let (mut msgs, mut bytes, mut multi, mut h) = (0, 0, 0, 0xcbf2_9ce4_8422_2325u64);
+        let (mut msgs, mut dgrams, mut bytes, mut multi, mut h) = (0, 0, 0, 0, 0xcbf2_9ce4_8422_2325u64);
         for (_, m, segs) in b.nets.iter_mut().flat_map(|n| &mut n.batches).flat_map(|t| t.tap.take().unwrap()) {
-            (msgs, bytes, multi) = (msgs + 1, bytes + m.len(), multi + (segs > 1) as usize);
+            (msgs, dgrams, bytes, multi) = (msgs + 1, dgrams + segs as u64, bytes + m.len(), multi + (segs > 1) as usize);
             for &x in segs.to_le_bytes().iter().chain(&(m.len() as u32).to_le_bytes()).chain(&m) {
                 h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
             }
         }
         assert!(multi > 0, "some clients need more than one segment");
         assert_eq!((msgs, bytes, h), (4500, 9_484_459, 0x3531_fc9a_b13f_c51f));
+        assert_eq!(counted, (dgrams, bytes as u64), "tx_pkts and tx_bytes count every queued datagram and byte");
     }
 }

@@ -9,6 +9,7 @@ use crate::game::{
 };
 use crate::grid::Grid;
 use crate::names;
+use crate::net::SendStats;
 use crate::packer::{pack_tick, Hdr};
 use crate::players::{Players, ELF, NEVER, QUEEN, SLOTS_PER_WORKER, YETI};
 use crate::server::{Msg, Net, Session, St};
@@ -658,6 +659,8 @@ pub(crate) struct SendScratch {
     frames: Vec<u8>,
     tick_end: Vec<u8>,
     events: Vec<Event>,
+    /// This client's due reliable messages (`RelOut::due`).
+    due: Vec<(u32, std::ops::Range<usize>)>,
     /// This tick's MINIMAP frame, the same for every player: built once per worker per tick.
     minimap: Vec<u8>,
     minimap_tick: Option<u32>,
@@ -673,6 +676,9 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
     let p = &g.players;
     let mut built = 0;
     let mut sp = SendSplit::default();
+    // summed here and added to `stats` once per tick: an atomic add per client would move the shared Stats
+    // cache line between the workers' cores every client
+    let (mut bytes, mut pkts, mut resends, mut ext, mut errs) = (0, 0, 0, 0, SendStats::default());
     // skipped sessions and a closed client's frames count toward the next client's view
     let mut t = now_ns();
     for i in 0..sess.len() {
@@ -732,9 +738,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
         if due(ROUND_BOARD, tick, id) {
             x.frames.extend_from_slice(&g.board);
         }
-        if x.frames.len() > ext_at {
-            stats.ext_bytes.fetch_add((x.frames.len() - ext_at) as u64, Relaxed);
-        }
+        ext += (x.frames.len() - ext_at) as u64;
         if !x.frames.is_empty() {
             s.out.push(&x.frames);
         }
@@ -742,37 +746,41 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
             net.close(sess, i, true); // the client stopped acking
             continue;
         }
-        let due = s.out.due(tick, DUE_BUDGET);
-        let resent = due.iter().filter(|d| d.0 <= s.max_sent).count();
-        s.max_sent = due.last().map_or(s.max_sent, |d| d.0.max(s.max_sent));
-        let rel: Vec<(u32, &[u8])> = due.into_iter().map(|(seq, r)| (seq, s.out.body(r))).collect();
+        s.out.due(tick, DUE_BUDGET, &mut x.due);
+        resends += x.due.iter().filter(|d| d.0 <= s.max_sent).count() as u64;
+        s.max_sent = x.due.last().map_or(s.max_sent, |d| d.0.max(s.max_sent));
         x.tick_end.clear();
         wire::tick_end(&mut x.tick_end, tick, p.move_seq[slot], p.x[slot], p.y[slot], p.flags(slot, tick), 0);
         let hdr = Hdr { session: s.sid, ack: s.inp.ack(), tick, rel_next: s.out.rel_next() };
-        let pk = net.batches[s.sock].push_packed(s.addr, |b| pack_tick(b, &hdr, &rel, g.grid.recs(), &x.view.records, &x.tick_end));
-        stats.tx_bytes.fetch_add(pk.msgs.iter().map(|m| m.1 as u64).sum(), Relaxed);
-        stats.tx_pkts.fetch_add(pk.nseg as u64, Relaxed);
-        stats.resends.fetch_add(resent as u64, Relaxed);
+        let pk = net.batches[s.sock].push_packed(&s.name, |b| pack_tick(b, &hdr, &x.due, s.out.bodies(), g.grid.recs(), &x.view.records, &x.tick_end));
+        bytes += pk.len as u64;
+        pkts += pk.nseg as u64;
         t = now_ns();
         sp.pack += t - tv;
         built += 1;
         if built % FLUSH_EVERY == 0 {
-            flush(net, stats);
+            flush(net, &mut errs);
             let tf = now_ns();
             sp.flush += tf - t;
             t = tf;
         }
     }
-    flush(net, stats);
+    flush(net, &mut errs);
     sp.flush += now_ns() - t;
+    for (c, n) in [(&stats.tx_bytes, bytes), (&stats.tx_pkts, pkts), (&stats.resends, resends), (&stats.ext_bytes, ext), (&stats.eagain, errs.eagain as u64), (&stats.other_err, errs.other_err as u64)] {
+        if n > 0 {
+            c.fetch_add(n, Relaxed);
+        }
+    }
     sp
 }
 
-fn flush(net: &mut Net, stats: &Stats) {
+/// Sends every socket's queue, adding its errors to `errs`.
+fn flush(net: &mut Net, errs: &mut SendStats) {
     for (b, s) in net.batches.iter_mut().zip(&net.socks) {
         let r = b.flush(s);
-        stats.eagain.fetch_add(r.eagain as u64, Relaxed);
-        stats.other_err.fetch_add(r.other_err as u64, Relaxed);
+        errs.eagain += r.eagain;
+        errs.other_err += r.other_err;
     }
 }
 

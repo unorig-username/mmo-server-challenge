@@ -86,6 +86,8 @@ pub(crate) struct Session {
     pub st: St,
     pub sid: u32,
     pub addr: SocketAddr,
+    /// `addr` as `sendmmsg` takes it, converted once.
+    pub name: net::Name,
     /// Index into the worker's sockets.
     pub sock: usize,
     nonce: u64,
@@ -100,7 +102,7 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn new(st: St, sid: u32, addr: SocketAddr, sock: usize, nonce: u64, tick: u32) -> Self {
-        Session { st, sid, addr, sock, nonce, last_rx: tick, slot: None, out: RelOut::new(), inp: RelIn::new(), inbox: Vec::new(), max_sent: 0 }
+        Session { st, sid, addr, name: net::to_storage(addr), sock, nonce, last_rx: tick, slot: None, out: RelOut::new(), inp: RelIn::new(), inbox: Vec::new(), max_sent: 0 }
     }
 }
 

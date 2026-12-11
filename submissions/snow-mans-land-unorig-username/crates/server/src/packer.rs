@@ -2,6 +2,7 @@
 //! DATA segments, grouped into UDP GSO messages (docs/PROTOCOL.md, UDP transport).
 
 use crate::wire::state_header;
+use std::ops::Range;
 use tide::proto::{STATE_MAX_RECORDS, STATE_RECORD};
 use tide::udp::{put_data_header, put_rel, set_nrel, DGRAM_MAX, NSEG_AT, REL_HDR, REL_MAX};
 
@@ -16,21 +17,35 @@ pub struct Hdr {
     pub rel_next: u32,
 }
 
+/// One client's tick: `len` bytes from `at` in the output, `nseg` segments of `DGRAM_MAX` (the last may be short).
+#[derive(Clone, Copy)]
 pub struct Packed {
     pub nseg: u8,
-    /// (byte start, byte len, segment count) per GSO message.
-    pub msgs: Vec<(usize, usize, u16)>,
+    pub at: usize,
+    pub len: usize,
 }
 
-/// `records`: indices into `table` of the 13-byte records, in send order; `tick_end`: one whole TICK_END
-/// frame. Writes at the end of `out` and gives message offsets in `out`.
+impl Packed {
+    /// (byte start, byte len, segment count) per GSO message, at most `GSO_MAX_SEGS` segments each.
+    pub fn msgs(self) -> impl Iterator<Item = (usize, usize, u16)> {
+        let (nseg, end) = (self.nseg as usize, self.at + self.len);
+        (0..nseg).step_by(GSO_MAX_SEGS).map(move |s| {
+            let (a, c) = (self.at + s * DGRAM_MAX, (nseg - s).min(GSO_MAX_SEGS));
+            (a, (a + c * DGRAM_MAX).min(end) - a, c as u16)
+        })
+    }
+}
+
+/// `rel`: reliable messages as (seq, byte range of `bodies`); `records`: indices into `table` of the
+/// 13-byte records, in send order; `tick_end`: one whole TICK_END frame. Writes at the end of `out` and
+/// returns where (`Packed`).
 /// Places every `rel` message in order. Non-final segments are zero-padded to
 /// `DGRAM_MAX`; the client cuts each segment's unreliable tail at a zero frame
 /// length, so padding never enters the stream. A GSO message has equal-size
 /// segments except possibly its last.
 /// Padding <= 12 B in a non-final segment that carries records, while records
 /// remain; up to 21 B only when reliable messages leave a gap too small for one record.
-pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, &[u8])], table: &[[u8; STATE_RECORD]], records: &[u32], tick_end: &[u8]) -> Packed {
+pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, Range<usize>)], bodies: &[u8], table: &[[u8; STATE_RECORD]], records: &[u32], tick_end: &[u8]) -> Packed {
     debug_assert!(rel.iter().all(|r| r.1.len() <= REL_MAX));
     let base = out.len();
     let (mut rel_i, mut rec_i, mut nseg) = (0, 0, 0usize);
@@ -39,7 +54,7 @@ pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, &[u8])], table: &[[u8;
         let nrel_at = put_data_header(out, h.session, h.ack, h.tick, h.rel_next, nseg as u8, 0);
         let mut nrel = 0u16;
         while rel_i < rel.len() && out.len() - start + REL_HDR + rel[rel_i].1.len() <= DGRAM_MAX {
-            put_rel(out, rel[rel_i].0, rel[rel_i].1);
+            put_rel(out, rel[rel_i].0, &bodies[rel[rel_i].1.clone()]);
             rel_i += 1;
             nrel += 1;
         }
@@ -81,16 +96,7 @@ pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, &[u8])], table: &[[u8;
     for i in 0..nseg {
         out[base + i * DGRAM_MAX + NSEG_AT] = nseg as u8;
     }
-    let mut msgs = Vec::new();
-    let mut s = 0;
-    while s < nseg {
-        let c = (nseg - s).min(GSO_MAX_SEGS);
-        let a = base + s * DGRAM_MAX;
-        let b = if s + c == nseg { out.len() } else { a + c * DGRAM_MAX };
-        msgs.push((a, b - a, c as u16));
-        s += c;
-    }
-    Packed { nseg: nseg as u8, msgs }
+    Packed { nseg: nseg as u8, at: base, len: out.len() - base }
 }
 
 #[cfg(test)]
@@ -118,7 +124,7 @@ mod tests {
 
     fn segs(out: &[u8], pk: &Packed) -> Vec<Vec<u8>> {
         let mut v = Vec::new();
-        for &(s, l, c) in &pk.msgs {
+        for (s, l, c) in pk.msgs() {
             let m = &out[s..s + l];
             for i in 0..c as usize {
                 v.push(m[i * DGRAM_MAX..((i + 1) * DGRAM_MAX).min(l)].to_vec());
@@ -152,10 +158,14 @@ mod tests {
     }
 
     fn pack(bodies: &[Vec<u8>], nrecs: usize) -> (Packed, Vec<Vec<u8>>) {
-        let rel: Vec<(u32, &[u8])> = bodies.iter().enumerate().map(|(i, b)| (i as u32 + 1, b.as_slice())).collect();
+        let mut at = 0;
+        let rel: Vec<(u32, Range<usize>)> = bodies.iter().zip(1..).map(|(b, seq)| {
+            at += b.len();
+            (seq, at - b.len()..at)
+        }).collect();
         let h = Hdr { session: 77, ack: 1, tick: 5, rel_next: bodies.len() as u32 + 1 };
         let mut out = Vec::new();
-        let pk = pack_tick(&mut out, &h, &rel, &recs(nrecs), &idx(nrecs), &te(5));
+        let pk = pack_tick(&mut out, &h, &rel, &bodies.concat(), &recs(nrecs), &idx(nrecs), &te(5));
         let s = segs(&out, &pk);
         (pk, s)
     }
@@ -272,18 +282,18 @@ mod tests {
     fn gso_messages_capped() {
         let mut out = Vec::new();
         let h = Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 };
-        let pk = pack_tick(&mut out, &h, &[], &recs(6000), &idx(6000), &te(1));
-        assert!(pk.msgs.len() >= 2);
-        assert!(pk.msgs.iter().all(|m| m.2 as usize <= GSO_MAX_SEGS));
-        assert_eq!(pk.msgs.iter().map(|m| m.2 as usize).sum::<usize>(), pk.nseg as usize);
-        assert_eq!(pk.msgs.iter().map(|m| m.1).sum::<usize>(), out.len());
+        let pk = pack_tick(&mut out, &h, &[], &[], &recs(6000), &idx(6000), &te(1));
+        assert!(pk.msgs().count() >= 2);
+        assert!(pk.msgs().all(|m| m.2 as usize <= GSO_MAX_SEGS));
+        assert_eq!(pk.msgs().map(|m| m.2 as usize).sum::<usize>(), pk.nseg as usize);
+        assert_eq!(pk.msgs().map(|m| m.1).sum::<usize>(), out.len());
     }
 
     #[test]
     fn empty_tick_is_42_bytes() {
         let mut out = Vec::new();
         let h = Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 };
-        let pk = pack_tick(&mut out, &h, &[], &[], &[], &te(1));
-        assert_eq!((out.len(), pk.nseg, pk.msgs.clone()), (42, 1, vec![(0, 42, 1)]));
+        let pk = pack_tick(&mut out, &h, &[], &[], &[], &[], &te(1));
+        assert_eq!((out.len(), pk.nseg, pk.msgs().collect::<Vec<_>>()), (42, 1, vec![(0, 42, 1)]));
     }
 }
