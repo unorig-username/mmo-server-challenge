@@ -2025,4 +2025,30 @@ mod tests {
         }
         assert!(want.0 == 2097.0 && want.1 > 2095.0 && want.1 < 2100.0, "stopped in the corner below y = 2100: {want:?}");
     }
+
+    /// On the shipped map the ring rules read the rooftop drop: spawns land on foot at least 600 units from
+    /// the ring, the conscript is the Elf nearest it, an Elf inside it picks up a present, and seed 42's
+    /// second drop, on the same rooftop as the first, puts the pass halfway from it to (5,000, 5,000).
+    #[test]
+    fn ring_rules_on_rooftops() {
+        let mut g = Game::new(Players::new(1), 42, 7, crate::load_terrain(Some(MAP), "").unwrap());
+        let (hx, hy) = drop_at(&g, 0);
+        let mut h1 = HotspotPath::new(42, &g.map);
+        h1.seek(1, &g.map);
+        assert!(g.map.hot_at(hx as f64, hy as f64) && (h1.x - hx as f64).hypot(h1.y - hy as f64) < 1000.0, "drops 0 and 1 share a rooftop");
+        for _ in 0..40 {
+            let mut slot = None;
+            g.handle(0, &mut slot, Msg::Hello(b"t".to_vec()), 0, &mut Vec::new());
+            let s = slot.unwrap();
+            let (x, y) = (g.players.x[s], g.players.y[s]);
+            assert!((x - hx).hypot(y - hy) >= 600.0 && g.players.layer[s] == 0 && g.map.allowed_at(x, y, 0), "spawn ({x}, {y})");
+        }
+        let near = join_team(&mut g, 0, (hx, hy), 0);
+        let carrier = join_team(&mut g, 0, (hx + 150.0, hy), 0);
+        run(&mut g, 0..1);
+        assert_eq!(g.royal.queen[0].map(|q| q.slot), Some(near));
+        assert!(g.players.gift[carrier]);
+        run(&mut g, 1..1201);
+        assert_eq!(g.royal.pass, Some((((h1.x + 5000.0) / 2.0) as f32, ((h1.y + 5000.0) / 2.0) as f32)));
+    }
 }

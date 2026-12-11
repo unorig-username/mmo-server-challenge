@@ -7,6 +7,7 @@
 import { TEAMS } from './ui.js';
 import { TIER_NAMES } from './throws.js';
 import { ROLE, beats, roleName } from './roles.js';
+import { ROOFTOPS } from './forecast.js';
 
 const TRUCE = 200, ROUND_CAP = 6000, NO_LOAD = 600, POP_MS = 1500; // rules: the last 200 ticks of a round; a round with no win; no sleigh in a round's first 600 ticks
 const JUMP = 1200, PICK = 200, FROZEN = 60, MELTED = 200, SPEED = 100; // rules (ticks): drop jumps, pickups, out timers; walking speed in units/s
@@ -108,7 +109,7 @@ const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 const liftIn = (tick) => JUMP - (tick % JUMP); // ticks to the next drop jump
 // Whether Santa's lift-off at jump tick j loads a sleigh: not in a truce, nor in a round's first 600 ticks (game/rounds.rs).
 export const liftLoads = (j, start, end) => (j >= end ? j - end >= NO_LOAD : j < end - TRUCE && j - start >= NO_LOAD);
-// Where to go: 'ring' (Santa's ring), 'next' (Santa's next ring) or 'queen' (your Queen).
+// Where to go: 'ring' (Santa's ring), 'next' (Santa's next rooftop) or 'queen' (your Queen).
 export function goalFor(st) {
   if (st.gift && st.queen) return dist(st, st.queen) > 300 && st.tick % JUMP < 600 ? 'ring' : 'queen'; // after a jump she heads for the new ring
   return st.role === ROLE.ELF && !st.gift && st.next && dist(st, st.ring) / SPEED > liftIn(st.tick) / 20 ? 'next' : 'ring';
@@ -140,11 +141,11 @@ const up = (r) => roleName(r).toUpperCase();
 export const badgeText = (r, team, out) =>
   `You: ${up(r)} (${short(team)}${out ? (r === ROLE.QUEEN ? ', melted' : ', frozen') : ''}), beats ${up(ROLES.find((x) => beats(r, x)))}, fears ${up(ROLES.find((x) => beats(x, r)))}`;
 const ORDERS_LINE = { [ROLE.ELF]: "Follow the big arrow to Santa's ring and grab a present", [ROLE.QUEEN]: "Santa crowned you Queen! Stay near Santa's ring to meet your carriers", [ROLE.YETI]: 'Hunt enemy Queens (gold halos)' };
-// The first-orders card's two lines; next: the goal arrow points at Santa's next ring.
+// The first-orders card's two lines; next: the goal arrow points at Santa's next rooftop.
 export const ordersText = (r, team, next = false) =>
-  [`You're ${r === ROLE.ELF ? 'an' : 'a'} ${up(r)} on ${mid(team)}`, next ? "Follow the big arrow to Santa's next ring" : ORDERS_LINE[r]];
+  [`You're ${r === ROLE.ELF ? 'an' : 'a'} ${up(r)} on ${mid(team)}`, next ? "Follow the big arrow to Santa's next rooftop" : ORDERS_LINE[r]];
 // The join callout when Santa's ring lifts off before you could reach it: d units to the next ring, lands in `lift` ticks.
-export const calloutText = (d, lift) => `Santa's next ring: ${Math.round(d).toLocaleString('en-US')} away, lands in ${fmtClock(lift)}. Go!`;
+export const calloutText = (d, lift) => `Santa's next rooftop: ${Math.round(d).toLocaleString('en-US')} away, lands in ${fmtClock(lift)}. Go!`;
 // What C says instead of sending CROWN, or null to send it: a volunteer's crown, yours or another's, stays put, and
 // the server ignores a player who is out. A conscript Queen's CROWN makes her a volunteer.
 export const crownRefusal = (role, volunteer, out) =>
@@ -255,7 +256,7 @@ export class Hud {
     const a = this.arrows, secs = (p) => Math.round(dist(st, p) / SPEED), lift = liftIn(t);
     this.goal = st.ring ? goalFor(st) : null;
     a.ring = st.ring && keep(a.ring, `Santa's ring: ${secs(st.ring)} s`);
-    a.next = st.next && keep(a.next, `Santa's next ring: ${secs(st.next)} s (lands ${fmtClock(lift)})`);
+    a.next = st.next && keep(a.next, `Santa's next rooftop: ${secs(st.next)} s (lands ${fmtClock(lift)})`);
     a.pass = st.pass && keep(a.pass, `Yeti Pass: ${secs(st.pass)} s`);
     a.queen = st.queen && keep(a.queen, `Your Queen: ${secs(st.queen)} s`);
     this.lift = keep(this.lift, `Santa lifts off ${fmtClock(lift)}${liftLoads(t + lift, this.start, this.end) ? '' : ' (no sleigh this time)'}`);
@@ -363,6 +364,8 @@ export class Hud {
     g.fillStyle = '#eef4f8'; g.fillRect(mx, my, ms, ms);
     g.drawImage(o.paint, mx, my, ms, ms);
     g.strokeStyle = '#12202b'; g.lineWidth = 2; g.strokeRect(mx, my, ms, ms);
+    g.strokeStyle = '#7f95a5'; g.lineWidth = 1; // the nine rooftops, outlined over the paint
+    for (const r of ROOFTOPS) g.strokeRect(mx + (r.x / 10000) * ms, my + (r.y / 10000) * ms, Math.max(3 * u, (r.w / 10000) * ms), Math.max(3 * u, (r.w / 10000) * ms));
     const mark = (x, y, col, r) => { g.fillStyle = col; g.beginPath(); g.arc(mx + (x / 10000) * ms, my + (y / 10000) * ms, r * u, 0, 7); g.fill(); };
     if (o.next) mark(o.next.x, o.next.y, '#7a8fa0', 5);
     if (me) mark(me.x, me.y, '#12202b', 4);

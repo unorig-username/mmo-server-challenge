@@ -302,7 +302,7 @@ test('Hud.think: every 10 ticks; the badge names your team; the lift-off label s
   assert.equal(h.badge.text, 'You: ELF (Candy Cane, frozen), beats YETI, fears QUEEN');
   assert.equal(h.lift.text, 'Santa lifts off 0:45');
   assert.deepEqual([h.goal, h.arrows.ring.text, h.arrows.next.text, h.arrows.queen.text, h.arrows.pass.text],
-    ['next', "Santa's ring: 45 s", "Santa's next ring: 75 s (lands 0:45)", 'Your Queen: 46 s', 'Yeti Pass: 32 s'], '45 s away with 44.5 s left: the next ring');
+    ['next', "Santa's ring: 45 s", "Santa's next rooftop: 75 s (lands 0:45)", 'Your Queen: 46 s', 'Yeti Pass: 32 s'], '45 s away with 44.5 s left: the next ring');
   const r = new Hud(names);
   r.hello({ roundLen: 6000, roundOffset: 1900, targets: {} });
   r.think(me({ tick: 2000 }));
@@ -323,8 +323,8 @@ test('badgeText and first-orders text: Elf, conscripted Queen, unreachable ring'
   assert.equal(badgeText(ROLE.QUEEN, 1, true), 'You: QUEEN (Evergreens, melted), beats ELF, fears YETI');
   assert.deepEqual(ordersText(ROLE.ELF, 0), ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's ring and grab a present"]);
   assert.deepEqual(ordersText(ROLE.QUEEN, 1), ["You're a QUEEN on the Evergreens", "Santa crowned you Queen! Stay near Santa's ring to meet your carriers"]);
-  assert.deepEqual(ordersText(ROLE.ELF, 0, true), ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's next ring"], 'the arrow points at the next ring');
-  assert.equal(calloutText(2088.4, 460), "Santa's next ring: 2,088 away, lands in 0:23. Go!");
+  assert.deepEqual(ordersText(ROLE.ELF, 0, true), ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's next rooftop"], 'the arrow points at the next ring');
+  assert.equal(calloutText(2088.4, 460), "Santa's next rooftop: 2,088 away, lands in 0:23. Go!");
 });
 
 test("crownRefusal: C sends CROWN unless a volunteer holds the crown or you are out; a conscript Queen's C keeps her crown", () => {
@@ -348,9 +348,9 @@ test('Hud: the first-orders card after WELCOME and after Fresh Snowfall, the joi
   h.arm(1500, true); // WELCOME
   h.think(me({ tick: 1500, x: 400 })); // Santa's ring is out of reach
   assert.equal(slot(1500).kind, 'callout');
-  assert.deepEqual(slot(1500).lines, ["Santa's next ring: 7,600 away, lands in 0:45. Go!", '']);
+  assert.deepEqual(slot(1500).lines, ["Santa's next rooftop: 7,600 away, lands in 0:45. Go!", '']);
   assert.equal(slot(1560).kind, 'card', 'the callout lasts 3 s');
-  assert.deepEqual(slot(1560).lines, ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's next ring"]);
+  assert.deepEqual(slot(1560).lines, ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's next rooftop"]);
   assert.equal(slot(1660), null, 'the card lasts 8 s');
   const w = new Hud(names);
   w.hello({ roundLen: 6000, roundOffset: 600, targets: {} });

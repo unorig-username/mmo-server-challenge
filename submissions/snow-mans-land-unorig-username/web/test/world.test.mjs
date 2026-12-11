@@ -84,6 +84,12 @@ test('role_kept_across_throw_and_out_flags', () => {
   assert.deepEqual([e().out, e().role], [true, 0]);
   w.onState(4, [rec(7, 3, 0, 1 | (1 << 5))]);
   assert.deepEqual([e().out, e().gift], [false, true]);
+  w.onState(5, [rec(7, 3, 0, 1 | (5 << 5))]); // up on the roof with the present
+  assert.deepEqual([e().roof, e().gift, e().role], [true, true, 0]);
+  w.onState(6, [rec(7, 3, 0, 1 | (4 << 2) | (2 << 5))]); // throwing: still on the roof
+  assert.equal(e().roof, true);
+  w.onState(7, [rec(7, 3, 0, 1)]);
+  assert.equal(e().roof, false);
 });
 
 // flags: team, role code (0 Elf, 1 Elf with a present, 2 Yeti, 3 Queen), tier (0 none, 1-6 a throw, 7 out)

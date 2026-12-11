@@ -27,20 +27,24 @@ export function namedIds(self, ents, k = 6) {
   return ids;
 }
 
-// Tier 0 and 7 carry the role code in bits 5-7 (1 = Elf with a present, 4-7 unknown: Elf); tiers 1-6 are a throw and keep lastRole.
-export function decodeFlags(flags, lastRole = ROLE.ELF) {
-  const tier = (flags >> 2) & 7, code = flags >> 5, throwing = tier >= 1 && tier <= 6;
+// Tier 0 and 7 carry the role code in bits 5-6 (1 = Elf with a present) and bit 7 on the rooftop (layer 1); tiers 1-6 are
+// a throw and keep lastRole and lastRoof.
+export function decodeFlags(flags, lastRole = ROLE.ELF, lastRoof = false) {
+  const tier = (flags >> 2) & 7, code = (flags >> 5) & 3, throwing = tier >= 1 && tier <= 6;
   return {
     team: flags & 3, tier, throwing, out: tier === 7,
     role: throwing ? lastRole : code === ROLE.YETI || code === ROLE.QUEEN ? code : ROLE.ELF,
     gift: !throwing && code === 1,
+    roof: throwing ? lastRoof : flags >= 0x80,
   };
 }
 
 // The Yeti Pass spot for a period: midpoint of the previous (from) and current (to) Supply Drop. Null before the first drop.
+// A drop under 1,000 units from the last is on the same rooftop: then from is the middle of the world (royal.rs on_jump).
 export function passAt(forecast, period) {
   if (period <= 0) return null;
-  const a = forecast.at(period - 1), b = forecast.at(period);
+  const b = forecast.at(period), prev = forecast.at(period - 1), dx = b.x - prev.x, dy = b.y - prev.y;
+  const a = dx * dx + dy * dy < 1000 * 1000 ? { x: 5000, y: 5000 } : prev;
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, from: a, to: b };
 }
 

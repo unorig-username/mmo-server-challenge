@@ -1,11 +1,13 @@
 // The Supply Drop's position from the hotspot seed: splitmix64 and the path in CORE.md on the shipped terrain.txt
 // (dev/gen_terrain.py), where the drop only lands on nine 7 x 7-cell rooftop pads; a draw off them is drawn again.
-// shortcut: the pads are hard-coded (web/test/vectors.json pins them to terrain.txt); load the map if it ever varies.
+// shortcut: the pads are hard-coded (web/test/terrain.test.mjs checks them against terrain.txt); load the map if it ever varies.
 const MASK = (1n << 64n) - 1n;
 const MARGIN = 500, SIZE = 10000, JUMP = 3000, TRIES = 1000, CELL = 25, GRID = 400;
 const LO = MARGIN, HI = SIZE - MARGIN;
-// Pad cells on either axis, ascending: 77-83, 197-203 and 317-323.
-const PAD = [77, 197, 317].flatMap((p) => [0, 1, 2, 3, 4, 5, 6].map((i) => p + i));
+// The rooftops: ROOF_SIZE cells from each of ROOF_CELLS on either axis, so x (and y) in [1925, 2100), [4925, 5100) and [7925, 8100).
+export const ROOF_CELLS = [77, 197, 317], ROOF_SIZE = 7;
+export const ROOFTOPS = ROOF_CELLS.flatMap((r) => ROOF_CELLS.map((c) => ({ x: c * CELL, y: r * CELL, w: ROOF_SIZE * CELL })));
+const PAD = ROOF_CELLS.flatMap((p) => Array.from({ length: ROOF_SIZE }, (_, i) => p + i));
 const cellOf = (v) => Math.min(Math.max(Math.floor(v / CELL), 0), GRID - 1);
 const onPad = (p) => PAD.includes(cellOf(p.x)) && PAD.includes(cellOf(p.y));
 

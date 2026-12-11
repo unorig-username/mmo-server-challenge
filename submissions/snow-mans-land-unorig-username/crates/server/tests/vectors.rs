@@ -2,7 +2,8 @@
 //! real `tide::core` functions. `cargo test -p snow-mans-land-server --test vectors -- --ignored`
 //! rewrites web/test/vectors.json; the normal test fails if the committed file has drifted.
 //!
-//! Format: `hotspot` = [{seed: "<u64 decimal>", pos: [[x, y] x 21]}] (f64, periods 0..=20) on the shipped terrain.txt.
+//! Format: `hotspot` = [{seed: "<u64 decimal>", pos: [[x, y] x 21], pass: [[x, y] x 20]}] on the shipped terrain.txt:
+//! `pos` the drops (f64, periods 0..=20), `pass` the Yeti Pass `Royal::on_jump` sets at jumps 1..=20 (f32).
 //! `step` = [{x, y, dx, dy, ux, uy, ox, oy}] where every value is the f32 bit pattern as a u32
 //! `paint` = {window, window_clamped, minimap}: whole frames (len, op, payload as byte arrays) written by the real
 //! `ext.rs` writers from a known paint state, with `tick`, `cx`, `cy` and the expected `cells` (stored values, row-major).
@@ -11,7 +12,7 @@
 
 use serde_json::{json, Value};
 use snow_mans_land_server::ext;
-use snow_mans_land_server::game::{Paint, PAINT};
+use snow_mans_land_server::game::{Paint, Royal, PAINT};
 use tide::core::{step_pos, unit_dir, HotspotPath};
 use tide::map::TerrainMap;
 use tide::rng::SplitMix64;
@@ -31,13 +32,16 @@ fn hotspot() -> Value {
         SEEDS
             .iter()
             .map(|&seed| {
-                let mut p = HotspotPath::new(seed, &map);
-                let mut pos = vec![json!([p.x, p.y])];
+                let (mut p, mut r) = (HotspotPath::new(seed, &map), Royal::new());
+                let (mut pos, mut pass) = (vec![json!([p.x, p.y])], Vec::new());
                 for _ in 1..PERIODS {
+                    let from = (p.x, p.y);
                     p.advance(&map);
+                    r.on_jump(from, (p.x, p.y));
                     pos.push(json!([p.x, p.y]));
+                    pass.push(json!(r.pass.unwrap()));
                 }
-                json!({ "seed": seed.to_string(), "pos": pos })
+                json!({ "seed": seed.to_string(), "pos": pos, "pass": pass })
             })
             .collect(),
     )

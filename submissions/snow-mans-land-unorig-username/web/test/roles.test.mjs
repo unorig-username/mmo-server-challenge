@@ -7,27 +7,29 @@ import { ROLE, RULES, THREAT, decodeFlags, beats, passAt, markFor, roleName, unp
 const f = (team, tier, hi) => team | (tier << 2) | (hi << 5);
 
 test('decodeFlags: roles at tier 0', () => {
-  assert.deepEqual(decodeFlags(f(1, 0, 0)), { team: 1, tier: 0, throwing: false, out: false, role: ROLE.ELF, gift: false });
-  assert.deepEqual(decodeFlags(f(2, 0, 1)), { team: 2, tier: 0, throwing: false, out: false, role: ROLE.ELF, gift: true });
+  assert.deepEqual(decodeFlags(f(1, 0, 0)), { team: 1, tier: 0, throwing: false, out: false, role: ROLE.ELF, gift: false, roof: false });
+  assert.deepEqual(decodeFlags(f(2, 0, 1)), { team: 2, tier: 0, throwing: false, out: false, role: ROLE.ELF, gift: true, roof: false });
   assert.equal(decodeFlags(f(0, 0, 2)).role, ROLE.YETI);
   assert.equal(decodeFlags(f(3, 0, 3)).role, ROLE.QUEEN);
 });
 
 test('decodeFlags: a throw keeps the last role, octant is not a role', () => {
-  const d = decodeFlags(f(1, 4, 3), ROLE.QUEEN);
-  assert.deepEqual([d.throwing, d.out, d.role, d.tier], [true, false, ROLE.QUEEN, 4]);
+  const d = decodeFlags(f(1, 4, 7), ROLE.QUEEN, true);
+  assert.deepEqual([d.throwing, d.out, d.role, d.tier, d.roof], [true, false, ROLE.QUEEN, 4, true], 'octant 7 is no roof bit either: the last one stays');
+  assert.equal(decodeFlags(f(1, 4, 7), ROLE.QUEEN).roof, false);
 });
 
 test('decodeFlags: tier 7 is out, never a throw', () => {
-  assert.deepEqual(decodeFlags(f(1, 7, 0), ROLE.QUEEN), { team: 1, tier: 7, throwing: false, out: true, role: ROLE.ELF, gift: false });
+  assert.deepEqual(decodeFlags(f(1, 7, 0), ROLE.QUEEN), { team: 1, tier: 7, throwing: false, out: true, role: ROLE.ELF, gift: false, roof: false });
   assert.equal(decodeFlags(f(1, 7, 3)).role, ROLE.QUEEN);
 });
 
-test('decodeFlags: unknown role codes 4-7 are Elf', () => {
-  for (let code = 4; code <= 7; code++) {
+test('decodeFlags: codes 4-7 are the same roles up on the roof (bit 7, layer 1)', () => {
+  for (let code = 0; code <= 7; code++) {
     for (const tier of [0, 7]) {
-      const d = decodeFlags(f(2, tier, code), ROLE.QUEEN);
-      assert.deepEqual([d.role, d.gift, d.out], [ROLE.ELF, false, tier === 7], `code ${code} tier ${tier}`);
+      const d = decodeFlags(f(2, tier, code), ROLE.QUEEN, code < 4);
+      const role = [ROLE.ELF, ROLE.ELF, ROLE.YETI, ROLE.QUEEN][code & 3];
+      assert.deepEqual([d.role, d.gift, d.out, d.roof], [role, (code & 3) === 1, tier === 7, code >= 4], `code ${code} tier ${tier}`);
     }
   }
 });
@@ -52,6 +54,20 @@ test('passAt: null at period 0, midpoint after', () => {
   const p = passAt(fc, 1);
   assert.ok(Math.abs(p.x - (a[0] + b[0]) / 2) < 1e-6 && Math.abs(p.y - (a[1] + b[1]) / 2) < 1e-6);
   assert.deepEqual([p.from, p.to], [fc.at(0), fc.at(1)], 'the old and new drop, for the stampede lane');
+});
+
+test("passAt: the server's Yeti Pass (royal.rs on_jump), halfway to the middle of the world on a repeat rooftop", () => {
+  let repeats = 0;
+  for (const { seed, pos, pass } of JSON.parse(readFileSync(new URL('./vectors.json', import.meta.url))).hotspot) {
+    const fc = new HotspotForecast(BigInt(seed));
+    pass.forEach(([x, y], i) => {
+      const p = passAt(fc, i + 1), same = Math.hypot(pos[i + 1][0] - pos[i][0], pos[i + 1][1] - pos[i][1]) < 1000;
+      assert.ok(Math.abs(p.x - x) < 0.01 && Math.abs(p.y - y) < 0.01, `seed ${seed} jump ${i + 1}: ${p.x},${p.y} vs ${x},${y}`);
+      assert.deepEqual(p.from, same ? { x: 5000, y: 5000 } : fc.at(i), 'the lane runs from where the midpoint is taken');
+      repeats += same;
+    });
+  }
+  assert.ok(repeats >= 5, `the vectors hold repeat rooftops: ${repeats}`);
 });
 
 test('markFor: prey anywhere, threats within 60, enemies only, never the out', () => {

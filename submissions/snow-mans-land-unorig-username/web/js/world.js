@@ -89,14 +89,14 @@ export class World {
   onState(tick, recs, track = true) {
     for (const r of recs) {
       let e = this.players.get(r.id);
-      if (!e) this.players.set(r.id, (e = { id: r.id, name: '', team: 0, flags: 0, role: ROLE.ELF, gift: false, out: false, flashAt: -Infinity }));
-      const d = decodeFlags(r.flags, e.role);
+      if (!e) this.players.set(r.id, (e = { id: r.id, name: '', team: 0, flags: 0, role: ROLE.ELF, gift: false, out: false, roof: false, flashAt: -Infinity }));
+      const d = decodeFlags(r.flags, e.role, e.roof);
       const gap = e.s ? tick - e.s[e.s.length - 1].t : 0;
       if (track && gap > 0 && gap <= SIGHT_GAP && ((d.out && !e.out) || d.role !== e.role)) {
         const t = this.transitions[this.ringAt++ % RING];
         Object.assign(t, { id: e.id, tick, team: d.team, x: r.x, y: r.y, role: e.role, gift: e.gift, out: d.out && !e.out, after: d.role, hit: false });
       }
-      Object.assign(e, { team: d.team, flags: r.flags, role: d.role, out: d.out, gift: d.throwing ? e.gift : d.gift });
+      Object.assign(e, { team: d.team, flags: r.flags, role: d.role, out: d.out, gift: d.throwing ? e.gift : d.gift, roof: d.roof });
       observe(e, tick, r.x, r.y);
     }
   }
@@ -107,7 +107,7 @@ export class World {
     else this.names = { ...(this.names || {}), [id]: name }; // INFO can beat the first STATE
   }
   onTickEnd(te) { this.tick = te.tick; }
-  // Everyone drawable at (fractional) server tick renderTick: {id, name, team, flags, role, gift, out, x, y, snowman, flashAt}.
+  // Everyone drawable at (fractional) server tick renderTick: {id, name, team, flags, role, gift, out, roof, x, y, snowman, flashAt}.
   entities(renderTick) {
     const out = [];
     for (const e of this.players.values()) {
@@ -115,7 +115,7 @@ export class World {
       const n = e.s.length, far = n > 1 && e.s[n - 1].t - e.s[n - 2].t >= 2;
       const [x, y] = position(e, renderTick - (far ? FAR_DELAY : NEAR_DELAY));
       if (!e.name && this.names && this.names[e.id]) e.name = this.names[e.id];
-      out.push({ id: e.id, name: e.name, team: e.team, flags: e.flags, role: e.role, gift: e.gift, out: e.out, x, y, snowman: isSnowman(e, renderTick), flashAt: e.flashAt });
+      out.push({ id: e.id, name: e.name, team: e.team, flags: e.flags, role: e.role, gift: e.gift, out: e.out, roof: e.roof, x, y, snowman: isSnowman(e, renderTick), flashAt: e.flashAt });
     }
     return out;
   }
