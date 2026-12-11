@@ -1,6 +1,6 @@
 //! Per-viewer visibility (spec 6.4): near pass, phased far pass, leaves from the membership bitset.
 
-use crate::grid::{axis, Grid, CELL, GRID};
+use crate::grid::{axis, Grid, GRID};
 use crate::players::{Players, SLOTS_PER_WORKER};
 use std::cell::RefCell;
 
@@ -71,18 +71,6 @@ pub(crate) fn span(v: f32, r: f32) -> std::ops::RangeInclusive<usize> {
     axis(v - r - 0.01)..=axis(v + r + 0.01)
 }
 
-/// The rows of `span(vy, r)`, each with the columns its chord of the radius-`r` circle crosses. Every
-/// point of a row lies at least `dy` from vy (positions are clamped to the world, so a point lies
-/// within its cell), and the chord's radius gets the 0.01 pad too: near a tangent row the chord's
-/// width swings far more than f32 rounding, and 0.01 on r leaves room for it.
-fn chords(vx: f32, vy: f32, r: f32) -> impl Iterator<Item = (usize, std::ops::RangeInclusive<usize>)> {
-    let r2 = (r + 0.01) * (r + 0.01);
-    span(vy, r).map(move |cy| {
-        let dy = (cy as f32 * CELL - vy).max(vy - (cy + 1) as f32 * CELL).max(0.0);
-        (cy, span(vx, (r2 - dy * dy).max(0.0).sqrt()))
-    })
-}
-
 /// Spec 6.4 for one viewer at `tick`. `row` is this viewer's own membership row, the only state written.
 pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], out: &mut ViewOut) {
     out.info.clear();
@@ -95,7 +83,8 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
             seen.resize(row.len(), 0);
         }
         // near pass: every phase within 50; a row of cells is one contiguous range
-        for (cy, xs) in chords(vx, vy, 50.0) {
+        for cy in span(vy, 50.0) {
+            let xs = span(vx, 50.0);
             for i in g.run(cy * GRID + xs.start(), 0).start..g.run(cy * GRID + xs.end(), 3).end {
                 let s = g.slot(i);
                 let (x, y) = g.xy(i);
@@ -114,8 +103,11 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
             }
         }
         // far pass: phase p only, (50, 150]; the viewer is at 0 and skipped
-        for (cy, xs) in chords(vx, vy, VIEW) {
-            for cx in xs {
+        // shortcut: scans the whole square, corners too. Clipping rows to the circle's chord saved no net
+        // time (corner rejects cost under 1 ns; the per-row chord math cost sparse viewers more; perf
+        // findings A4), so retry it only if crowds get much denser.
+        for cy in span(vy, VIEW) {
+            for cx in span(vx, VIEW) {
                 for i in g.run(cy * GRID + cx, ph) {
                     let (x, y) = g.xy(i);
                     let (dx, dy) = (x - vx, y - vy);
@@ -157,6 +149,7 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grid::CELL;
     use tide::rng::SplitMix64;
 
     /// Builds the grid, runs `view` and returns the recorded ids in output order.
@@ -290,21 +283,12 @@ mod tests {
         }
     }
 
-    /// The passes scan only the cells each row's chord crosses: from a cell centre the 150 square loses
-    /// its 4 corner cells, and from near a cell corner the 50 square loses the far corner.
-    #[test]
-    fn chords_clip_the_square_to_the_circle() {
-        let cells = |vx, vy, r| chords(vx, vy, r).map(|(cy, xs)| (cy, *xs.start(), *xs.end())).collect::<Vec<_>>();
-        let mid = (98..=102).map(|cy| (cy, 97, 103));
-        assert_eq!(cells(5025.0, 5025.0, VIEW), [vec![(97, 98, 102)], mid.collect(), vec![(103, 98, 102)]].concat());
-        assert_eq!(cells(5045.0, 5045.0, 50.0), [(99, 100, 101), (100, 99, 101), (101, 99, 101)]);
-    }
-
-    /// The chord clip drops no candidate. Viewers sit on and near cell edges and the world edges; players
+    /// The cell scan drops no candidate. Viewers sit on and near cell edges and the world edges; players
     /// sit where the 50 and 150 circles cross cell edges, one f32 step either side. `view` must record
-    /// exactly what testing every grid member records, in grid order (the order of the unclipped scan).
+    /// exactly what testing every grid member records, in grid order. Any change to which cells the
+    /// passes scan (such as a chord clip) must keep this passing.
     #[test]
-    fn clipped_scan_matches_a_full_scan() {
+    fn cell_scan_matches_a_full_scan() {
         let mut rng = SplitMix64(0xC40D);
         let mut p = Players::new(2);
         let mut id = 0u32;
