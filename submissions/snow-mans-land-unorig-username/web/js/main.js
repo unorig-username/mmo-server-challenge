@@ -11,7 +11,7 @@ import { draw, pxPerUnit } from './render.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
-import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, crownRefusal } from './hud.js';
+import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, meltedBy, crownRefusal } from './hud.js';
 import { sound, sting, jingle, mute, unlock } from './audio.js';
 import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, SPIRIT_MS, SLEIGH_MS } from './juice.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
@@ -155,7 +155,7 @@ Object.assign(ctx.handlers, {
     if (curStart === null || hud.start === curStart) { // the wipe resets every role: no pop-ups
       // the server's stray test (second half of the period, over RULES.stray from the ring) on its own position
       const far = !!ctx.drop && m.tick % HOTSPOT_EVERY >= HOTSPOT_EVERY / 2 && Math.hypot(m.x - ctx.drop.x, m.y - ctx.drop.y) > RULES.stray;
-      for (const t of selfPopups(selfWas, cur, far)) {
+      for (const t of selfPopups(selfWas, cur, far, meltedBy(s.pickedAt, m.tick))) { // s.pickedAt: still the pickup tick here
         hud.popup(t, performance.now());
         if (HURT[t]) kick(sh, HURT[t], performance.now());
         if (t === 'Delivered!') delivered(s.team, m.x, m.y, true);

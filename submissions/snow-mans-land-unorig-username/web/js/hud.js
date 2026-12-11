@@ -51,7 +51,8 @@ export function matchPoint(s, targets) {
 }
 // Pop-ups from your own {role, gift, out} at two TICK_ENDs. The caller keeps the present across a throw, as main.js does.
 // far: you lost a crown where the server hands a stray conscript's on (main.js); anywhere else a teammate's C took it.
-export function selfPopups(p, c, far = false) {
+// melted: a present you lost as an Elf melted (meltedBy), so it was not delivered.
+export function selfPopups(p, c, far = false, melted = false) {
   if (!p) return [];
   if (c.out) return p.out ? [] : [c.role === ROLE.QUEEN ? 'Melted! 10s' : 'Frozen 3s'];
   if (p.out) return []; // thawing
@@ -59,7 +60,7 @@ export function selfPopups(p, c, far = false) {
   if (c.role === ROLE.QUEEN && p.role !== ROLE.QUEEN) return ["Crowned! You're the Queen"];
   if (c.role === ROLE.ELF && p.role === ROLE.YETI) return ['Wrapped! Back to Elf'];
   if (c.role === ROLE.ELF && p.role === ROLE.QUEEN) return [far ? "Crown passed on: stay near Santa's ring" : 'Crown passed to a teammate'];
-  if (c.role === ROLE.ELF && p.role === ROLE.ELF && c.gift !== p.gift) return [c.gift ? '+1 present' : 'Delivered!'];
+  if (c.role === ROLE.ELF && p.role === ROLE.ELF && c.gift !== p.gift) return [c.gift ? '+1 present' : melted ? 'Present melted' : 'Delivered!'];
   return [];
 }
 
@@ -68,6 +69,8 @@ export function selfPopups(p, c, far = false) {
 export const MELT_TICKS = 1200, MELT_WARN_TICKS = 900;
 // The pickup tick of your own present: set on the TICK_END where an Elf's flags go from code 0 to 1, cleared when it is gone.
 export const pickedAtNext = (p, c, tick, at) => (c.role !== ROLE.ELF || !c.gift ? null : p && !p.gift ? tick : at);
+// A present picked up at `at` (pickedAt, still the pickup tick when it goes) that is gone at `tick` melted.
+export const meltedBy = (at, tick) => at != null && tick - at >= MELT_TICKS;
 export const meltWarnDue = (at, tick, end) => at != null && end - tick > TRUCE && tick - at >= MELT_WARN_TICKS && tick - at < MELT_TICKS;
 
 export const fmtClock = (ticks) => { const s = Math.max(0, Math.ceil(ticks / 20)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };

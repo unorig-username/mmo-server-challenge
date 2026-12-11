@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, Hud,
+import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, meltedBy, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, Hud,
   goalFor, director, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, Announcer, scoreBeats } from '../js/hud.js';
 import { decodeFlags, ROLE } from '../js/roles.js';
 import { stubContext } from './canvas-stub.mjs';
@@ -46,6 +46,8 @@ test('selfPopups: your own flags, previous then current', () => {
   assert.deepEqual(selfPopups(elf, frozen), ['Frozen 3s']);
   assert.deepEqual(selfPopups(queen, melted), ['Melted! 10s']);
   assert.deepEqual(selfPopups(carrier, elf), ['Delivered!']);
+  assert.deepEqual(selfPopups(carrier, elf, false, true), ['Present melted'], 'a melt is no delivery');
+  assert.deepEqual(selfPopups(elf, carrier, false, true), ['+1 present']);
   assert.deepEqual(selfPopups(carrier, frozen), ['Frozen 3s'], 'a frozen carrier drops the present, nothing was delivered');
   assert.deepEqual(selfPopups(elf, queen), ["Crowned! You're the Queen"]);
   assert.deepEqual(selfPopups(yeti, elf), ['Wrapped! Back to Elf']);
@@ -185,6 +187,7 @@ test('present melt timer: pickup tick from the flags, warn at 15 s left, gone wi
   assert.deepEqual([1399, 1400, 1699, 1700].map((t) => meltWarnDue(500, t, 6600)), [false, true, true, false]);
   assert.equal(meltWarnDue(null, 9999, 12600), false);
   assert.deepEqual([1599, 1600].map((t) => meltWarnDue(500, t, 1800)), [true, false], 'none with the wipe 200 ticks or less away: presents stop melting in the truce');
+  assert.deepEqual([1699, 1700, null].map((t) => meltedBy(t === null ? null : 500, t ?? 9999)), [false, true, false], 'gone 1,200 ticks after the pickup: melted');
 });
 
 test('Hud.onScores: a SLEIGH that resets a team on 2 puts "Streak broken!" in the ticker', () => {
