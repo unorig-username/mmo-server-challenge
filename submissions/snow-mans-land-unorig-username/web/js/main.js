@@ -162,8 +162,9 @@ Object.assign(ctx.handlers, {
         if (t === 'Delivered!') delivered(s.team, m.x, m.y, true);
       }
     }
-    if (selfWas && cur.gift && !selfWas.gift) s.meltWarned = false;
-    s.pickedAt = pickedAtNext(selfWas, cur, m.tick, s.pickedAt ?? null);
+    const at = pickedAtNext(selfWas, cur, m.tick, s.pickedAt ?? null);
+    if (at !== s.pickedAt) s.meltWarned = false; // a new present: warn again before it melts
+    s.pickedAt = at;
     if (s.pickedAt != null) s.lastPick = s.pickedAt; // the next present comes 200 ticks after it
     s.outAt = cur.out ? (selfWas?.out ? s.outAt : m.tick) : null;
     if (!s.meltWarned && meltWarnDue(s.pickedAt, m.tick, hud.end)) { s.meltWarned = true; hud.popup('Present melts 0:15', performance.now()); }

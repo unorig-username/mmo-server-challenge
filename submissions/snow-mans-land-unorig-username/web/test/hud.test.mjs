@@ -184,6 +184,8 @@ test('present melt timer: pickup tick from the flags, warn at 15 s left, gone wi
   assert.equal(pickedAtNext(has, has, 600, 500), 500);
   assert.equal(pickedAtNext(has, none, 700, 500), null);
   assert.equal(pickedAtNext(has, { ...has, role: 2 }, 700, 500), null);
+  assert.deepEqual([1699, 1700, 1705].map((t) => pickedAtNext(has, has, t, 500)), [500, 1700, 1700], 'melted and picked up again in one tick: the timer restarts');
+  assert.equal(pickedAtNext(has, has, 1800, null), null);
   assert.deepEqual([1399, 1400, 1699, 1700].map((t) => meltWarnDue(500, t, 6600)), [false, true, true, false]);
   assert.equal(meltWarnDue(null, 9999, 12600), false);
   assert.deepEqual([1599, 1600].map((t) => meltWarnDue(500, t, 1800)), [true, false], 'none with the wipe 200 ticks or less away: presents stop melting in the truce');

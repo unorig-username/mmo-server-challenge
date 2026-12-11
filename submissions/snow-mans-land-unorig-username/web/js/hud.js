@@ -69,7 +69,10 @@ export function selfPopups(p, c, far = false, melted = false) {
 // ticks or less away: nothing melts in the truce, and the wipe takes the present.
 export const MELT_TICKS = 1200, MELT_WARN_TICKS = 900;
 // The pickup tick of your own present: set on the TICK_END where an Elf's flags go from code 0 to 1, cleared when it is gone.
-export const pickedAtNext = (p, c, tick, at) => (c.role !== ROLE.ELF || !c.gift ? null : p && !p.gift ? tick : at);
+// A present still held MELT_TICKS after its pickup melted and was picked up again in that tick (in Santa's ring): the
+// flags never showed the gap, so the pickup tick moves on by MELT_TICKS.
+export const pickedAtNext = (p, c, tick, at) =>
+  (c.role !== ROLE.ELF || !c.gift ? null : p && !p.gift ? tick : at != null && tick - at >= MELT_TICKS ? at + MELT_TICKS : at);
 // A present picked up at `at` (pickedAt, still the pickup tick when it goes) that is gone at `tick` melted.
 export const meltedBy = (at, tick) => at != null && tick - at >= MELT_TICKS;
 export const meltWarnDue = (at, tick, end) => at != null && end - tick > TRUCE && tick - at >= MELT_WARN_TICKS && tick - at < MELT_TICKS;
