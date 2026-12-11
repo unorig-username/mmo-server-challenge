@@ -36,6 +36,9 @@ pub struct Players {
     pub picked: Vec<u32>,
     /// This round's merit points.
     pub merit: Vec<u32>,
+    /// Per worker: one past the highest slot offset ever allocated. Never lowered, so a freed slot that
+    /// is still someone's member stays below it; `vis::view` scans only the membership words below it.
+    pub hi: Vec<usize>,
 }
 
 impl Players {
@@ -63,6 +66,7 @@ impl Players {
             out_until: vec![0; n],
             picked: vec![NEVER; n],
             merit: vec![0; n],
+            hi: vec![0; workers],
         }
     }
 
@@ -76,6 +80,7 @@ impl Players {
             !self.alive[s] && (self.freed_at[s] == NEVER || tick.wrapping_sub(self.freed_at[s]) >= QUARANTINE_TICKS)
         })?;
         self.alive[slot] = true;
+        self.hi[worker] = self.hi[worker].max(slot - base + 1);
         self.id[slot] = id;
         self.x[slot] = 0.0;
         self.y[slot] = 0.0;

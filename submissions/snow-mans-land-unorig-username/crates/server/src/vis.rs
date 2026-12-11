@@ -124,16 +124,21 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
                 }
             }
         }
-        // leaves: phase-p members not seen are beyond 155 or dead
-        // shortcut: scans the whole row (slots / 64 words); add a per-row word summary if it shows in profiles
+        // leaves: phase-p members not seen are beyond 155 or dead. Members and seen bits are only ever
+        // slots below their worker block's high-water mark, so only those words are scanned (and cleared).
         let mask = PHASE0 << ph;
-        for (w, word) in row.iter_mut().enumerate() {
-            let mut gone = *word & mask & !seen[w];
-            seen[w] = 0;
-            *word &= !gone;
-            while gone != 0 {
-                out.leaves.push(p.id[w * 64 + gone.trailing_zeros() as usize]);
-                gone &= gone - 1;
+        for (k, &hi) in p.hi.iter().enumerate() {
+            let lo = k * (SLOTS_PER_WORKER / 64);
+            for w in lo..lo + hi.div_ceil(64) {
+                let mut gone = row[w] & mask & !seen[w];
+                seen[w] = 0;
+                if gone != 0 {
+                    row[w] &= !gone;
+                    while gone != 0 {
+                        out.leaves.push(p.id[w * 64 + gone.trailing_zeros() as usize]);
+                        gone &= gone - 1;
+                    }
+                }
             }
         }
     });
@@ -192,6 +197,61 @@ mod tests {
             let info: Vec<u32> = out.info.iter().map(|&s| p.id[s]).collect();
             assert_eq!(info, match tick { 0 => vec![2], 3 => vec![3], _ => vec![] }, "info, tick {tick}");
             assert_eq!(out.leaves, if tick == 11 { vec![3] } else { vec![] }, "leaves, tick {tick}");
+        }
+    }
+
+    /// Two members high in worker 1's block, above every other slot ever used there: one walks out past
+    /// 155 and one dies on the same phase tick, and both get their LEAVE.
+    #[test]
+    fn leaves_reach_high_slots_of_a_later_block() {
+        let mut p = Players::new(2);
+        let n = p.alive.len();
+        let (mut g, mut m, mut out) = (Grid::new(n), Membership::new(n), ViewOut::default());
+        let v = p.alloc(0, 9001, 0).unwrap();
+        (p.x[v], p.y[v]) = (5000.0, 5000.0);
+        // id k lands in worker 1's local slot k; keep ids 4000 and 8000 (phase 0) and free the rest
+        let slots: Vec<usize> = (0..=8000).map(|id| p.alloc(1, id, 0).unwrap()).collect();
+        let (walker, dies) = (slots[4000], slots[8000]);
+        assert_eq!(dies, SLOTS_PER_WORKER + 8000);
+        slots.iter().filter(|&&s| s != walker && s != dies).for_each(|&s| p.free(s, 0));
+        (p.x[walker], p.y[walker]) = (5100.0, 5000.0);
+        (p.x[dies], p.y[dies]) = (5000.0, 5100.0);
+        for tick in 0..8 {
+            if tick == 4 {
+                p.x[walker] = 5200.0;
+                p.free(dies, tick);
+            }
+            step(tick, v, &p, &mut g, &mut m, &mut out);
+            assert_eq!(out.info, if tick == 0 { vec![walker, dies] } else { vec![] }, "info, tick {tick}");
+            assert_eq!(out.leaves, if tick == 4 { vec![4000, 8000] } else { vec![] }, "leaves, tick {tick}");
+        }
+    }
+
+    /// With nobody leaving, the leave pass stores nothing: the row keeps its bits, and a word above every
+    /// block's high-water mark (where no member can be) is neither read nor written.
+    #[test]
+    fn steady_view_leaves_the_row_untouched() {
+        let mut p = Players::new(2);
+        let n = p.alive.len();
+        let (mut g, mut m, mut out) = (Grid::new(n), Membership::new(n), ViewOut::default());
+        let v = p.alloc(0, 1, 0).unwrap();
+        (p.x[v], p.y[v]) = (5000.0, 5000.0);
+        // ids 2..=9 take worker 1's local slots 0..=7, 30 to 135 units east of the viewer
+        for id in 2..=9 {
+            let s = p.alloc(1, id, 0).unwrap();
+            (p.x[s], p.y[s]) = (5000.0 + 15.0 * id as f32, 5000.0);
+        }
+        for tick in 0..4 {
+            step(tick, v, &p, &mut g, &mut m, &mut out);
+        }
+        let row = m.row_mut(v);
+        assert_eq!(row[SLOTS_PER_WORKER / 64], 0xFF, "all 8 in view by tick 3");
+        *row.last_mut().unwrap() = !0;
+        let before = row.to_vec();
+        for tick in 4..12 {
+            step(tick, v, &p, &mut g, &mut m, &mut out);
+            assert!(out.info.is_empty() && out.leaves.is_empty(), "tick {tick}");
+            assert_eq!(m.row_mut(v), &before[..], "row, tick {tick}");
         }
     }
 

@@ -1,6 +1,6 @@
 //! Spatial grid: live players counting-sorted by (50-unit cell, phase = slot % 4), rebuilt every tick.
 
-use crate::players::Players;
+use crate::players::{Players, SLOTS_PER_WORKER};
 use crate::wire::record;
 
 pub const CELL: f32 = 50.0;
@@ -50,6 +50,8 @@ impl Grid {
         self.start.fill(0);
         for s in 0..p.alive.len() {
             if p.alive[s] {
+                // the leave scan in `vis::view` only covers slots below the worker's high-water mark
+                debug_assert!(s % SLOTS_PER_WORKER < p.hi[s / SLOTS_PER_WORKER], "slot {s} alive without Players::alloc");
                 let k = cell_of(p.x[s], p.y[s]) * 4 + s % 4;
                 self.key[s] = k as u32;
                 self.start[k] += 1;
