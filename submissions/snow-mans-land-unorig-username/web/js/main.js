@@ -12,7 +12,7 @@ import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
 import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, crownRefusal } from './hud.js';
-import { sound, sting, jingle, mute } from './audio.js';
+import { sound, sting, jingle, mute, unlock } from './audio.js';
 import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, SPIRIT_MS, SLEIGH_MS } from './juice.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
 import { Reconnect } from './reconnect.js';
@@ -36,7 +36,6 @@ const KEYMAP = { w: 'u', arrowup: 'u', s: 'd', arrowdown: 'd', a: 'l', arrowleft
 const typing = (e) => !ctx.predictor || /^(INPUT|TEXTAREA)$/.test(e.target?.tagName) || e.ctrlKey || e.metaKey;
 addEventListener('keydown', (e) => { const k = KEYMAP[e.key.toLowerCase()]; if (k && !typing(e)) { keys.add(k); e.preventDefault(); } });
 addEventListener('keyup', (e) => { const k = KEYMAP[e.key.toLowerCase()]; if (k) keys.delete(k); });
-addEventListener('blur', () => keys.clear());
 
 // 0..63 for a heading (64 evenly spaced directions), -1 for none. y grows downward on screen and in the world.
 export function dirIndex(dx, dy) {
@@ -154,7 +153,9 @@ Object.assign(ctx.handlers, {
     wiped(hud.roll(m.tick));
     const s = ctx.self, cur = { role: s.role, gift: s.gift, out: s.out };
     if (curStart === null || hud.start === curStart) { // the wipe resets every role: no pop-ups
-      for (const t of selfPopups(selfWas, cur)) {
+      // the server's stray test (second half of the period, over RULES.stray from the ring) on its own position
+      const far = !!ctx.drop && m.tick % HOTSPOT_EVERY >= HOTSPOT_EVERY / 2 && Math.hypot(m.x - ctx.drop.x, m.y - ctx.drop.y) > RULES.stray;
+      for (const t of selfPopups(selfWas, cur, far)) {
         hud.popup(t, performance.now());
         if (HURT[t]) kick(sh, HURT[t], performance.now());
         if (t === 'Delivered!') delivered(s.team, m.x, m.y, true);
@@ -224,12 +225,21 @@ addEventListener('keydown', (e) => { // 1-4: a quick-ping to everyone within 150
   const k = pingKind(e.code);
   if (k && !e.repeat && !typing(e)) ctx.net.send(enc.ping(k));
 });
+for (const ev of ['click', 'pointerup', 'keydown']) addEventListener(ev, unlock); // gestures, from the title's Play on: WebKit starts audio only in one
 addEventListener('keydown', (e) => { // M: sound off or on
   if (e.key.toLowerCase() === 'm' && !e.repeat && !typing(e)) toast(mute() ? 'Sound off (M)' : 'Sound on (M)', 1500);
 });
 
 let seq = 0, sentDir = -1, localTick = 0, lastTickAt = 0, disp = null, firstSnowmanShown = false;
 let frameNo = 0, share = [0, 0, 0, 0]; // the ring share scans ~200 cells: every 10th frame is enough
+// Leaving the window lets go of every key and a held throw, and stops you now: a hidden tab gets no frames, so pumpTicks
+// would not send the stop, and the server keeps the last MOVE until you come back.
+function letGo() {
+  keys.clear(); holding = false;
+  if (ctx.predictor && sentDir !== -1) { ctx.net.send(enc.move(++seq, 0, 0)); ctx.predictor.move(seq, 0, 0); sentDir = -1; }
+}
+addEventListener('blur', letGo);
+document.addEventListener('visibilitychange', () => { if (document.hidden) letGo(); });
 
 function onFrame({ op, view }) {
   try { dispatch(op, view); } catch (e) { console.error(`frame 0x${op.toString(16)} failed`, e); } // one bad frame must not close the socket

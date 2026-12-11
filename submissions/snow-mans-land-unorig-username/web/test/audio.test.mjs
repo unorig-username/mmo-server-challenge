@@ -46,3 +46,21 @@ test('audio: every voice goes through one master gain; a crowd\'s throws are cap
   assert.equal(mute(), false);
   assert.ok(master.gain.value > 0);
 });
+
+test('unlock: a gesture makes the context and resumes a suspended one, muted or not', async () => {
+  let resumes = 0;
+  globalThis.window.AudioContext = class extends FakeAC { // WebKit: suspended until a gesture resumes it
+    constructor() { super(); this.state = 'suspended'; }
+    resume() { resumes++; this.state = 'running'; return Promise.resolve(); }
+  };
+  const a = await import('../js/audio.js?unlock'); // a fresh module: no context yet
+  made.length = 0;
+  a.mute(true); // M before any sound
+  a.unlock();
+  assert.equal(resumes, 1, 'made and resumed inside the gesture');
+  assert.equal(made[0].gain.value, 0, 'muted: the master gain starts at 0');
+  a.unlock();
+  assert.equal(resumes, 1, 'running: nothing to do');
+  a.mute(false);
+  assert.ok(made[0].gain.value > 0);
+});

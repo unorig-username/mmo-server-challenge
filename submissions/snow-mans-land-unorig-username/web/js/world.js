@@ -93,6 +93,7 @@ export class World {
     this.transitions = Array.from({ length: RING }, () => ({ id: 0, tick: -Infinity, team: 0, x: 0, y: 0, role: 0, gift: false, out: false, after: 0, hit: true }));
     this.ringAt = 0;
     this.drops = []; // {team, x, y}: carriers who lost the present as Elves, not out, in the last onState (delivered, or melted)
+    this.names = new Map(); // id -> name from an INFO still waiting for its first STATE (reliable frames come first in a tick)
   }
   // track: false on the round's wipe, where every Queen and Yeti changes role. A change seen after a gap of more than
   // SIGHT_GAP ticks happened out of sight, so it is never recorded (it must not count as your hit), nor is a drop.
@@ -101,7 +102,10 @@ export class World {
     for (const r of recs) {
       let e = this.players.get(r.id);
       // a newcomer starts at the far cadence (most enter at the view's edge); one met near catches up over ~0.75 s
-      if (!e) this.players.set(r.id, (e = { id: r.id, name: '', team: 0, flags: 0, role: ROLE.ELF, gift: false, out: false, flashAt: -Infinity, gap: CAD_MAX, cad: CAD_MAX, cadAt: tick }));
+      if (!e) {
+        this.players.set(r.id, (e = { id: r.id, name: this.names.get(r.id) ?? '', team: 0, flags: 0, role: ROLE.ELF, gift: false, out: false, flashAt: -Infinity, gap: CAD_MAX, cad: CAD_MAX, cadAt: tick }));
+        this.names.delete(r.id);
+      }
       const d = decodeFlags(r.flags, e.role);
       const last = e.s?.[e.s.length - 1], gap = last ? tick - last.t : 0, seen = track && gap > 0 && gap <= SIGHT_GAP;
       if (seen && ((d.out && !e.out) || d.role !== e.role)) {
@@ -116,11 +120,12 @@ export class World {
       if (Math.hypot(r.x - last.x, r.y - last.y) > SNAP) e.s.splice(0, e.s.length - 1); // drop the samples before the jump
     }
   }
-  onLeave(ids) { for (const id of ids) this.players.delete(id); }
+  // The server sends INFO again when a player comes back into view, so no name outlives its player.
+  onLeave(ids) { for (const id of ids) { this.players.delete(id); this.names.delete(id); } }
   onInfo(id, name) {
     const e = this.players.get(id);
     if (e) e.name = name;
-    else this.names = { ...(this.names || {}), [id]: name }; // INFO can beat the first STATE
+    else this.names.set(id, name);
   }
   onTickEnd(te) { this.tick = te.tick; }
   // Everyone drawable at (fractional) server tick renderTick: {id, name, team, flags, role, gift, out, x, y, snowman, flashAt}.
@@ -129,7 +134,6 @@ export class World {
     for (const e of this.players.values()) {
       if (!e.s || !e.s.length) continue;
       const [x, y] = position(e, renderTick - interpDelay(e, renderTick));
-      if (!e.name && this.names && this.names[e.id]) e.name = this.names[e.id];
       out.push({ id: e.id, name: e.name, team: e.team, flags: e.flags, role: e.role, gift: e.gift, out: e.out, x, y, snowman: isSnowman(e, renderTick), flashAt: e.flashAt });
     }
     return out;

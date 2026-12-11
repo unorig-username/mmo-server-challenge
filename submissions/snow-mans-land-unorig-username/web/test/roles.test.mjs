@@ -40,7 +40,7 @@ test('beats: Queen > Elf > Yeti > Queen', () => {
 });
 
 test('constants and names', () => {
-  assert.deepEqual(RULES, { freeze: 60, melt: 200, effect: 80, deliver: 30, pass: 50 });
+  assert.deepEqual(RULES, { freeze: 60, melt: 200, effect: 80, deliver: 30, pass: 50, stray: 400 });
   assert.deepEqual([0, 2, 3].map(roleName), ['Elf', 'Yeti', 'Queen']);
 });
 

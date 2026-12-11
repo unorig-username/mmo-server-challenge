@@ -50,14 +50,15 @@ export function matchPoint(s, targets) {
   return [0, 1, 2, 3].filter((t) => s.crowns[t] === targets.crowns - 1 || s.loads[t] === targets.loads - 1 || s.stocking[t] >= s.target * 0.9);
 }
 // Pop-ups from your own {role, gift, out} at two TICK_ENDs. The caller keeps the present across a throw, as main.js does.
-export function selfPopups(p, c) {
+// far: you lost a crown where the server hands a stray conscript's on (main.js); anywhere else a teammate's C took it.
+export function selfPopups(p, c, far = false) {
   if (!p) return [];
   if (c.out) return p.out ? [] : [c.role === ROLE.QUEEN ? 'Melted! 10s' : 'Frozen 3s'];
   if (p.out) return []; // thawing
   if (c.role === ROLE.YETI && p.role !== ROLE.YETI) return ["Suit up! You're a Yeti"];
   if (c.role === ROLE.QUEEN && p.role !== ROLE.QUEEN) return ["Crowned! You're the Queen"];
   if (c.role === ROLE.ELF && p.role === ROLE.YETI) return ['Wrapped! Back to Elf'];
-  if (c.role === ROLE.ELF && p.role === ROLE.QUEEN) return ["Crown passed on: stay near Santa's ring"]; // a stray conscript, handed on
+  if (c.role === ROLE.ELF && p.role === ROLE.QUEEN) return [far ? "Crown passed on: stay near Santa's ring" : 'Crown passed to a teammate'];
   if (c.role === ROLE.ELF && p.role === ROLE.ELF && c.gift !== p.gift) return [c.gift ? '+1 present' : 'Delivered!'];
   return [];
 }

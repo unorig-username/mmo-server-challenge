@@ -213,9 +213,11 @@ export function draw(g, s) {
   for (let gy = Math.max(0, Math.floor((cy - half) / 50) * 50); gy <= Math.min(SIZE, cy + half); gy += 50) { g.moveTo(0, sy(gy)); g.lineTo(w, sy(gy)); }
   g.stroke();
 
-  if (s.drop) {
-    ring(g, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, '#e0a800', false);
-    g.fillStyle = 'rgba(224,168,0,0.10)'; g.beginPath(); g.arc(sx(s.drop.x), sy(s.drop.y), s.drop.r * k, 0, 7); g.fill();
+  if (s.drop) { // white dashes on an ink band over a faint ink wash: no hue, so it reads on every team's paint (amber hid on Yellow Snow's)
+    const X = sx(s.drop.x), Y = sy(s.drop.y), Rp = s.drop.r * k;
+    g.fillStyle = 'rgba(18,32,43,0.06)'; g.beginPath(); g.arc(X, Y, Rp, 0, 7); g.fill();
+    g.setLineDash([]); g.lineWidth = 8; g.strokeStyle = '#12202b'; g.stroke();
+    ring(g, X, Y, Rp, '#fff', true);
   }
   if (s.next) ring(g, sx(s.next.x), sy(s.next.y), s.next.r * k, '#7a8fa0', true);
   if (s.pass) { // the stampede lane from the old drop to the new one, and the gate on its 50-unit zone

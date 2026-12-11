@@ -1,4 +1,5 @@
-// Synthesized sounds (WebAudio, no files). Browsers start the context only after a gesture; the title click is one.
+// Synthesized sounds (WebAudio, no files). Every sound plays from a network frame, but WebKit starts or resumes a context
+// only inside a gesture handler, so main.js calls unlock() on each click, pointer up and key press.
 // Every voice goes through one master gain, which M (mute) sets to 0; muted, nothing is made at all.
 let ac = null, master = null, muted = false;
 const MASTER = 0.8, NOISE = {}; // NOISE: one buffer per length, made once
@@ -23,12 +24,19 @@ function tone(type, f0, f1, len, gain, at = 0) {
   g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + len);
   o.connect(g); g.connect(master); o.start(t); o.stop(t + len);
 }
-// False when muted; else starts the context (and the master gain) if it is not running.
+// Makes the context (and the master gain) if there is none, and resumes it if it is not running (Safari also suspends
+// it in a hidden tab).
+export function unlock() {
+  try {
+    if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); master = ac.createGain(); master.gain.value = muted ? 0 : MASTER; master.connect(ac.destination); }
+    if (ac.state !== 'running') ac.resume().catch(() => {});
+  } catch { /* no audio is fine */ }
+}
+// False when muted or without audio; else unlock() first.
 const wake = () => {
   if (muted) return false;
-  if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); master = ac.createGain(); master.gain.value = MASTER; master.connect(ac.destination); }
-  if (ac.state === 'suspended') ac.resume();
-  return true;
+  unlock();
+  return ac !== null;
 };
 // Sound on or off (on: true mutes); returns whether it is now muted.
 export function mute(on = !muted) {

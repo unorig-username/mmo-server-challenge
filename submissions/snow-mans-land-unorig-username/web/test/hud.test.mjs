@@ -49,7 +49,8 @@ test('selfPopups: your own flags, previous then current', () => {
   assert.deepEqual(selfPopups(carrier, frozen), ['Frozen 3s'], 'a frozen carrier drops the present, nothing was delivered');
   assert.deepEqual(selfPopups(elf, queen), ["Crowned! You're the Queen"]);
   assert.deepEqual(selfPopups(yeti, elf), ['Wrapped! Back to Elf']);
-  assert.deepEqual(selfPopups(queen, elf), ["Crown passed on: stay near Santa's ring"], 'a stray conscript handed on (main.js drops it at the wipe)');
+  assert.deepEqual(selfPopups(queen, elf, true), ["Crown passed on: stay near Santa's ring"], 'a stray conscript handed on, over 400 from the ring (main.js drops it at the wipe)');
+  assert.deepEqual(selfPopups(queen, elf), ['Crown passed to a teammate'], "nearer the ring a teammate's C took it: no stray advice");
   assert.deepEqual(selfPopups(frozen, elf), [], 'thawing');
   assert.deepEqual(selfPopups(elf, elf), []);
   assert.deepEqual(selfPopups(null, carrier), []);

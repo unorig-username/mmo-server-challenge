@@ -106,3 +106,11 @@ test('draw: only what is in front of you fades over you: a sprite, its prey mark
   const { texts, alphas } = frame(p(1, 5004, 5014, 0), [...team, ...back]);
   assert.deepEqual([count(texts, '+6'), count(texts, '+9'), count(alphas, 0.35)], [1, 1, 1], 'the 6 unnamed fold into a badge on you; the pile behind into one off you');
 });
+
+test("draw: Santa's ring is white dashes on an ink band, no amber, so it reads on every team's paint", () => {
+  const g = stubContext(), me = p(1, 5000, 5000, 0);
+  draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5100, y: 5000, r: 200 }, next: null, overlays: [] });
+  const { ops } = g.rec, at = ops.indexOf('stroke #12202b 8');
+  assert.ok(at >= 0 && ops[at + 1] === 'stroke #fff 4', ops.join(' | '));
+  assert.ok(!ops.some((o) => /e0a800|224,168,0/i.test(o)), 'no amber left on the ring');
+});

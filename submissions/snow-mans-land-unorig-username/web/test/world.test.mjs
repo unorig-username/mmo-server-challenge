@@ -65,6 +65,18 @@ test('far_players_interpolate_between_samples', () => {
   assert.equal(w.entities(107).length, 0);
 });
 
+test('names: an INFO waits for its first STATE or a LEAVE, never longer', () => {
+  const w = new World();
+  w.onInfo(5, 'Ana'); w.onInfo(6, 'Bo');
+  w.onState(10, [rec(5, 0, 0)]);
+  assert.equal(w.entities(10)[0].name, 'Ana');
+  w.onLeave([6]); // left view before its first STATE arrived
+  assert.equal(w.names.size, 0, 'the entity holds the name, and a LEAVE drops a waiting one');
+  w.onLeave([5]); w.onInfo(5, 'Ana'); w.onState(30, [rec(5, 0, 0)]); // the server sends INFO again on re-entry
+  assert.equal(w.entities(30)[0].name, 'Ana');
+  assert.equal(w.names.size, 0);
+});
+
 test('self_not_snowman_on_first_sight_but_after_5s_idle', () => {
   const e = {};
   observe(e, 0, 5, 5, true);

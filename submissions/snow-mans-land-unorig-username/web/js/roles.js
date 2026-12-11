@@ -1,6 +1,6 @@
 // Chiller Queen roles and the v2 wire helpers (design section 14, README flags table). Pure, no DOM.
 export const ROLE = { ELF: 0, YETI: 2, QUEEN: 3 };
-export const RULES = { freeze: 60, melt: 200, effect: 80, deliver: 30, pass: 50 };
+export const RULES = { freeze: 60, melt: 200, effect: 80, deliver: 30, pass: 50, stray: 400 };
 export const THREAT = 60; // the bot auto-throw range: an enemy this close who beats you is a threat
 const NAMES = { 0: 'Elf', 2: 'Yeti', 3: 'Queen' };
 
