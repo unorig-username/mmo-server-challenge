@@ -62,7 +62,8 @@ impl Bench {
             net.batches.iter_mut().for_each(|b| b.dry = !send);
             nets.push(net);
         }
-        let (members, scratch) = (Membership::new(workers * SLOTS_PER_WORKER), (0..workers).map(|_| SendScratch::default()).collect());
+        let (mut members, scratch) = (Membership::new(workers * SLOTS_PER_WORKER), (0..workers).map(|_| SendScratch::default()).collect());
+        small_pages(&mut members, workers);
         Ok(Bench { g, sess, nets, members, scratch, stats, _sink: sink })
     }
 
@@ -86,6 +87,22 @@ impl Bench {
             out.push(WorkerTick { split, dgrams: st.tx_pkts.swap(0, Relaxed), bytes: st.tx_bytes.swap(0, Relaxed), errs });
         }
         out
+    }
+}
+
+/// Keeps the membership rows out of transparent huge pages. On the Docker Desktop dev VM, rows in huge
+/// pages make `view` about 1.7x slower, and which rows get them depends on the VM's free memory when they
+/// first fault, so timings swung between runs. Small pages are also what a host with THP in `madvise`
+/// mode gives the server, which never asks for huge pages.
+fn small_pages(m: &mut Membership, workers: usize) {
+    let rows = m.worker_rows(workers);
+    let (start, end) = (rows[0].as_ptr() as usize, rows[workers - 1].as_ptr_range().end as usize);
+    // SAFETY: sysconf has no memory effects; madvise covers whole pages inside the rows' own allocation
+    // and only changes how they are backed, not their contents.
+    unsafe {
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+        let a = start.next_multiple_of(page);
+        libc::madvise(a as *mut libc::c_void, (end - a) / page * page, libc::MADV_NOHUGEPAGE);
     }
 }
 
