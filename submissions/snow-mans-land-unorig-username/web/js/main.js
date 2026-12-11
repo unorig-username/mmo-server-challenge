@@ -149,7 +149,7 @@ Object.assign(ctx.handlers, {
   0xa2: (m) => { wiped(hud.roll(m.tick)); if (m.tick >= hud.start) paint.applyWindow(m); },
   0xa3: (m) => { wiped(hud.roll(m.tick)); if (m.tick >= hud.start) paint.applyMinimap(m); },
   0xa4: (m) => wiped(hud.onBoard(m, ctx.serverTick + 1)), // reliable frames come before their tick's TICK_END
-  0xa6: (m) => { addPing(pings, m, performance.now()); sound('ping', 1 - Math.hypot(m.x - ctx.self.x, m.y - ctx.self.y) / 300); }, // PINGED: always within 150
+  0xa6: (m) => { addPing(pings, m, performance.now()); sound('ping', Math.max(0, 1 - Math.hypot(m.x - ctx.self.x, m.y - ctx.self.y) / 300)); }, // ctx.self can lag the server (hidden tab)
 });
 let prevSelf = null;
 ctx.onTick.push((t) => {

@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn relay_caps_frames_per_tick_and_clears() {
         let (mut p, mut g) = (Players::new(1), Grid::new(8192));
-        // 1,500 players, every one within 71 units of the three pingers among them
+        // 1,500 players, every one within about 100 units of every pinger (150 is the bound)
         let s: Vec<usize> = (0..1500).map(|i| put(&mut p, i, (4950.0 + (i % 100) as f32, 4950.0 + (i / 100) as f32))).collect();
         (p.x[s[2]], p.y[s[2]]) = (5000.0, 5000.0);
         g.sort(&p);

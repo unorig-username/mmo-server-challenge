@@ -179,6 +179,7 @@ mod tests {
         p.out_until[s] = 99;
         p.picked[s] = 3;
         p.merit[s] = 7;
+        p.ping_at[s] = 9;
         p.free(s, 5);
         while p.alloc(0, 4, 13).map_or(false, |t| t != s) {}
         assert!(p.alive[s]);
@@ -189,6 +190,7 @@ mod tests {
         assert_eq!((p.balance[s], p.team[s], p.throw_flags[s], p.throw_until[s]), (0, 0, 0, 0));
         assert_eq!((p.aim[s], p.fresh[s], p.joined[s], p.freed_at[s]), ((0, 0, NEVER), 0, 13, NEVER));
         assert_eq!((p.role[s], p.gift[s], p.out_until[s], p.picked[s], p.merit[s]), (ELF, false, 0, NEVER, 0));
+        assert_eq!(p.ping_at[s], NEVER);
         assert_eq!(p.flags(s, 0), 0);
     }
 
