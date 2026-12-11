@@ -12,7 +12,7 @@ import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing } from './throws.js';
 import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, crownRefusal } from './hud.js';
-import { sound } from './audio.js';
+import { sound, sting } from './audio.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
 import { Reconnect } from './reconnect.js';
 
@@ -46,7 +46,7 @@ const dirVec = (i) => (i < 0 ? [0, 0] : [Math.cos((i * 2 * Math.PI) / DIRS), Mat
 // ---- game layer: paint, throws, HUD, sound ----
 const paintCv = Object.assign(document.createElement('canvas'), { width: 400, height: 400 });
 const paint = new PaintCanvas(paintCv.getContext('2d'));
-const hud = new Hud((id) => (id === ctx.self.id ? ctx.self.name : ctx.world.players.get(id)?.name || ''));
+const hud = new Hud((id) => (id === ctx.self.id ? ctx.self.name : ctx.world.players.get(id)?.name || ''), sting);
 const estTick = () => ctx.serverTick + (performance.now() - ctx.serverTickAt) / TICK_MS;
 let useSeq = 0, shakeUntil = 0, curStart = null, holding = false, mouse = null, aimWorld = null; // curStart: the round's start at the last TICK_END
 let selfWas = null; // your {role, gift, out} at the previous TICK_END, for pop-ups

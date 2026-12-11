@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, Hud,
-  goalFor, director, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal } from '../js/hud.js';
+  goalFor, director, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, Announcer, scoreBeats } from '../js/hud.js';
 import { decodeFlags, ROLE } from '../js/roles.js';
+import { stubContext } from './canvas-stub.mjs';
 
 const names = (id) => ({ 7: 'Kai' })[id] || '';
+// The SCORES fields a test leaves out: every team on 0 (the announcer reads them all).
+const S0 = { territory: [0, 0, 0, 0], players: [0, 0, 0, 0], stocking: [0, 0, 0, 0], target: 30, crowns: [0, 0, 0, 0], loads: [0, 0, 0, 0], win: null, events: [] };
 const fl = (team, tier, code) => decodeFlags(team | (tier << 2) | (code << 5));
 
 test('eventText: topple, sleigh, win and big throws', () => {
@@ -63,7 +66,7 @@ test('tickerKeeps: big throws only yours or within reach; sleigh, topple and win
 
 test('Hud.onScores: far big throws skip the ticker', () => {
   const h = new Hud(names);
-  h.onScores({ tick: 700, win: null, events: [{ id: 9, kind: 5, team: 1, x: 0, y: 0 }, { id: 7, kind: 6, team: 1, x: 0, y: 0 }] }, 0, 3, new Set([7]));
+  h.onScores({ ...S0, tick: 700, win: null, events: [{ id: 9, kind: 5, team: 1, x: 0, y: 0 }, { id: 7, kind: 6, team: 1, x: 0, y: 0 }] }, 0, 3, new Set([7]));
   assert.deepEqual(h.ticker.map((e) => e.text), ['Kai (Evergreens) triggered SNOWMAGEDDON!']);
 });
 
@@ -77,7 +80,7 @@ test('unwrapWipe: the nearest tick with WIN.y as its low 16 bits, ahead (a win) 
 });
 
 test('Hud: GAME_HELLO gives the round, a WIN moves its wipe, and the wipe tick starts the next round', () => {
-  const h = new Hud(names), sc = (tick, win, events = []) => ({ tick, win, events });
+  const h = new Hud(names), sc = (tick, win, events = []) => ({ ...S0, tick, win, events });
   h.hello({ roundLen: 6000, roundOffset: 600, targets: { crowns: 3, loads: 3 } });
   assert.deepEqual([h.n, h.start, h.end], [null, 600, 6600], 'the number comes from ROUND_BOARD');
   assert.equal(h.onScores(sc(3040, { team: 0, path: 1 }, [{ id: 7, kind: 9, team: 0, x: 1, y: 3200 }]), 0, 3, new Set()), false);
@@ -95,13 +98,13 @@ test('Hud: GAME_HELLO gives the round, a WIN moves its wipe, and the wipe tick s
 test('Hud: a joiner in the celebration knows the wipe from GAME_HELLO alone', () => {
   const h = new Hud(names);
   h.hello({ roundLen: 2600, roundOffset: 600, targets: {} });
-  h.onScores({ tick: 3080, win: { team: 0, path: 1 }, events: [] }, 0, 3, new Set());
+  h.onScores({ ...S0, tick: 3080, win: { team: 0, path: 1 }, events: [] }, 0, 3, new Set());
   assert.deepEqual(banner(3080, h), { kind: 'truce', team: 0, path: 1 });
   assert.equal(h.roll(3200), true);
 });
 
 test('Hud: a Snow Day WIN on the wipe tick belongs to the round it ended', () => {
-  const h = new Hud(names), sc = (tick, events = []) => ({ tick, win: null, territory: [1, 2, 0, 9], events });
+  const h = new Hud(names), sc = (tick, events = []) => ({ ...S0, tick, win: null, territory: [1, 2, 0, 9], events });
   h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
   h.onScores(sc(6560), 0, 3, new Set());
   assert.equal(h.onScores(sc(6620, [{ id: 0, kind: 9, team: 3, x: 3, y: 6600 }]), 0, 3, new Set()), true);
@@ -110,7 +113,7 @@ test('Hud: a Snow Day WIN on the wipe tick belongs to the round it ended', () =>
 });
 
 test('Hud: backups for a missed wipe: a WIN whose wipe has passed, the win byte going to 0, a higher ROUND_BOARD round', () => {
-  const h = new Hud(names), sc = (tick, win, events = []) => ({ tick, win, events });
+  const h = new Hud(names), sc = (tick, win, events = []) => ({ ...S0, tick, win, events });
   h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
   h.end = 9999; // a wrong wipe tick
   assert.equal(h.onScores(sc(6620, null, [{ id: 0, kind: 9, team: 3, x: 3, y: 6600 }]), 0, 3, new Set()), true);
@@ -132,7 +135,7 @@ test('Hud: backups for a missed wipe: a WIN whose wipe has passed, the win byte 
 });
 
 test('Hud: a late SCORES or GAME_HELLO from before the wipe changes nothing (newer snapshots can pass a reliable gap)', () => {
-  const h = new Hud(names), sc = (tick, win, events = []) => ({ tick, win, events });
+  const h = new Hud(names), sc = (tick, win, events = []) => ({ ...S0, tick, win, events });
   h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
   h.onBoard({ round: 1, rows: [] }, 700);
   h.onScores(sc(3005, { team: 0, path: 1 }, [{ id: 7, kind: 9, team: 0, x: 1, y: 3200 }]), 0, 3, new Set());
@@ -184,7 +187,7 @@ test('present melt timer: pickup tick from the flags, warn at 15 s left, gone wi
 });
 
 test('Hud.onScores: a SLEIGH that resets a team on 2 puts "Streak broken!" in the ticker', () => {
-  const h = new Hud(names), sc = (tick, loads, events = []) => ({ tick, win: null, loads, events });
+  const h = new Hud(names), sc = (tick, loads, events = []) => ({ ...S0, tick, win: null, loads, events });
   h.onScores(sc(700, [0, 2, 0, 0]), 0, 3, new Set());
   h.onScores(sc(740, [0, 0, 1, 0], [{ id: 0, kind: 7, team: 2, x: 0, y: 0 }]), 1000, 3, new Set());
   assert.deepEqual(h.ticker.map((e) => e.text), ["Santa's sleigh loads up for Team Yellow Snow!", 'Streak broken! The Evergreens are back to 0']);
@@ -213,7 +216,7 @@ test('at most 8 live labels', () => {
 });
 
 test('Hud.hit: merit on the Points line until a SCORES from the hit tick or later', () => {
-  const h = new Hud(names), sc = (tick) => ({ tick, win: null, events: [] });
+  const h = new Hud(names), sc = (tick) => ({ ...S0, tick, win: null, events: [] });
   h.hit(700, hitOf('topple', 500), 0);
   h.hit(700, hitOf('topple', 500), 1);
   assert.equal(h.bonus, 1000);
@@ -225,7 +228,7 @@ test('Hud.hit: merit on the Points line until a SCORES from the hit tick or late
 });
 
 test('Hud.hit: no bump when a SCORES at or after the landing tick is already in', () => {
-  const h = new Hud(names), sc = (tick) => ({ tick, win: null, events: [] });
+  const h = new Hud(names), sc = (tick) => ({ ...S0, tick, win: null, events: [] });
   h.onScores(sc(700), 0, 3, new Set());
   h.hit(700, hitOf('topple', 500), 0);
   assert.equal(h.bonus, 0, 'that SCORES counted it already');
@@ -362,7 +365,7 @@ test('Hud: the first-orders card after WELCOME and after Fresh Snowfall, the joi
   w.think(me({ tick: 1520, x: 4850 }));
   assert.equal(slotTop(w.slot, 1520), null, 'cut short on entering the ring');
   // a win: the celebration hides everything until the wipe, then the card; a conscript's card says so
-  w.onScores({ tick: 3040, win: { team: 0, path: 1 }, events: [{ id: 7, kind: 9, team: 0, x: 1, y: 3200 }] }, 0, 3, new Set());
+  w.onScores({ ...S0, tick: 3040, win: { team: 0, path: 1 }, events: [{ id: 7, kind: 9, team: 0, x: 1, y: 3200 }] }, 0, 3, new Set());
   w.think(me({ tick: 3040, x: 4900 }));
   assert.deepEqual(slotTop(w.slot, 3040).lines, ['Team Candy Cane win by Stuffed Stocking, sealed by Kai · Fresh Snowfall in 0:08', '']);
   assert.equal(w.roll(3200), true);
@@ -374,7 +377,7 @@ test('Hud: the first-orders card after WELCOME and after Fresh Snowfall, the joi
 });
 
 test('Hud: a Snow Day win gets its banner in the team colour; a tie keeps the Christmas Truce in ink', () => {
-  const h = new Hud(names), sc = (territory) => ({ tick: 6420, win: null, territory, events: [] });
+  const h = new Hud(names), sc = (territory) => ({ ...S0, tick: 6420, win: null, territory, events: [] });
   h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
   h.onScores(sc([1, 2, 0, 9]), 0, 3, new Set());
   h.think(me({ tick: 6460 }));
@@ -386,4 +389,138 @@ test('Hud: a Snow Day win gets its banner in the team colour; a tie keeps the Ch
   t.think(me({ tick: 6460 }));
   const c = slotTop(t.slot, 6460);
   assert.deepEqual([c.lines, c.color], [['Christmas Truce', 'Scores are frozen. Fresh Snowfall in 0:07.'], '#12202b']);
+});
+
+// ---- the announcer: a banner and a sting for round-defining beats, from SCORES and the round clock
+const T3 = { stockingMin: 30, crowns: 3, loads: 3, suits: 12 };
+const full = (tick, o = {}) => ({ ...S0, tick, target: 250, ...o });
+const beat = (kind) => ({ kind, lines: [kind, ''] });
+const TOPPLE = { id: 7, kind: 8, team: 1 | (3 << 4), x: 0, y: 0 }, SLEIGH = { id: 1, kind: 7, team: 2, x: 0, y: 0 };
+
+test('Announcer.push: the rarest of beats that fire together wins; the queue keeps the 3 rarest, rarest first, the newest of a kind', () => {
+  const a = new Announcer(), kinds = () => a.q.map((q) => q.kind);
+  a.push([], 0);
+  assert.deepEqual(kinds(), []);
+  a.push([beat('topple'), beat('match'), beat('sleigh')], 0);
+  assert.deepEqual(kinds(), ['match'], 'together: only the rarest');
+  a.push([beat('topple')], 1);
+  a.push([beat('lead')], 2);
+  assert.deepEqual(kinds(), ['match', 'lead', 'topple']);
+  a.push([beat('final')], 3);
+  assert.deepEqual(kinds(), ['final', 'match', 'lead'], 'over the cap: the commonest goes');
+  a.push([beat('sleigh')], 4);
+  assert.deepEqual(kinds(), ['final', 'match', 'lead'], 'commoner than all of a full queue: dropped');
+  a.push([{ kind: 'lead', lines: ['newer', ''] }], 5);
+  assert.deepEqual([kinds(), a.q[2].lines[0], a.q[2].t], [['final', 'match', 'lead'], 'newer', 5], 'one of a kind, the newest');
+});
+
+test('Announcer.next: a banner every 2.5 s at most, the rarest queued first, none 5 s old', () => {
+  const a = new Announcer();
+  assert.equal(a.next(0), null);
+  a.push([beat('topple')], 0);
+  a.push([beat('match')], 0);
+  a.push([beat('sleigh')], 0);
+  const m = a.next(10);
+  assert.deepEqual([m.kind, m.at], ['match', 10]);
+  assert.equal(a.next(59), null, 'it shows for 50 ticks');
+  assert.equal(a.cur, m);
+  assert.equal(a.next(60).kind, 'sleigh');
+  assert.equal(a.next(110), null, 'the topple queued at 0 is 110 ticks old');
+  assert.deepEqual([a.q, a.cur], [[], null]);
+});
+
+test('scoreBeats: the first SCORES after a join or a rejoin only sets state', () => {
+  const a = new Announcer();
+  assert.deepEqual(scoreBeats(a, full(700, { stocking: [100, 0, 0, 0], crowns: [2, 0, 0, 0], events: [TOPPLE, SLEIGH] }), T3, names), []);
+  assert.deepEqual([a.lead, [...a.seen]], [0, [0]], 'the leader and the match point are known');
+  assert.deepEqual(scoreBeats(a, full(740, { stocking: [100, 0, 0, 0], crowns: [2, 0, 0, 0] }), T3, names), [], 'nothing new');
+  a.reset();
+  const m = full(780, { stocking: [0, 120, 0, 0], loads: [0, 0, 2, 0], events: [TOPPLE] });
+  assert.deepEqual(scoreBeats(a, m, T3, names), [], 'a rejoin: again');
+  assert.deepEqual(scoreBeats(a, { ...m, tick: 820 }, T3, names).map((b) => b.kind), ['topple'], 'then only what is new');
+});
+
+test('scoreBeats: a topple or a sleigh load from the events, in the team colour, with the ticker line; not big throws or WIN', () => {
+  const a = new Announcer();
+  scoreBeats(a, full(700), T3, names);
+  assert.deepEqual(scoreBeats(a, full(740, { events: [TOPPLE, SLEIGH, { id: 7, kind: 5, team: 1, x: 0, y: 0 }, { id: 7, kind: 9, team: 1, x: 0, y: 900 }] }), T3, names), [
+    { kind: 'topple', color: '#009E73', lines: ['QUEEN TOPPLED!', "Kai (Evergreens) toppled the Frostbites' Queen!"] },
+    { kind: 'sleigh', color: '#D99A00', lines: ['SLEIGH LOADED!', "Santa's sleigh loads up for Team Yellow Snow!"] },
+  ]);
+});
+
+test('scoreBeats: match point once a round for each team, saying why', () => {
+  const a = new Announcer(), mp = (tick, o) => scoreBeats(a, full(tick, o), T3, names).map((b) => [b.kind, b.color, ...b.lines]);
+  mp(700, {});
+  assert.deepEqual(mp(740, { crowns: [2, 0, 0, 0], loads: [0, 2, 0, 0], stocking: [0, 0, 249, 0] }), [
+    ['match', '#D55E00', 'MATCH POINT!', 'Team Candy Cane is one topple from winning'],
+    ['match', '#009E73', 'MATCH POINT!', 'The Evergreens are one sleigh load from winning'],
+    ['match', '#D99A00', 'MATCH POINT!', 'Team Yellow Snow is 1 present from winning'],
+  ], 'the first stocking leader of a round is no lead change');
+  assert.deepEqual(mp(780, { crowns: [2, 0, 0, 0], stocking: [0, 0, 249, 230] }), [['match', '#2F5BD3', 'MATCH POINT!', 'The Frostbites are 20 presents from winning']], 'once a team');
+  a.round();
+  assert.deepEqual(mp(820, { crowns: [2, 0, 0, 0] }).map((b) => b[3]), ['Team Candy Cane is one topple from winning'], 'a new round: again');
+});
+
+test('scoreBeats: a lead change in the stocking race, to a leader on a quarter of the target, at most every 20 s', () => {
+  const a = new Announcer(), lead = (tick, stocking) => scoreBeats(a, full(tick, { stocking }), T3, names).map((b) => b.kind === 'lead' && b.lines.join(': '));
+  assert.deepEqual(lead(700, [70, 0, 0, 0]), [], 'the baseline: Candy Cane leads');
+  assert.deepEqual(lead(740, [70, 80, 0, 0]), ['LEAD CHANGE!: The Evergreens take the stocking lead, 80/250']);
+  assert.deepEqual(lead(780, [90, 80, 0, 0]), [], 'back within 20 s: quiet, but Candy Cane leads');
+  assert.deepEqual(lead(820, [95, 95, 0, 0]), [], 'a tie keeps the leader');
+  assert.deepEqual(lead(1140, [95, 96, 0, 0]), ['LEAD CHANGE!: The Evergreens take the stocking lead, 96/250'], '20 s after the last one');
+  assert.deepEqual(lead(1540, [97, 96, 0, 0]), ['LEAD CHANGE!: Team Candy Cane takes the stocking lead, 97/250']);
+  const b = new Announcer(), early = (tick, stocking) => scoreBeats(b, full(tick, { stocking }), T3, names).length;
+  assert.deepEqual([early(700, [0, 0, 0, 0]), early(740, [10, 0, 0, 0]), early(780, [10, 20, 0, 0]), early(1200, [63, 62, 0, 0])], [0, 0, 0, 1],
+    'none for the first leader, nor under a quarter of 250');
+});
+
+test('Hud: the announcer on the think cadence: a join baseline, a banner and its sting, the last 30 s once, and a win gets only its sting', () => {
+  const stings = [], h = new Hud(names, (k) => stings.push(k)), go = (tick, o) => h.onScores(full(tick, o), 0, 3, new Set());
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 }); // the wipe at 6600
+  h.arm(1500, true);
+  go(1500, { events: [TOPPLE] });
+  h.think(me({ tick: 1500 }));
+  assert.deepEqual([stings, h.pa.cur], [[], null], 'the join baseline');
+  go(1540, { events: [TOPPLE] });
+  h.think(me({ tick: 1540 }));
+  assert.deepEqual([stings, h.pa.cur.lines[0], h.pa.cur.up], [['topple'], 'QUEEN TOPPLED!', false], 'the goal arrow is level with you: high');
+  h.think(me({ tick: 5990 }));
+  h.think(me({ tick: 6000, y: 6000 }));
+  assert.deepEqual([stings, h.pa.cur.lines, h.pa.cur.up], [['topple', 'final'], ['LAST 30 SECONDS!', 'Christmas Truce at 0:10: the most snow painted wins Snow Day'], true],
+    'the goal arrow points up: low');
+  go(6010, { events: [TOPPLE], territory: [0, 0, 0, 5] });
+  h.think(me({ tick: 6010 }));
+  h.think(me({ tick: 6400 }));
+  assert.deepEqual([stings, h.pa.q, h.pa.cur], [['topple', 'final', 'win'], [], null], 'the truce: the win sting, the queue dropped');
+  h.next(6600);
+  h.think(me({ tick: 6600 }));
+  assert.equal(stings.length, 3, 'no sting for the new round');
+  // a rejoin just before 0:30, and a tie at the truce
+  const r = [], j = new Hud(names, (k) => r.push(k));
+  j.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  j.think(me({ tick: 5990 }));
+  j.arm(5995, true);
+  j.think(me({ tick: 6000 }));
+  j.think(me({ tick: 6400 }));
+  assert.deepEqual(r, [], 'baseline after a rejoin; no winner in 0-0-0-0');
+  // an instant win skips the last 30 s, and a topple in its SCORES never shows
+  const s = [], w = new Hud(names, (k) => s.push(k));
+  w.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  w.arm(2900, true);
+  w.onScores(full(2900), 0, 3, new Set());
+  w.think(me({ tick: 2900 }));
+  w.onScores(full(3040, { win: { team: 0, path: 1 }, events: [{ id: 7, kind: 9, team: 0, x: 1, y: 3200 }, TOPPLE] }), 0, 3, new Set());
+  w.think(me({ tick: 3040 }));
+  assert.deepEqual([s, w.pa.q, w.pa.cur], [['win'], [], null]);
+});
+
+test('Hud.draw: the announcer banner for 2.5 s, high or low, never in the truce', () => {
+  const h = new Hud(names), v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, o = (tick) => ({ tick, time: 0, paint: null, self: null, next: null });
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  const shown = (tick) => { const g = stubContext(); h.draw(g, v, o(tick)); return g.rec.texts.filter((t) => t.startsWith('QUEEN') || t.startsWith('Kai')); };
+  h.pa.cur = { kind: 'topple', lines: ['QUEEN TOPPLED!', 'Kai toppled'], color: '#009E73', at: 1540, k: 0, w: 0, up: false };
+  assert.deepEqual([shown(1539.5), shown(1541), shown(1589.9), shown(1590)], [[], ['QUEEN TOPPLED!', 'Kai toppled'], ['QUEEN TOPPLED!', 'Kai toppled'], []]);
+  h.pa.cur = { ...h.pa.cur, at: 6400, up: true };
+  assert.deepEqual(shown(6410), [], 'the truce banner is the win banner');
 });

@@ -1,7 +1,8 @@
 // HUD (spec 14.7): the team panel (Snow Day territory, stocking to the live target, Snowdown crowns, sleigh loads,
 // MATCH POINT), the Snow Day clock, points and rank, frost points, the event ticker, the round board, the minimap,
 // your role badge and the director line, pop-ups over your player, hit labels over your victims, and the top-centre slot
-// (the truce banner, the join callout, the first-orders card). The pure parts are exported for tests.
+// (the truce banner, the join callout, the first-orders card), and the announcer's banners and stings for big moments.
+// The pure parts are exported for tests.
 // Rounds (game/rounds.rs): each starts where the last ended and runs at most 6,000 ticks; the first win ends it 200
 // ticks later. The HUD learns the round's start and wipe tick from GAME_HELLO, then from each WIN.
 import { TEAMS } from './ui.js';
@@ -158,10 +159,69 @@ export function slotTop(items, tick) {
 // A label {text, k, w}: the old one while the text is the same, so it keeps its measured width w (at font size k).
 const keep = (old, text) => (old?.text === text ? old : { text, k: 0, w: 0 });
 
+// ---- the announcer: a banner and a sting for round-defining beats, worked out from SCORES and the round clock (0 wire
+// bytes). Kinds, commonest first: of beats that fire together the rarest wins, and the rarest queued shows first. The round
+// win's banner is the truce banner, so the win gets only its sting (Hud.think).
+const BEATS = ['topple', 'sleigh', 'lead', 'match', 'final'];
+const SHOW = 50, STALE = 100, LEAD_GAP = 400, FINAL = 600, CAP = 3; // ticks: a banner's 2.5 s, the oldest beat still shown, a lead change's quiet time, the last 30 s; the queue's size
+const rarity = (b) => BEATS.indexOf(b.kind);
+export class Announcer {
+  constructor() { this.reset(); }
+  // WELCOME, a join or a rejoin: the next SCORES and clock reading only set state (the late-join baseline).
+  reset() { this.primed = false; this.left = null; this.round(); }
+  // A new round: no stocking leader nor match point yet, and nothing left to say.
+  round() { this.lead = null; this.leadAt = -Infinity; this.seen = new Set(); this.clear(); }
+  clear() { this.q = []; this.cur = null; }
+  // Beats that fired together at `tick`: the rarest replaces any of its kind in the queue, which keeps its CAP rarest.
+  push(beats, tick) {
+    if (!beats.length) return;
+    const b = beats.reduce((a, c) => (rarity(c) > rarity(a) ? c : a));
+    this.q = this.q.filter((q) => q.kind !== b.kind);
+    this.q.push({ ...b, t: tick });
+    this.q.sort((x, y) => rarity(y) - rarity(x));
+    this.q.length = Math.min(this.q.length, CAP);
+  }
+  // The banner starting at `tick`, else null: one every SHOW ticks at most, the rarest queued under STALE ticks old.
+  next(tick) {
+    if (this.cur && tick - this.cur.at < SHOW) return null;
+    this.q = this.q.filter((q) => tick - q.t < STALE);
+    const b = this.q.shift();
+    return (this.cur = b ? { ...b, at: tick, k: 0, w: 0 } : null);
+  }
+}
+const is = (t, one, many) => (TEAMS[t].name.startsWith('The ') ? many : one);
+const say = (kind, t, big, small) => ({ kind, color: TEAMS[t].color, lines: [big, small] });
+// The beats in SCORES m: topples and sleigh loads, a team's first match point of the round, and a new stocking leader
+// (not the round's first) on a quarter of the target, LEAD_GAP after the last. a: the Announcer, whose round state it keeps.
+export function scoreBeats(a, m, targets, names) {
+  const out = [], s = m.stocking, top = Math.max(...s), lead = top > 0 && s.indexOf(top) === s.lastIndexOf(top) ? s.indexOf(top) : null;
+  for (const e of m.events) {
+    if (e.kind === 8) out.push(say('topple', e.team & 3, 'QUEEN TOPPLED!', eventText(e, names)));
+    if (e.kind === 7) out.push(say('sleigh', e.team & 3, 'SLEIGH LOADED!', eventText(e, names)));
+  }
+  for (const t of matchPoint(m, targets)) {
+    if (a.seen.has(t)) continue;
+    a.seen.add(t);
+    const n = m.target - s[t], why = m.crowns[t] === targets.crowns - 1 ? 'one topple' : m.loads[t] === targets.loads - 1 ? 'one sleigh load' : `${n} present${n === 1 ? '' : 's'}`;
+    out.push(say('match', t, 'MATCH POINT!', `${TEAMS[t].name} ${is(t, 'is', 'are')} ${why} from winning`));
+  }
+  if (lead !== null && lead !== a.lead) {
+    if (a.lead !== null && top * 4 >= m.target && m.tick - a.leadAt >= LEAD_GAP) {
+      a.leadAt = m.tick;
+      out.push(say('lead', lead, 'LEAD CHANGE!', `${TEAMS[lead].name} ${is(lead, 'takes', 'take')} the stocking lead, ${top}/${m.target}`));
+    }
+    a.lead = lead;
+  }
+  const first = !a.primed;
+  a.primed = true;
+  return first ? [] : out;
+}
+
 export class Hud {
-  // names(id) -> player name or ''.
-  constructor(names) {
-    this.names = names;
+  // names(id) -> player name or ''; sting(kind): plays the announcer's sting for a beat kind or 'win'.
+  constructor(names, sting = () => {}) {
+    this.names = names; this.sting = sting;
+    this.pa = new Announcer();
     this.targets = { crowns: 3, loads: 3 };
     this.n = 0; this.start = 0; this.end = 600; // the round: its number (0 the warm-up, null until ROUND_BOARD names it), first tick, wipe tick
     this.s = null; this.win = null; // this round's latest SCORES and WIN event
@@ -183,11 +243,13 @@ export class Hud {
     this.s = null; this.win = null;
     this.start = at; this.end = at + ROUND_CAP;
     if (this.n !== null) this.n++;
+    this.pa.round();
     this.arm(at);
   }
   // The first-orders card for 8 s from tick `at`: WELCOME (join, which also checks Santa's ring is in reach) or a wipe. An
-  // older wipe (a roll on stale defaults before GAME_HELLO) does not replace it.
+  // older wipe (a roll on stale defaults before GAME_HELLO) does not replace it. WELCOME also resets the announcer.
   arm(at, join = false) {
+    if (join) this.pa.reset();
     if (this.orders && at <= this.orders.at) return;
     this.orders = { at, end: at + ORDERS, join, wasIn: null, callout: -1 };
     if (join) this.joinTick = at;
@@ -220,6 +282,7 @@ export class Hud {
       for (let t = 0; t < 4; t++) if (prev.loads[t] === 2 && m.loads[t] === 0) this.ticker.push({ text: `Streak broken! ${TEAMS[t].name} ${TEAMS[t].name.startsWith('The ') ? 'are' : 'is'} back to 0`, team: t, at: time });
     }
     this.ticker = this.ticker.slice(-6);
+    this.pa.push(scoreBeats(this.pa, m, this.targets, this.names), m.tick);
     return fresh;
   }
   // ROUND_BOARD names the round; tick: the newest tick the frame can be from. A round past ours means we are at, or
@@ -263,6 +326,18 @@ export class Hud {
     this.badge = keep(this.badge, badgeText(st.role, st.team, st.out));
     const b = banner(t, this);
     this.put('banner', b && { pri: 3, end: this.end, lines: bannerText(b, this.end - t, b.id ? this.names(b.id) : ''), color: b.team === undefined ? INK : TEAMS[b.team].color });
+    // the announcer: in the truce only the win's sting, as it starts; else the last 30 s once, and the next banner, low
+    // when the goal is above you (the arrow points up), so it never covers the goal arrow
+    const pa = this.pa, was = pa.left, tgt = st[this.goal];
+    pa.left = this.end - t;
+    if (b) {
+      if (was > TRUCE && b.team !== undefined) this.sting('win');
+      pa.clear();
+    } else {
+      if (was > FINAL && pa.left <= FINAL) pa.push([{ kind: 'final', color: INK, lines: ['LAST 30 SECONDS!', 'Christmas Truce at 0:10: the most snow painted wins Snow Day'] }], t);
+      const n = pa.next(t);
+      if (n) { n.up = !!tgt && tgt.y < st.y; this.sting(n.kind); }
+    }
     const o = this.orders;
     if (!o || !st.ring || !st.next) return;
     const inRing = dist(st, st.ring) <= st.ring.r;
@@ -384,6 +459,20 @@ export class Hud {
       if (chip) { g.fillStyle = top.chip; g.fillRect(v.w / 2 - w1 / 2, py + 16 * u, 24 * u, 24 * u); }
       text(l1, v.w / 2 - w1 / 2 + chip, py + 38 * u);
       if (l2) { font(18); text(l2, v.w / 2, py + 72 * u, INK, 'center'); }
+    }
+    // the announcer's banner for 2.5 s, popping in and fading out: high (clear of the card at 0.30h), or low when the
+    // goal arrow points up; none in the truce, whose banner is the win's
+    const a = this.pa.cur, f = a && !c.truce ? (tick - a.at) / SHOW : 1;
+    if (f >= 0 && f < 1) {
+      const y = v.h * (a.up ? 0.72 : 0.16), pop = f < 0.08 ? 1.3 - 0.3 * easeOutBack(f / 0.08) : 1;
+      font(40, 800); const sc = Math.min(1, (v.w * 0.94) / width(a, a.lines[0])) * pop;
+      g.globalAlpha = Math.min(1, (1 - f) * 5); // the last 0.5 s fades
+      g.save(); g.translate(v.w / 2, y); g.scale(sc, sc);
+      g.textAlign = 'center'; g.lineJoin = 'round'; g.lineWidth = 6 * u; g.strokeStyle = '#fff'; g.strokeText(a.lines[0], 0, 0);
+      g.fillStyle = a.color; g.fillText(a.lines[0], 0, 0);
+      g.restore();
+      font(18, 700); text(a.lines[1], v.w / 2, y + 32 * u, INK, 'center');
+      g.globalAlpha = 1;
     }
   }
 }

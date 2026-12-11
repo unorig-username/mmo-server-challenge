@@ -20,11 +20,23 @@ function tone(type, f0, f1, len, gain, at = 0) {
   g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + len);
   o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + len);
 }
+const wake = () => { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); };
+// The announcer's stings (hud.js), one per beat kind: chime notes [Hz, start s].
+const STINGS = {
+  topple: [[784, 0], [622.3, 0.12], [523.3, 0.24]], // G5 Eb5 C5: a Queen falls
+  sleigh: [[1568, 0], [2093, 0.07], [1568, 0.14], [2093, 0.21]], // sleigh bells
+  lead: [[659.3, 0], [987.8, 0.12]], // E5 B5
+  match: [[784, 0], [784, 0.15], [1046.5, 0.3]], // G5 G5 C6
+  final: [[880, 0], [659.3, 0.3], [880, 0.6], [659.3, 0.9]], // A5 E5 twice: the clock
+  win: [[523.3, 0], [659.3, 0.12], [784, 0.24], [1046.5, 0.36]], // C5 E5 G5 C6: a fanfare
+};
+export function sting(kind) {
+  try { wake(); for (const [f, at] of STINGS[kind]) tone('triangle', f, f, 0.45, 0.3, at); } catch { /* no audio is fine */ }
+}
 // kind: 'throw' | 'splat' | 'avalanche', or a hit you caused: 'freeze' | 'wrap' | 'topple' (played at full volume); vol 0..1 (distance).
 export function sound(kind, vol = 1) {
   try {
-    ac ||= new (window.AudioContext || window.webkitAudioContext)();
-    if (ac.state === 'suspended') ac.resume();
+    wake();
     if (!(vol > 0.02)) return;
     if (kind === 'throw') burst(0.18, 1800, 0.25 * vol, 'bandpass', 500);
     else if (kind === 'splat') burst(0.25, 700, 0.5 * vol, 'lowpass', 150);
