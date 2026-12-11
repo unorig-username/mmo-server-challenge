@@ -66,13 +66,13 @@ The first win of a round ends it.
 | Path | Rule |
 |---|---|
 | Snowdown | Your Yetis topple enemy Queens 3 times |
-| Stuffed Stocking | Your stocking reaches the target: max(30, players online / 4) presents, rounded down, so 250 at 1,000 players. It is checked at each delivery and sent in SCORES |
+| Stuffed Stocking | Your stocking reaches the target: max(30, players online / 4) presents, rounded down, so 250 at 1,000 players, sent in SCORES. It wins the moment it is met: at the delivery that reaches it, or, when players leaving lower the target to a stocking already there, at once, before anything else scores that tick (the fullest such team, ties to the lower team, sealed by nobody) |
 | Sleigh Ride | Each time Santa's ring jumps, the team with the most paint in the ring Santa is leaving gets a sleigh load (a tie gives nobody one). 3 loads in a row win (a load for one team sends every rival back to 0; a tie or an empty ring changes nothing). A jump in a truce or in a round's first 30 s loads nobody, so a full round has at most 5 that count |
 | Snow Day | Nobody has won by the 5-minute cap: the team with the most painted cells wins (a tie, nobody) |
 
 **Rounds**
 - A round lasts at most 5 minutes (6,000 ticks, 5 of Santa's rings). The first win ends it: a 10-second celebration (200 ticks), then Fresh Snowfall and the next round at once, so rounds start at any point of Santa's minute-long cycle. Ticks 0-599 are a 30-second warm-up round.
-- The last 200 ticks of a round are the Christmas Truce, or after a win its celebration: scoring freezes (no paint, hits, pickups, deliveries, suits, loads or wins), but you can still throw things at people, and crowns can still change hands (C, and the conscript run every 20 ticks).
+- The last 200 ticks of a round are the Christmas Truce, or after a win its celebration: scoring freezes from the moment of the win, for the rest of that tick too (no paint, hits, pickups, deliveries, suits, loads or wins), but you can still throw things at people, and crowns can still change hands (C, and the conscript run every 20 ticks).
 - A banner names the winning team, its path and who sealed it, for example "Team Candy Cane win by Stuffed Stocking, sealed by Lee88 · Fresh Snowfall in 0:07". Then everyone goes back to being an Elf with no present, every crown empties, stockings, crowns and loads reset, and Fresh Snowfall wipes the map.
 - The result shows once: in the celebration, or in the Christmas Truce for Snow Day ("The Frostbites win by Snow Day!", in the team's colour). After the wipe comes the first-orders card (below).
 - Your points for the round are Fresh Tracks / 10 (the cells you converted to your team) plus merit: topple +500, wrap +100, freeze +10 (+30 if the Elf was carrying), suiting up +50, +20 for each present you deliver, +5 to the Queen for each present she receives, and +500 for the action that wins the round. The round board ranks the top 10 by points. Frost points (your core USE balance) are never reset.
@@ -192,7 +192,7 @@ The octant is the throw direction rounded to the nearest 45 degrees: 0 is +x, 2 
 | 5, 6 | Avalanche, Snowmageddon | the thrower | the thrower's team | the landing point |
 | 7 | SLEIGH | the departing period (tick / 1200 - 1) | the team that got the load | the departing ring's centre |
 | 8 | TOPPLE | the Yeti's player id | the Yeti's team in bits 0-1, the toppled Queen's team in bits 4-5 | the Queen's position |
-| 9 | WIN | the player whose action won (0 for a sleigh or Snow Day win) | the winning team | x = path (0 Snowdown, 1 Stocking, 2 Sleigh, 3 Snow Day, sent on the wipe tick), y = the wipe tick's low 16 bits |
+| 9 | WIN | the player whose action won (0 for a sleigh, a lowered-target Stocking or a Snow Day win) | the winning team | x = path (0 Snowdown, 1 Stocking, 2 Sleigh, 3 Snow Day, sent on the wipe tick), y = the wipe tick's low 16 bits |
 
 WIN's `y` is win + 200 for an instant win and the wipe tick itself for Snow Day. To recover the whole tick, take the nearest tick to the SCORES tick `t` with those low bits: `wipe = t + (((y - (t & 0xFFFF) + 0x8000) & 0xFFFF) - 0x8000)`. An instant win's wipe is ahead of `t`; a Snow Day wipe is up to 39 ticks behind it.
 

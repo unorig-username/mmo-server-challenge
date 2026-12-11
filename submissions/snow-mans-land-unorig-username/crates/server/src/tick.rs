@@ -5,7 +5,7 @@ use crate::ext::{self, due, Event, BOARD, MAX_EVENTS, SLEIGH, TOPPLE, WIN, MINIM
 use crate::game::{
     assign_team, beats, for_each_near, land_tick, landing, leader, nearest_enemy, paint_cell, ping_allowed, ranks, relay, ring_leader, stocking_target, team_pick_allowed, throw_flags, Paint, Queen,
     Round, Royal, Scores, Tele, Win, Zone, AIM_FRESH, CONSCRIPT_EVERY, STRAY, DELIVER_RANGE, EFFECT_RANGE, FREEZE_TICKS, MELT_TICKS, MERIT_COLLECT, MERIT_DELIVER, MERIT_FREEZE, MERIT_FREEZE_CARRIER, MERIT_SUIT, MERIT_TOPPLE, MERIT_WIN, MERIT_WRAP, PAINT_CELL,
-    PASS_RANGE, SNOW_DAY, SPLAT_R, TEAMS, THROW_HOLD, Kept, Taken, Tokens, TEAM_PICK_WINDOW,
+    PASS_RANGE, SLEIGH_RIDE, SNOWDOWN, SNOW_DAY, SPLAT_R, STOCKING, TEAMS, THROW_HOLD, Kept, Taken, Tokens, TEAM_PICK_WINDOW,
 };
 use crate::grid::Grid;
 use crate::names;
@@ -362,10 +362,10 @@ impl Game {
 
     /// After the messages: the stocking target from the live players; movement; on the wipe tick, the
     /// winner, Fresh Snowfall, the role reset and the next round; the conscript; on a jump tick the pass
-    /// moves and refills; footprints on the post-move cells, pickups and suits (not in the truce, and not for
-    /// players who are out); spawn occupancy, the grid sort, this tick's landings and hits (they need the
-    /// sorted grid and set flags); deliveries (not in the truce); the sleigh load and drop zone; ranks; then
-    /// the records.
+    /// moves and refills; a stocking the target fell to wins; footprints on the post-move cells, pickups and
+    /// suits (not in the truce, and not for players who are out); spawn occupancy, the grid sort, this tick's
+    /// landings and hits (they need the sorted grid and set flags); deliveries; the sleigh load and drop zone;
+    /// ranks; then the records. A win starts the truce at once, so nothing after it in the tick scores.
     fn advance(&mut self, tick: u32) {
         self.royal.target = stocking_target(self.live);
         let n = self.players.alive.len();
@@ -396,8 +396,13 @@ impl Game {
             self.royal.on_jump(self.zone.centre(), (self.hot.x, self.hot.y));
             self.tele.refill(tick);
         }
-        let truce = self.round.in_truce(tick);
-        if !truce {
+        if !self.round.in_truce(tick) {
+            // players who left lower the target: a stocking at or over it wins now (the fullest, ties to the
+            // lower team), credited to nobody, before anything else this tick can score (so the truce is read again)
+            let team = (0..TEAMS as u8).rev().max_by_key(|&t| self.royal.stocking[t as usize]).unwrap_or(0);
+            self.check_win(tick, team, 0, None, STOCKING);
+        }
+        if !self.round.in_truce(tick) {
             // this tick's ring: on a jump tick `self.zone` is still the ring being left
             let ring = Zone::new(self.hot.x, self.hot.y);
             for s in 0..n {
@@ -420,10 +425,8 @@ impl Game {
         }
         self.occ.rebuild(&self.players);
         self.grid.sort(&self.players);
-        self.land_throws(tick, truce);
-        if !truce {
-            self.deliver(tick);
-        }
+        self.land_throws(tick);
+        self.deliver(tick);
         // the ring Santa leaves loads the sleigh, except in a truce (a win earlier this tick starts one) or in
         // a round's first 600 ticks; then the zone follows `hot`
         if jump && self.round.loads(tick) {
@@ -435,7 +438,7 @@ impl Game {
                 self.royal.loads = [0; 4];
                 self.royal.loads[team as usize] = prev[team as usize] + 1;
                 self.push_royal(tick, Event { id: tick / every - 1, kind: SLEIGH, team, x: old.0 as u16, y: old.1 as u16 });
-                self.check_win(tick, team, 0, None);
+                self.check_win(tick, team, 0, None, SLEIGH_RIDE);
             }
         }
         self.zone = Zone::new(self.hot.x, self.hot.y);
@@ -458,10 +461,10 @@ impl Game {
         self.royal_events.push((tick, e));
     }
 
-    /// After `id`'s action (0 for a sleigh load) moved `team`'s meters: the round's first win ends the round
-    /// 200 ticks later and pushes a WIN carrying that wipe tick.
-    fn check_win(&mut self, tick: u32, team: u8, id: u32, winner: Option<usize>) {
-        if let Some(w) = self.royal.check_win(team, id) {
+    /// After `id`'s action (0 for a sleigh load or a fallen target) moved `team`'s `path` meter: the round's
+    /// first win ends the round 200 ticks later and pushes a WIN carrying that wipe tick.
+    fn check_win(&mut self, tick: u32, team: u8, id: u32, winner: Option<usize>, path: u8) {
+        if let Some(w) = self.royal.check_win(team, id, path) {
             if let Some(s) = winner {
                 self.players.merit[s] = self.players.merit[s].saturating_add(MERIT_WIN);
             }
@@ -496,7 +499,8 @@ impl Game {
     fn hit(&mut self, thrower: usize, victim: usize, tick: u32) {
         let p = &mut self.players;
         let (team, foe) = (p.team[thrower], p.team[victim]);
-        if team == foe || p.is_out(victim, tick) || !beats(p.role[thrower], p.role[victim]) {
+        // a win by an earlier victim of the same splat starts the truce
+        if team == foe || p.is_out(victim, tick) || !beats(p.role[thrower], p.role[victim]) || self.round.in_truce(tick) {
             return;
         }
         let carried = p.gift[victim];
@@ -518,34 +522,37 @@ impl Game {
                 self.royal.crowns[team as usize] += 1;
                 self.tele.topple(id);
                 self.push_royal(tick, Event { id, kind: TOPPLE, team: team | foe << 4, x, y });
-                self.check_win(tick, team, id, Some(thrower));
+                self.check_win(tick, team, id, Some(thrower), SNOWDOWN);
             }
         }
     }
 
     /// Spec 14.3: each Queen who is not out collects the presents of her own team's carriers (not out)
-    /// within 30 units: +1 stocking and +20 to the carrier, +5 to the Queen. The first present at or over the live target
-    /// wins for its carrier (`>=`, since the target falls when players leave).
+    /// within 30 units: +1 stocking and +20 to the carrier, +5 to the Queen. The present that takes it to the
+    /// live target wins for its carrier, and no present after it counts (nor any in a truce).
     fn deliver(&mut self, tick: u32) {
         let target = self.royal.target;
         for team in 0..TEAMS as u8 {
+            if self.round.in_truce(tick) {
+                return;
+            }
             let Some(q) = self.queen_of(team).filter(|&q| !self.players.is_out(q, tick)) else { continue };
             let vol = self.royal.queen[team as usize].is_some_and(|q| q.volunteer);
             let (p, stocking, tele, mut by) = (&mut self.players, &mut self.royal.stocking[team as usize], &mut self.tele, None::<(u32, usize)>);
             for_each_near(&self.grid, p.x[q], p.y[q], DELIVER_RANGE, |c, _| {
-                if p.team[c] == team && p.gift[c] && !p.is_out(c, tick) {
+                if by.is_none() && p.team[c] == team && p.gift[c] && !p.is_out(c, tick) {
                     p.gift[c] = false;
                     p.merit[c] = p.merit[c].saturating_add(MERIT_DELIVER);
                     p.merit[q] = p.merit[q].saturating_add(MERIT_COLLECT);
                     *stocking += 1;
                     tele.vol[team as usize] += vol as u32;
                     if *stocking >= target {
-                        by = by.or(Some((p.id[c], c)));
+                        by = Some((p.id[c], c));
                     }
                 }
             });
             if let Some((id, c)) = by {
-                self.check_win(tick, team, id, Some(c));
+                self.check_win(tick, team, id, Some(c), STOCKING);
             }
         }
     }
@@ -599,21 +606,21 @@ impl Game {
         ext::round_board(&mut self.board, self.round.n, &rows);
     }
 
-    /// Lands the throws due at `tick`, in USE order, so a landing sees the hits of the ones before it.
-    fn land_throws(&mut self, tick: u32, truce: bool) {
+    /// Lands the throws due at `tick`, in USE order, so a landing sees the hits (and a win) of the ones before it.
+    fn land_throws(&mut self, tick: u32) {
         let mut q = std::mem::take(&mut self.throws);
         q.retain(|t| {
             if t.land > tick {
                 return true;
             }
-            self.land(t, tick, truce);
+            self.land(t, tick);
             false
         });
         self.throws = q;
     }
 
     /// One landing, from the thrower's current position. A thrower who left or is out lands nothing at all.
-    fn land(&mut self, t: &Throw, tick: u32, truce: bool) {
+    fn land(&mut self, t: &Throw, tick: u32) {
         let (p, s) = (&mut self.players, t.slot);
         if !p.alive[s] || p.id[s] != t.id || p.is_out(s, tick) {
             return;
@@ -633,7 +640,7 @@ impl Game {
             }
             self.big_throws.push_back((tick, Event { id: t.id, kind: t.outcome + 1, team, x: x as u16, y: y as u16 }));
         }
-        if truce {
+        if self.round.in_truce(tick) {
             return;
         }
         let r = SPLAT_R[t.outcome as usize];
@@ -820,7 +827,7 @@ fn flush(net: &mut Net, stats: &Stats) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{land_tick, paint_cell, throw_flags, Queen, Round, Win, KEEP_TICKS, PAINT, SLEIGH_RIDE, SNOWDOWN, STOCKING};
+    use crate::game::{land_tick, paint_cell, throw_flags, Queen, Round, Win, KEEP_TICKS, PAINT};
     use crate::grid::cell_of;
     use crate::players::YETI;
 
@@ -1724,7 +1731,7 @@ mod tests {
         let mut g = game();
         let s = put(&mut g, 1, (5000.0, 5000.0), 0, ELF);
         g.royal.loads[0] = 3;
-        g.check_win(5, 0, 0, None);
+        g.check_win(5, 0, 0, None, SLEIGH_RIDE);
         assert_eq!((g.royal.won.map(|w| w.path), g.players.merit[s]), (Some(SLEIGH_RIDE), 0));
     }
 
@@ -1740,11 +1747,10 @@ mod tests {
     }
 
     /// The stocking target follows the live players: at 600 (target 100) the present that takes the
-    /// stocking from 99 to 100 wins; at 1,200 (target 200) the same present does not. When players leave
-    /// and the target falls below a stocking, its next present wins.
+    /// stocking from 99 to 100 wins; at 1,200 (target 200) the same present does not.
     #[test]
     fn stocking_win_uses_live_target() {
-        for (live, before, won) in [(400, 99, true), (800, 99, false), (400, 150, true)] {
+        for (live, before, won) in [(400, 99, true), (800, 99, false)] {
             let mut g = game();
             let q = put(&mut g, 1, (5000.0, 5000.0), 0, ELF);
             g.make_queen(q, true);
@@ -1754,6 +1760,80 @@ mod tests {
             let win = won.then_some(Win { team: 0, path: STOCKING, id: g.players.id[c] });
             assert_eq!((g.royal.stocking[0], g.royal.target, g.royal.won), (before + 1, live as u32 / 4, win), "live {live}, from {before}");
         }
+    }
+
+    /// When players leave and the target falls to a team's stocking, the fullest such team (ties to the
+    /// lower team) wins at once, credited to nobody, before its own Yeti's topple that tick could seal it as
+    /// a Stocking win with one crown. Not in a truce, where nothing wins.
+    #[test]
+    fn fallen_target_wins_at_once() {
+        let mut g = game_at(1001);
+        let y = put(&mut g, 1001, (5000.0, 5000.0), 0, YETI);
+        let q = put(&mut g, 1001, (5000.0, 5040.0), 1, QUEEN);
+        (g.royal.stocking[0], g.live) = (99, 400);
+        run(&mut g, 1001..1002);
+        assert_eq!((g.royal.target, g.royal.won), (100, None));
+        g.live = 396;
+        g.throws.push(Throw { slot: y, id: g.players.id[y], use_tick: 1002, land: 1002, outcome: 0 });
+        run(&mut g, 1002..1003);
+        assert_eq!((g.royal.target, g.royal.won), (99, Some(Win { team: 0, path: STOCKING, id: 0 })));
+        assert_eq!((g.royal.crowns, g.players.merit[y], g.players.is_out(q, 1002)), ([0; 4], 0, false));
+        for (t, stocking, won) in [(1001, [99, 120, 0, 120], Some(1)), (6401, [99, 0, 0, 0], None)] {
+            let mut g = game_at(t);
+            (g.royal.stocking, g.live) = (stocking, 396);
+            run(&mut g, t..t + 1);
+            assert_eq!(g.royal.won.map(|w| w.team), won, "tick {t}");
+        }
+    }
+
+    /// A topple that wins partway through a tick starts the truce at once: the rest of its own splat (a
+    /// second Queen), a later landing (another team's third crown, and its paint) and that tick's deliveries
+    /// all score nothing.
+    #[test]
+    fn win_mid_tick_freezes_rest_of_tick() {
+        let t = 1001;
+        let mut g = game_at(t);
+        let y = put(&mut g, t, (5000.0, 5000.0), 0, YETI);
+        let qs = [put(&mut g, t, (5000.0, 5040.0), 1, QUEEN), put(&mut g, t, (5010.0, 5040.0), 2, QUEEN)];
+        let y3 = put(&mut g, t, (2000.0, 2000.0), 3, YETI);
+        let q1 = put(&mut g, t, (2000.0, 2040.0), 1, QUEEN);
+        let dq = put(&mut g, t, (8000.0, 8000.0), 3, ELF);
+        g.make_queen(dq, true);
+        let dc = put(&mut g, t, (8020.0, 8000.0), 3, ELF);
+        (g.players.gift[dc], g.players.picked[dc], g.royal.crowns) = (true, t, [2, 0, 0, 2]);
+        msg(&mut g, y, Msg::Aim(0, 40), t);
+        for (s, outcome) in [(y, 2), (y3, 0)] {
+            g.throws.push(Throw { slot: s, id: g.players.id[s], use_tick: t, land: t, outcome });
+        }
+        run(&mut g, t..t + 1);
+        let p = &g.players;
+        assert_eq!((g.royal.won, g.royal.crowns), (Some(Win { team: 0, path: SNOWDOWN, id: p.id[y] }), [3, 0, 0, 2]));
+        assert_eq!(qs.iter().filter(|&&q| p.is_out(q, t)).count(), 1, "one topple from the winning splat");
+        assert_eq!((p.is_out(q1, t), p.merit[y3], g.paint.get(paint_cell(2000.0, 2040.0))), (false, 0, 2), "only q1's own footprint");
+        assert_eq!((g.royal.stocking, p.gift[dc], p.merit[dc]), ([0; 4], true, 0));
+        let mut ev = Vec::new();
+        g.events(t, &mut ev);
+        assert_eq!(ev.iter().map(|e| e.kind).collect::<Vec<_>>(), [WIN, TOPPLE]);
+    }
+
+    /// A Stocking win at a delivery starts the truce at once: the winning Queen's other carrier and the next
+    /// team's delivery that tick score nothing.
+    #[test]
+    fn stocking_win_stops_later_deliveries() {
+        let mut g = game();
+        let q0 = put(&mut g, 1, (5000.0, 5000.0), 0, ELF);
+        g.make_queen(q0, true);
+        let cs = [put(&mut g, 1, (5020.0, 5000.0), 0, ELF), put(&mut g, 1, (4980.0, 5000.0), 0, ELF)];
+        let q1 = put(&mut g, 1, (8000.0, 8000.0), 1, ELF);
+        g.make_queen(q1, true);
+        let c1 = put(&mut g, 1, (8020.0, 8000.0), 1, ELF);
+        for c in [cs[0], cs[1], c1] {
+            g.players.gift[c] = true;
+        }
+        g.royal.stocking[0] = 29;
+        run(&mut g, 1..2);
+        assert_eq!((g.royal.won.map(|w| w.path), g.royal.stocking), (Some(STOCKING), [30, 0, 0, 0]));
+        assert_eq!((cs.iter().filter(|&&c| g.players.gift[c]).count(), g.players.gift[c1]), (1, true), "later carriers keep theirs");
     }
 
     /// A Queen's hit, a pickup, a suit and a delivery: all four happen just before the truce, and none of
@@ -1936,7 +2016,7 @@ mod tests {
         let mut g = game();
         g.round = Round { n: 11, start: 65_000, end: 71_000 };
         g.royal.loads[2] = 3;
-        g.check_win(70_000, 2, 0, None);
+        g.check_win(70_000, 2, 0, None, SLEIGH_RIDE);
         let mut ev = Vec::new();
         g.events(70_000, &mut ev);
         assert_eq!(ev, [Event { id: 0, kind: WIN, team: 2, x: SLEIGH_RIDE as u16, y: (70_200 - 65_536) as u16 }]);

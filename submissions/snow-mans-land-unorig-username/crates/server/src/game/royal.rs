@@ -26,7 +26,7 @@ pub const MERIT_SUIT: u32 = 50;
 pub const MERIT_DELIVER: u32 = 20;
 /// To the receiving Queen, per present.
 pub const MERIT_COLLECT: u32 = 5;
-/// To the player whose action won the round (not a sleigh or Snow Day win).
+/// To the player whose action won the round (not a sleigh, fallen-target or Snow Day win).
 pub const MERIT_WIN: u32 = 500;
 
 pub const SNOWDOWN: u8 = 0;
@@ -87,21 +87,18 @@ impl Royal {
         self.suits = PASS_SUITS;
     }
 
-    /// Some only when this call decides the round's first win.
-    pub fn check_win(&mut self, team: u8, id: u32) -> Option<Win> {
+    /// Some only when this call decides the round's first win. Only `path`, the meter the caller moved, is
+    /// tested, so the win's label is always the condition that won.
+    pub fn check_win(&mut self, team: u8, id: u32, path: u8) -> Option<Win> {
         let t = team as usize;
-        if self.won.is_some() {
+        let met = match path {
+            SNOWDOWN => self.crowns[t] >= CROWNS_TO_WIN,
+            STOCKING => self.stocking[t] >= self.target,
+            _ => self.loads[t] >= LOADS_TO_WIN,
+        };
+        if self.won.is_some() || !met {
             return None;
         }
-        let path = if self.crowns[t] >= CROWNS_TO_WIN {
-            SNOWDOWN
-        } else if self.stocking[t] >= self.target {
-            STOCKING
-        } else if self.loads[t] >= LOADS_TO_WIN {
-            SLEIGH_RIDE
-        } else {
-            return None;
-        };
         self.won = Some(Win { team, path, id });
         self.won
     }
@@ -137,13 +134,22 @@ mod tests {
     fn first_win_sticks() {
         let mut r = Royal::new();
         r.crowns[1] = 3;
-        assert_eq!(r.check_win(1, 7), Some(Win { team: 1, path: SNOWDOWN, id: 7 }));
+        assert_eq!(r.check_win(1, 7, SNOWDOWN), Some(Win { team: 1, path: SNOWDOWN, id: 7 }));
         r.loads[2] = 3;
-        assert_eq!(r.check_win(2, 0), None);
+        assert_eq!(r.check_win(2, 0, SLEIGH_RIDE), None);
         assert_eq!(r.won, Some(Win { team: 1, path: SNOWDOWN, id: 7 }));
         r.reset_round();
         r.loads[2] = 3;
-        assert_eq!(r.check_win(2, 0), Some(Win { team: 2, path: SLEIGH_RIDE, id: 0 }));
+        assert_eq!(r.check_win(2, 0, SLEIGH_RIDE), Some(Win { team: 2, path: SLEIGH_RIDE, id: 0 }));
+    }
+
+    /// A stocking over a fallen target does not turn a topple or a load into a Stocking win.
+    #[test]
+    fn only_the_moved_meter_wins() {
+        let mut r = Royal::new();
+        (r.target, r.stocking[1], r.crowns[1], r.loads[1]) = (100, 150, 1, 1);
+        assert_eq!((r.check_win(1, 7, SNOWDOWN), r.check_win(1, 0, SLEIGH_RIDE)), (None, None));
+        assert_eq!(r.check_win(1, 9, STOCKING), Some(Win { team: 1, path: STOCKING, id: 9 }));
     }
 
     #[test]
@@ -156,9 +162,9 @@ mod tests {
         let mut r = Royal::new();
         r.target = 166;
         r.stocking[0] = 165;
-        assert_eq!(r.check_win(0, 0), None);
+        assert_eq!(r.check_win(0, 0, STOCKING), None);
         r.stocking[0] = 166;
-        assert_eq!(r.check_win(0, 0).map(|w| w.path), Some(STOCKING));
+        assert_eq!(r.check_win(0, 0, STOCKING).map(|w| w.path), Some(STOCKING));
     }
 
     #[test]
