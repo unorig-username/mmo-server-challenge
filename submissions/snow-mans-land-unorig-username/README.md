@@ -94,7 +94,7 @@ You need Docker for the easy path, or Ubuntu 24.04 for the real one.
 
 ```
 ./install.sh          # as root, once: installs the Rust toolchain
-./setup.sh            # as root: the sysctl below
+./setup.sh            # as root: the sysctls below
 ./build.sh            # release build of the server
 ./run.sh              # UDP server on port 7000 (PORT and HOTSPOT_SEED override)
 ```
@@ -133,7 +133,7 @@ The server logs two kinds of line to stderr. Every 5 s, a stats line: players, t
 - **Pushes.** Every extension push (0xA0 to 0xA4) goes to every player, on one code path, whether human or bot. In the 200-player CI-replica run the extension frames are 11.6 to 15.1% of egress. That is high because per-player traffic is small at 200 players. PAINT_WINDOW was about three quarters of the extension bytes, so it now goes every 40 ticks instead of 20; before that, the 200-player share was about 21% (19.5 bytes per player per tick out of about 92). Computed at about 3 KB per player per tick, the roughly 19k-player regime, the halving takes the share from about 0.65%, over our own 0.5% target, to about 0.4%. AIM, TEAM_PICK and CROWN are player inputs. If a player doesn't send them, the server falls back to nearest-enemy targeting, auto-balance and conscript Queens.
 - **Pacing.** Not implemented in this version. The plan is a fixed send slot per client within the tick, to spread egress evenly. Today each client is sent as soon as it is built.
 - **LEAVE radius.** 150. `CORE.md` lets a server keep players in view out to 155; we drop them at 150, the same radius they enter at. Distance is measured the way the bots measure it, so a player at exactly 150 stays in view.
-- **sysctls.** `setup.sh` sets one: `net.core.rmem_max=67108864`, which raises the kernel's receive-buffer cap to 64 MB. The server asks for 16 MiB receive and 1 MiB send per socket.
+- **sysctls.** `setup.sh` sets two: `net.core.rmem_max=67108864` and `net.core.wmem_max=16777216`, which raise the kernel's receive- and send-buffer caps to 64 MB and 16 MB. The server asks for 16 MiB receive and 8 MiB send per socket, and sets DF on its datagrams (`IP_PMTUDISC_DO`) so the kernel does not draw an IP ID for each one.
 - **Reuse.** `crates/common` is copied from the challenge repo under its MIT notice (see `LICENSE` in this folder; copyright Arjay McCandless). The server in `crates/server` is new code.
 
 ## Wire format for the game

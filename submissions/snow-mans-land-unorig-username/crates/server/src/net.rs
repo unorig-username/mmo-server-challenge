@@ -12,23 +12,26 @@ const UDP_SEGMENT: libc::c_int = 103;
 /// Room per received datagram; clients send at most `DGRAM_MAX`.
 const RECV_BUF: usize = 2048;
 
-fn set_buf(s: &UdpSocket, opt: libc::c_int, bytes: libc::c_int) {
-    // SAFETY: a valid fd and a pointer to a c_int of the stated size. Failure (a lower cap) is fine.
+fn set_opt(s: &UdpSocket, level: libc::c_int, opt: libc::c_int, val: libc::c_int) {
+    // SAFETY: a valid fd and a pointer to a c_int of the stated size. Failure (a lower cap, no DF) is fine.
     unsafe {
-        libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, opt, (&bytes as *const libc::c_int).cast(), size_of::<libc::c_int>() as libc::socklen_t);
+        libc::setsockopt(s.as_raw_fd(), level, opt, (&val as *const libc::c_int).cast(), size_of::<libc::c_int>() as libc::socklen_t);
     }
 }
 
-/// Non-blocking sockets on `base..base + n`, 16 MiB receive and 1 MiB send buffers (the kernel caps them at
-/// `rmem_max`/`wmem_max`).
+/// Non-blocking sockets on `base..base + n`, 16 MiB receive and 8 MiB send buffers (the kernel caps them at
+/// `rmem_max`/`wmem_max`), sending with DF set (IP_PMTUDISC_DO; GSO messages may still exceed the MTU).
 pub fn bind_ports(bind: IpAddr, base: u16, n: u16) -> io::Result<Vec<UdpSocket>> {
     (0..n)
         .map(|i| {
             let port = base.checked_add(i).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "port range past 65535"))?;
             let s = UdpSocket::bind((bind, port))?;
             s.set_nonblocking(true)?;
-            set_buf(&s, libc::SO_RCVBUF, 16 << 20);
-            set_buf(&s, libc::SO_SNDBUF, 1 << 20);
+            set_opt(&s, libc::SOL_SOCKET, libc::SO_RCVBUF, 16 << 20);
+            set_opt(&s, libc::SOL_SOCKET, libc::SO_SNDBUF, 8 << 20);
+            // DF with no IP ID: under the default WANT mode every send draws one from an ip_idents bucket,
+            // an atomic all workers share since the bots come from one address
+            set_opt(&s, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, libc::IP_PMTUDISC_DO);
             Ok(s)
         })
         .collect()
@@ -299,13 +302,21 @@ mod tests {
         got
     }
 
+    fn get_opt(s: &UdpSocket, level: libc::c_int, opt: libc::c_int) -> libc::c_int {
+        let (mut v, mut l): (libc::c_int, _) = (0, size_of::<libc::c_int>() as libc::socklen_t);
+        // SAFETY: a valid fd and a c_int of the stated size for the kernel to write.
+        assert_eq!(unsafe { libc::getsockopt(s.as_raw_fd(), level, opt, (&mut v as *mut libc::c_int).cast(), &mut l) }, 0);
+        v
+    }
+
     /// Two flushes through one batch, the second with the order and the receivers swapped, so it reuses the
     /// first's buffers with the GSO message in the other slot: each message reaches its own address, split
-    /// into its segments.
+    /// into its segments, from a socket that sets DF on every datagram (IP_PMTUDISC_DO).
     #[test]
     fn gso_batch_arrives_as_segments() {
         let rx = [(); 2].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
         let tx = bind_ports("127.0.0.1".parse().unwrap(), 0, 1).unwrap().remove(0);
+        assert_eq!(get_opt(&tx, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER), libc::IP_PMTUDISC_DO);
         let from = tx.local_addr().unwrap();
         let (mut b, mut rb) = (SendBatch::new(), RecvBatch::new(8));
         let three: Vec<u8> = (0..2 * DGRAM_MAX + 100).map(|i| (i / DGRAM_MAX) as u8 + 1).collect();
