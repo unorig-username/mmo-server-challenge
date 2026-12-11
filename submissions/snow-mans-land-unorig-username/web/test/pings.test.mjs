@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PINGS, PING_MS, KEEP, pingKind, addPing, pingMarks, drawPings } from '../js/pings.js';
+import { PINGS, PING_MS, KEEP, PING_EVERY, pingKind, pingReady, addPing, pingMarks, drawPings } from '../js/pings.js';
 import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
 
@@ -42,6 +42,11 @@ test('drawPings: text in the team colour at the spot, a team dot on the edge, al
   const late = stubContext();
   drawPings(late, view(1920, 1080), [ping(5000, 4900, now - 2000, 3, 0)], now);
   assert.deepEqual([late.rec.texts, late.rec.ops.some((o) => o.startsWith('stroke #D55E00'))], [['Got a present!'], false], 'the ring is done, the text stays');
+});
+
+test('pingReady: the server cooldown mirrored from your last sent ping', () => {
+  assert.equal(PING_EVERY, 40);
+  assert.deepEqual([[-Infinity, 0], [100, 139], [100, 139.9], [100, 140], [100, 200]].map(([at, t]) => pingReady(at, t)), [true, false, false, true, true]);
 });
 
 test('drawPings: a label moves up clear of the placed labels (your label, the arrows) and is placed itself', () => {

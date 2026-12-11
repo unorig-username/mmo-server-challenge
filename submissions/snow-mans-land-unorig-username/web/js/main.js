@@ -16,7 +16,8 @@ import { sound, sting, jingle, mute, unlock } from './audio.js';
 import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, SPIRIT_MS, SLEIGH_MS } from './juice.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
 import { Reconnect } from './reconnect.js';
-import { pingKind, addPing, drawPings } from './pings.js';
+import { pingKind, addPing, drawPings, pingReady, WAIT_MS } from './pings.js';
+import { plateText } from './render.js';
 
 const TICK_MS = 50, HOTSPOT_EVERY = 1200, DIRS = 64, MAX_CATCHUP = 200;
 
@@ -195,6 +196,12 @@ ctx.overlays.push((g, v) => {
   const now = performance.now();
   throws.draw(g, v, now, TEAMS.map((t) => t.color));
   drawPings(g, v, pings, now);
+  if (now - waitAt < WAIT_MS && ctx.predictor) { // a greyed "wait" under your feet: a ping pressed inside its cooldown
+    const u = Math.max(0.8, v.h / 1080);
+    g.globalAlpha = 1 - (now - waitAt) / WAIT_MS;
+    plateText(g, 'wait', v.sx(ctx.self.x), v.sy(ctx.self.y) + 13 * v.k + 16 * u, 14 * u, u, '#7d8b96', '#fff');
+    g.globalAlpha = 1;
+  }
   drawSpirits(g, v, spirits, now);
   if (mouse && ctx.predictor) {
     // every throw is aimed, and an aimed throw only hits within RULES.effect of you: a faint ring there, and a dashed cursor past it
@@ -221,9 +228,13 @@ addEventListener('keydown', (e) => { // C: take your team's crown, or keep it as
   if (no) toast(no, 2000);
   else ctx.net.send(enc.crown());
 });
+let pingAt = -Infinity, waitAt = -Infinity; // your last sent ping (estimated server tick); a press inside its cooldown (ms)
 addEventListener('keydown', (e) => { // 1-4: a quick-ping to everyone within 150 units; the server takes one per 2 s
   const k = pingKind(e.code);
-  if (k && !e.repeat && !typing(e)) ctx.net.send(enc.ping(k));
+  if (!k || e.repeat || typing(e)) return;
+  if (!pingReady(pingAt, estTick())) { waitAt = performance.now(); return; } // it would be dropped: say wait instead
+  pingAt = estTick();
+  ctx.net.send(enc.ping(k));
 });
 for (const ev of ['click', 'pointerup', 'keydown']) addEventListener(ev, unlock); // gestures, from the title's Play on: WebKit starts audio only in one
 addEventListener('keydown', (e) => { // M: sound off or on

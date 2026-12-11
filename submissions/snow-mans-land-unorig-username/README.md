@@ -25,7 +25,7 @@ Pick one on the title screen. Anyone who doesn't pick, including every bot, is p
 - Take your team's crown: C.
 - Sound on or off: M.
 - Leaving the window (another tab or app) stops you and lets go of a held throw.
-- Ping everyone within 150 units of you, on any team: 1 "Queen here!", 2 "Yeti incoming!", 3 "Got a present!", 4 "Help!". Each ping shows at your spot as an expanding ring and a line in your team's colour, with a short tone; a player who has your spot off screen gets a small marker on the screen's edge. The server takes one ping per player every 2 s. A ping's line moves up clear of your label and the arrows' labels.
+- Ping everyone within 150 units of you, on any team: 1 "Queen here!", 2 "Yeti incoming!", 3 "Got a present!", 4 "Help!". Each ping shows at your spot as an expanding ring and a line in your team's colour, with a short tone; a player who has your spot off screen gets a small marker on the screen's edge. The server takes one ping per player every 2 s; a key pressed sooner shows a grey "wait" under you instead. A ping's line moves up clear of your label and the arrows' labels.
 
 **Painting**
 - Every tick, you paint the cell under your feet in your team's colour (the map is 400 x 400 cells of 25 units).
