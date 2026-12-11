@@ -16,6 +16,13 @@ export function markFor(me, e, d) {
   return beats(e.role, me.role) && d <= THREAT ? 'threat' : null;
 }
 
+// How e's present or crown reads to me (each {role, team, gift}): to a Queen her team's carriers stand out ('mine') and
+// enemy carriers' boxes dim ('dim'); to a carrying Elf her own Queen stands out ('queen'); else null.
+export function carryLook(me, e) {
+  if (me.role === ROLE.QUEEN && e.gift) return e.team === me.team ? 'mine' : 'dim';
+  return me.role === ROLE.ELF && me.gift && e.role === ROLE.QUEEN && e.team === me.team ? 'queen' : null;
+}
+
 // Whether an aimed throw at aim ([x, y]) lands close enough to you ({x, y}) to freeze, wrap, topple or suit (EFFECT_RANGE on the server).
 export const inEffectRange = (self, aim) => Math.hypot(aim[0] - self.x, aim[1] - self.y) <= RULES.effect;
 

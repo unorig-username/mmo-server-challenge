@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { HotspotForecast } from '../js/forecast.js';
-import { ROLE, RULES, THREAT, decodeFlags, beats, passAt, markFor, roleName, unpackMeters, unpackWin, namedIds, nearest, inEffectRange, CROWD, NEAR } from '../js/roles.js';
+import { ROLE, RULES, THREAT, decodeFlags, beats, passAt, markFor, roleName, unpackMeters, unpackWin, namedIds, nearest, inEffectRange, carryLook, CROWD, NEAR } from '../js/roles.js';
 
 const f = (team, tier, hi) => team | (tier << 2) | (hi << 5);
 
@@ -117,4 +117,13 @@ test('inEffectRange: an aim point within RULES.effect (80) of you, edge included
   assert.equal(inEffectRange(me, [1048, 1064]), true, 'exactly 80');
   assert.equal(inEffectRange(me, [1048, 1064.5]), false, 'just past 80');
   assert.equal(inEffectRange(me, [880, 1000]), false, '120, the throw clamp');
+});
+
+test("carryLook: a Queen's carriers stand out and enemy carriers dim; a carrier's own Queen stands out", () => {
+  const who = (role, team, gift = false) => ({ role, team, gift });
+  const queen = who(ROLE.QUEEN, 0), carrier = who(ROLE.ELF, 0, true);
+  assert.deepEqual([who(ROLE.ELF, 0, true), who(ROLE.ELF, 2, true), who(ROLE.ELF, 0), who(ROLE.QUEEN, 0)].map((e) => carryLook(queen, e)), ['mine', 'dim', null, null]);
+  assert.deepEqual([who(ROLE.QUEEN, 0), who(ROLE.QUEEN, 1), who(ROLE.ELF, 0, true)].map((e) => carryLook(carrier, e)), ['queen', null, null]);
+  assert.equal(carryLook(who(ROLE.ELF, 0), who(ROLE.QUEEN, 0)), null, 'no present: no highlight');
+  assert.equal(carryLook(who(ROLE.YETI, 0), who(ROLE.ELF, 0, true)), null);
 });

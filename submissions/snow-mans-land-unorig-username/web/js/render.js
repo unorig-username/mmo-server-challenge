@@ -1,6 +1,6 @@
 // Canvas2D renderer: snow ground, players by role, drop rings, the Yeti Pass, blizzard fog. Reads state, owns none.
 import { TEAMS } from './ui.js';
-import { ROLE, RULES, CROWD, markFor, namedIds, nearest } from './roles.js';
+import { ROLE, RULES, CROWD, markFor, namedIds, nearest, carryLook } from './roles.js';
 
 const PX_PER_UNIT = 3.2; // at 1080p (spec 7.4): the 150-unit fog circle fills the screen height
 export const pxPerUnit = (h) => PX_PER_UNIT * (h / 1080);
@@ -38,7 +38,7 @@ export const popAlpha = (t) => (t < HOLD_MS ? 1 : Math.max(0, 1 - (t - HOLD_MS) 
 export const nearBox = (a, x0, y0, x1, y1, gap) => x0 < a.x1 + gap && a.x0 - gap < x1 && y0 < a.y1 + gap && a.y0 - gap < y1;
 
 // Per-frame buffers, reused so draw's own code allocates nothing per player (sort's work array aside).
-const order = [], marks = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
+const order = [], marks = [], looks = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
 const nameT = [], nameX = [], nameY = []; // this frame's names (text, x, baseline), drawn over everyone after the sprites
 let crowd = false;
 let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, sumX = new Float64Array(0), sumY = sumX;
@@ -98,8 +98,8 @@ function crown(g, x, y, r) {
 // One player at screen (x, y), k px per unit. Looks (spec 14.7): Elf hat, Queen crown, Yeti 1.6x shaggy with a team
 // scarf, gift box over a carrier, ice block over a frozen Elf, a puddle for a melted Queen, a snow cap on an idle player.
 // named: its name goes in nameT/X/Y, for draw() to place; flash: your hit just landed on them, so the team colour turns
-// white. Returns the top of what it drew.
-function person(g, x, y, k, e, named, flash = false) {
+// white; look: carryLook's, for the gift box. Returns the top of what it drew.
+function person(g, x, y, k, e, named, flash = false, look = null) {
   const team = flash ? '#fff' : TEAMS[e.team & 3].color, r = size(e) * k, lw = Math.max(1.5, k * 0.6);
   g.fillStyle = 'rgba(0,0,0,0.15)';
   g.beginPath(); g.ellipse(x, y + r * 0.8, r, r * 0.45, 0, 0, 7); g.fill();
@@ -133,11 +133,15 @@ function person(g, x, y, k, e, named, flash = false) {
       g.fillRect(x - r * 1.2, top, r * 2.4, y + r - top); g.strokeRect(x - r * 1.2, top, r * 2.4, y + r - top);
     }
   }
-  if (e.gift) { // white box, team ribbon
-    const b = r * 0.9, gx = x - b / 2, gy = top - b - r * 0.15;
+  if (e.gift) { // white box, team ribbon; to a Queen her carriers' boxes are big, glowing in her colour, and enemies' dim
+    const mine = look === 'mine', b = r * (mine ? 1.3 : 0.9), gx = x - b / 2, gy = top - b - r * 0.15, a = g.globalAlpha;
+    if (mine) { g.globalAlpha = a * 0.45; g.fillStyle = team; g.beginPath(); g.arc(x, gy + b / 2, b, 0, 7); g.fill(); g.globalAlpha = a; }
+    else if (look === 'dim') g.globalAlpha = a * 0.35;
     g.fillStyle = '#fff'; g.fillRect(gx, gy, b, b);
     g.fillStyle = team; g.fillRect(x - b * 0.12, gy, b * 0.24, b); g.fillRect(gx, gy + b * 0.38, b, b * 0.24);
+    if (mine) { g.strokeStyle = team; g.lineWidth = 2 * lw; g.strokeRect(gx - lw, gy - lw, b + 2 * lw, b + 2 * lw); }
     g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.strokeRect(gx, gy, b, b);
+    g.globalAlpha = a;
     top = gy;
   }
   if (named && e.name) { nameT.push(e.name); nameX.push(x); nameY.push(top - r * 0.3); }
@@ -265,8 +269,10 @@ export function draw(g, s) {
     const e = order[i], m = me && e !== me ? markFor(me, e, Math.hypot(e.x - me.x, e.y - me.y)) : null;
     if (e === me) mi = i;
     marks[i] = m;
-    // threats never fold, but in a crowd a Yeti's threats are most Elves around: those fold all but the nearest (named)
-    kept[i] = e === me || (m === 'threat' && (!crowd || e.role === ROLE.YETI)) || e.role === ROLE.QUEEN || named.has(e.id) || s.time - e.flashAt < FLASH_MS ? 1 : 0;
+    looks[i] = me && e !== me ? carryLook(me, e) : null;
+    // threats never fold, but in a crowd a Yeti's threats are most Elves around: those fold all but the nearest (named);
+    // nor do a Queen's own carriers
+    kept[i] = e === me || (m === 'threat' && (!crowd || e.role === ROLE.YETI)) || e.role === ROLE.QUEEN || named.has(e.id) || looks[i] === 'mine' || s.time - e.flashAt < FLASH_MS ? 1 : 0;
   }
   const f = fold(order, kept, vx0, vy0, vx1, vy1);
   let youTop = 0;
@@ -283,7 +289,7 @@ export function draw(g, s) {
     }
     const over = i > mi && overYou(e, me);
     if (over) g.globalAlpha = FADE;
-    person(g, sx(e.x), sy(e.y), k, e, named.has(e.id), s.time - e.flashAt < FLASH_MS);
+    person(g, sx(e.x), sy(e.y), k, e, named.has(e.id), s.time - e.flashAt < FLASH_MS, looks[i]);
     if (over) g.globalAlpha = 1;
   }
   if (f.nb) { // ink pills, over the crowd and under the marks
@@ -342,8 +348,13 @@ export function draw(g, s) {
   const px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = 0.5 + 0.5 * Math.sin(s.time / 160);
   for (const e of order) {
     if (e.role !== ROLE.QUEEN || e.out || Math.hypot(e.x - px, e.y - py) > FOG_FAR) continue;
+    const X = sx(e.x), Y = sy(e.y);
+    if (me && carryLook(me, e) === 'queen') { // carrying: your own Queen in a heavy ring of your colour on an ink band
+      g.beginPath(); g.arc(X, Y, R * k * (2.6 + 0.3 * pulse), 0, 7);
+      g.strokeStyle = INK; g.lineWidth = R * k * 0.6; g.stroke(); g.strokeStyle = TEAMS[e.team & 3].color; g.lineWidth = R * k * 0.35; g.stroke();
+    }
     g.strokeStyle = `rgba(255,200,40,${0.45 + 0.4 * pulse})`; g.lineWidth = Math.max(3, R * k * 0.35);
-    g.beginPath(); g.arc(sx(e.x), sy(e.y), R * k * (1.8 + 0.35 * pulse), 0, 7); g.stroke();
+    g.beginPath(); g.arc(X, Y, R * k * (1.8 + 0.35 * pulse), 0, 7); g.stroke();
   }
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
   if (s.drop && lab.ring && far(s.drop, view)) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time);

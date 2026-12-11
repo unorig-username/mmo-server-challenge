@@ -148,3 +148,16 @@ test('draw: no other name within NAME_GAP px of your label; YOU on a plate on to
   assert.deepEqual(seen.placed, [{ x: 960, y: seen.you.y1, w: seen.you.x1 - seen.you.x0, h: seen.you.y1 - seen.you.y0 }]);
 });
 
+test("draw: a Queen's own carriers never fold and glow in her colour, enemy carriers' boxes dim; a carrier's own Queen gets a heavy ring", () => {
+  const me = p(1, 5001, 5002, 0, ROLE.QUEEN), ents = [];
+  for (let i = 0; i < 400; i++) ents.push({ ...p(100 + i, 4960 + (i % 20) * 4, 4960 + Math.floor(i / 20) * 4, i % 4), gift: true });
+  const { texts, alphas } = frame(me, ents);
+  assert.equal(count(alphas, 0.45) + count(alphas, 0.35 * 0.45), 100, 'all 100 of her team drawn, each box on a glow (faded over you)');
+  assert.ok(count(texts, /^\+\d+$/) > 10, 'enemies still fold');
+  const far = [0, 1, 2].map((i) => ({ ...p(20 + i, 5100, 4950 + 50 * i, 1 + i), gift: true }));
+  assert.deepEqual(frame(me, far).alphas, [0.35, 1, 0.35, 1, 0.35, 1], 'each enemy box at 35%');
+  const carrier = { ...p(1, 5000, 5000, 0), gift: true }, queens = [p(2, 5030, 5000, 0, ROLE.QUEEN), p(3, 4900, 5000, 1, ROLE.QUEEN)];
+  const q = frame(carrier, queens).ops;
+  assert.deepEqual([count(q, /^stroke #12202b 15\.3/), count(q, /^stroke #D55E00 8\.9/)], [1, 1], 'only your own Queen');
+  assert.equal(count(frame(p(1, 5000, 5000, 0), queens).ops, /^stroke #12202b 15\.3/), 0, 'not without a present');
+});
