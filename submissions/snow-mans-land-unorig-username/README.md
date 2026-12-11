@@ -157,7 +157,7 @@ The server logs two kinds of line to stderr. Every 5 s, a stats line: players, t
 
 ### Terrain on the wire
 
-No new opcodes. LAYER (0x04) works as `CORE.md` says: `LAYER 1` is accepted on a rooftop pad and gets `REJECT 16` anywhere else, a layer of 2 or more gets `REJECT 16`, and `LAYER 0` is always accepted (every cell allows it). Nothing locks a layer, so `REJECT 17` never happens. TICK_END's `layer` byte is your layer after the tick, and the roof bit in `flags` shows it to everyone near you. HOTSPOT follows `CORE.md`'s path on `terrain.txt`, including the redraw and the snap to the nearest pad cell; GAME_HELLO's seed is all the browser needs to forecast it.
+No new opcodes. LAYER (0x04) works as `CORE.md` says: `LAYER 1` is accepted on a rooftop pad and gets `REJECT 16` anywhere else, a layer of 2 or more gets `REJECT 16`, and `LAYER 0` is always accepted (every cell allows it). Layers 2 and 3 are locked (`free 3`), but no cell allows them, so they get `REJECT 16` and `REJECT 17` never happens. TICK_END's `layer` byte is your layer after the tick, and the roof bit in `flags` shows it to everyone near you. HOTSPOT follows `CORE.md`'s path on `terrain.txt`, including the redraw and the snap to the nearest pad cell; GAME_HELLO's seed is all the browser needs to forecast it.
 
 The octant is the throw direction rounded to the nearest 45 degrees: 0 is +x, 2 is +y, 4 is -x, 6 is -y (y grows downward, as in the world). Flags never trigger an extra record outside a player's phase.
 
