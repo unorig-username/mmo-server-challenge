@@ -539,3 +539,15 @@ test('Hud.draw: the announcer banner for 2.5 s, high or low, never in the truce'
   h.pa.cur = { ...h.pa.cur, at: 6400, up: true };
   assert.deepEqual(shown(6410), [], 'the truce banner is the win banner');
 });
+
+test('Hud.draw: a pop-up sits on a plate at full opacity for 1.2 s, fades over 0.4 s, then goes', () => {
+  const h = new Hud(names), v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 0, y0: 400, x1: 50, y1: 450 } };
+  const at = (time) => { const g = stubContext(); h.draw(g, v, { tick: 1000, time, paint: null, self: { x: 25, y: 500, team: 0 }, next: null }); return g.rec; };
+  h.popup("Crowned! You're the Queen", 0);
+  for (const [time, alpha] of [[0, 1], [1199, 1], [1400, 0.5]]) {
+    const r = at(time);
+    assert.ok(r.texts.includes("Crowned! You're the Queen") && r.ops.includes('fill #12202b'), `${time} ms: on its plate`);
+    assert.ok(r.alphas.includes(alpha), `${time} ms: alpha ${alpha}`);
+  }
+  assert.ok(!at(1600).texts.includes("Crowned! You're the Queen"), 'gone at 1.6 s');
+});

@@ -1,12 +1,13 @@
 // Throws: aimed USE, cooldown, and the rising edge of the flag byte's tier bits (throws.rs: bits 2-4 tier = USE
 // outcome + 1, bits 5-7 octant, held 4 ticks). Plus the arc/splat effects drawn over the fog, your own from the key press.
 import { enc } from './proto.js';
+import { plateText, popAlpha, HOLD_MS, OUT_MS } from './render.js';
 
 export const TIER_NAMES = ['Flurry', 'Snowball', 'Packed Snowball', 'Boulder', 'Avalanche', 'Snowmageddon'];
 export const SPLAT_R = [1, 2, 3, 5, 8, 16]; // cells, by outcome
 export const COOLDOWN = 20; // ticks after the RESULT tick
 export const FLIGHT_MS = 350, GUESS_MS = 1000; // a ball's flight; how long your own arc waits for the server to show the throw
-const FADE_MS = 1400;
+const FADE_MS = HOLD_MS + OUT_MS; // a splat's ring fades over it; its tier label holds, then fades
 
 // Octant 0 = +x, counting toward +y in world coordinates (y grows down on screen too, so draw it as is).
 export const octantDir = (o) => [Math.cos((o * Math.PI) / 4), Math.sin((o * Math.PI) / 4)];
@@ -88,7 +89,11 @@ export class Throws {
         const a = 1 - (time - e.t - FLIGHT_MS) / FADE_MS, r = SPLAT_R[e.tier - 1] * 25 * v.k;
         g.globalAlpha = Math.max(0, a); g.strokeStyle = col; g.lineWidth = 3;
         g.beginPath(); g.arc(v.sx(e.to[0]), v.sy(e.to[1]), r, 0, 7); g.stroke();
-        if (e.tier >= 3) { g.font = `700 ${Math.round(20 * Math.max(0.8, v.h / 1080))}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = col; g.fillText(`${TIER_NAMES[e.tier - 1]}!`, v.sx(e.to[0]), v.sy(e.to[1]) - r - 6); }
+        if (e.tier >= 3) { // on an ink plate edged in the team colour, so it reads on any crowd
+          const u = Math.max(0.8, v.h / 1080);
+          g.globalAlpha = popAlpha(time - e.t - FLIGHT_MS);
+          plateText(g, `${TIER_NAMES[e.tier - 1]}!`, v.sx(e.to[0]), v.sy(e.to[1]) - r - 8 * u, 20 * u, u, '#12202b', '#fff', col);
+        }
         g.globalAlpha = 1;
       }
     }

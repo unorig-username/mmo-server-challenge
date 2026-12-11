@@ -113,3 +113,17 @@ test('draw: a guess waits at its landing with no splat until the server shows it
   t.draw(stubContext(), v, GUESS_MS, colors);
   assert.deepEqual([t.fx.includes(gx), t.fx.length], [false, 1]);
 });
+
+test('draw: a tier label sits on a plate edged in the team colour, full for 1.2 s after landing, then fades', () => {
+  const colors = ['#a', '#b', '#c', '#d'], v = { h: 1080, k: 3.2, sx: (x) => x, sy: (y) => y };
+  const t = new Throws({ send() {}, now: () => 0 });
+  t.addFx({ from: [0, 0], to: [100, 100], team: 1, tier: 4 }, 0);
+  const g = stubContext();
+  t.draw(g, v, FLIGHT_MS + 1100, colors);
+  assert.deepEqual([g.rec.texts, g.rec.ops.includes('stroke #b 2.5'), g.rec.alphas.at(-2)], [['Boulder!'], true, 1], 'the label at full opacity');
+  const h = stubContext();
+  t.draw(h, v, FLIGHT_MS + 1400, colors);
+  assert.ok(h.rec.alphas.includes(0.5), 'half way through its fade');
+  t.draw(stubContext(), v, FLIGHT_MS + 1600, colors);
+  assert.equal(t.fx.length, 0, 'gone');
+});

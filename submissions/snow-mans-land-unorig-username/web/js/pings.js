@@ -3,6 +3,7 @@
 // ring and a short line in the pinger's team colour (main.js plays its tone), or as a small marker on the screen's edge
 // when the spot is off screen. All but drawPings is pure: pings.test.mjs runs it in Node.
 import { TEAMS } from './ui.js';
+import { placeLabel } from './render.js';
 
 export const PINGS = ['', 'Queen here!', 'Yeti incoming!', 'Got a present!', 'Help!']; // by kind
 export const RING_MS = 900, PING_MS = 3000, KEEP = 8, EDGE = 24; // the ring's growth, how long a ping shows, at most this many, edge inset (px at 1080p)
@@ -27,7 +28,8 @@ export function pingMarks(list, now, v, m = EDGE) {
     return { p, t, x: cx + (X - cx) * k, y: cy + (Y - cy) * k, edge: true };
   });
 }
-// The live pings over the world (v: the overlay view {w, h, k, sx, sy}); the last 0.5 s of each fades.
+// The live pings over the world (v: the overlay view {w, h, k, sx, sy, placed}); the last 0.5 s of each fades. A label
+// moves up clear of the frame's placed labels (render.js: your label and the arrows') and of the pings before it.
 export function drawPings(g, v, list, now) {
   const u = Math.max(0.8, v.h / 1080); // font scale as in hud.js
   for (const { p, t, x, y, edge } of pingMarks(list, now, v, EDGE * u)) {
@@ -41,8 +43,9 @@ export function drawPings(g, v, list, now) {
       g.globalAlpha = fade;
     }
     g.font = `800 ${Math.round(16 * u)}px system-ui, sans-serif`; g.textAlign = 'center'; g.lineJoin = 'round';
-    g.lineWidth = 4 * u; g.strokeStyle = '#fff'; g.strokeText(PINGS[p.kind], x, y - 32 * v.k);
-    g.fillStyle = col; g.fillText(PINGS[p.kind], x, y - 32 * v.k);
+    const txt = PINGS[p.kind], ly = v.placed ? placeLabel(v.placed, x, y - 32 * v.k, g.measureText(txt).width + 4 * u, 20 * u, -18 * u) : y - 32 * v.k;
+    g.lineWidth = 4 * u; g.strokeStyle = '#fff'; g.strokeText(txt, x, ly);
+    g.fillStyle = col; g.fillText(txt, x, ly);
   }
   g.globalAlpha = 1;
 }

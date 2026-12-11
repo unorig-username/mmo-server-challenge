@@ -15,9 +15,31 @@ const overYou = (e, me) => Math.abs(e.x - me.x) < size(e) + size(me) && e.y - me
 export const CELL = 16, CAP = 3; // units, one Elf across: a cell with over CAP sprites folds its plain ones into '+N'
 const FADE = 0.35, MARGIN = 40; // alpha of a sprite drawn over you; units past the screen edge still drawn (gift box, name)
 const CALM = 50; // a crowd (over CROWD on screen) lasts until under CALM, so a count near CROWD doesn't flicker names and pips
+const INK = '#12202b';
+export const NAME_GAP = 40; // px at 1080p: no other name comes this close to your label
+
+// Text on a solid plate, so it reads on any crowd and paint (pop-ups, throw tiers, YOU, the ping wait): a rounded pill
+// in fill under a short ink shadow, with text in color, centred at x on baseline y, px tall (weight 800); edge: an
+// outline colour or null. u: the font scale. Returns the pill's width.
+export function plateText(g, text, x, y, px, u, fill = INK, color = '#fff', edge = null) {
+  g.font = `800 ${Math.round(px)}px system-ui, sans-serif`; g.textAlign = 'center';
+  const w = g.measureText(text).width + px * 1.2, h = px * 1.45, top = y - px * 1.05;
+  g.fillStyle = 'rgba(18,32,43,0.35)'; pill(g, x - w / 2, top + 3 * u, w, h); g.fill();
+  g.fillStyle = fill; pill(g, x - w / 2, top, w, h); g.fill();
+  if (edge) { g.strokeStyle = edge; g.lineWidth = 2.5 * u; g.stroke(); }
+  g.fillStyle = color; g.fillText(text, x, y);
+  return w;
+}
+const pill = (g, x, y, w, h) => { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, h / 2); else g.rect(x, y, w, h); };
+// A pop-up's or tier label's alpha t ms after it shows: full for HOLD_MS, then gone over OUT_MS.
+export const HOLD_MS = 1200, OUT_MS = 400;
+export const popAlpha = (t) => (t < HOLD_MS ? 1 : Math.max(0, 1 - (t - HOLD_MS) / OUT_MS));
+// Whether box (x0, y0)-(x1, y1) comes within gap of box a {x0, y0, x1, y1}.
+export const nearBox = (a, x0, y0, x1, y1, gap) => x0 < a.x1 + gap && a.x0 - gap < x1 && y0 < a.y1 + gap && a.y0 - gap < y1;
 
 // Per-frame buffers, reused so draw's own code allocates nothing per player (sort's work array aside).
 const order = [], marks = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
+const nameT = [], nameX = [], nameY = []; // this frame's names (text, x, baseline), drawn over everyone after the sprites
 let crowd = false;
 let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, sumX = new Float64Array(0), sumY = sumX;
 const F = { hide: new Uint8Array(0), nb: 0, bx: sumX, by: sumX, bn: ci };
@@ -75,7 +97,8 @@ function crown(g, x, y, r) {
 
 // One player at screen (x, y), k px per unit. Looks (spec 14.7): Elf hat, Queen crown, Yeti 1.6x shaggy with a team
 // scarf, gift box over a carrier, ice block over a frozen Elf, a puddle for a melted Queen, a snow cap on an idle player.
-// The name shows only when named; flash: your hit just landed on them, so the team colour turns white. Returns the top of what it drew.
+// named: its name goes in nameT/X/Y, for draw() to place; flash: your hit just landed on them, so the team colour turns
+// white. Returns the top of what it drew.
 function person(g, x, y, k, e, named, flash = false) {
   const team = flash ? '#fff' : TEAMS[e.team & 3].color, r = size(e) * k, lw = Math.max(1.5, k * 0.6);
   g.fillStyle = 'rgba(0,0,0,0.15)';
@@ -117,13 +140,7 @@ function person(g, x, y, k, e, named, flash = false) {
     g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.strokeRect(gx, gy, b, b);
     top = gy;
   }
-  if (named && e.name) {
-    const fs = Math.round(Math.max(11, 4 * k));
-    g.font = `${fs}px system-ui, sans-serif`;
-    g.textAlign = 'center'; g.fillStyle = '#12202b';
-    g.fillText(e.name, x, top - r * 0.3);
-    top -= r * 0.3 + fs;
-  }
+  if (named && e.name) { nameT.push(e.name); nameX.push(x); nameY.push(top - r * 0.3); }
   return top;
 }
 
@@ -147,11 +164,11 @@ function ring(g, x, y, r, color, dash) {
   g.restore();
 }
 
-// A label (centre x, baseline y, width w) moves by step until it is clear of every placed one (lh: row height); it is
-// then placed. Returns its y.
+// A label (centre x, baseline y, width w, lh tall above its baseline) moves by step until it is clear of every placed
+// one {x, y, w, h}; it is then placed. Returns its y. Arrow labels, your label and ping labels share one list a frame.
 export function placeLabel(placed, x, y, w, lh, step) {
-  while (placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 && Math.abs(p.y - y) < lh)) y += step;
-  placed.push({ x, y, w });
+  while (placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 && y - lh < p.y && p.y - p.h < y)) y += step;
+  placed.push({ x, y, w, h: lh });
   return y;
 }
 
@@ -172,7 +189,7 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   g.font = `${goal ? 800 : 600} ${px}px system-ui, sans-serif`; g.textAlign = 'center';
   if (lab.k !== px) { lab.k = px; lab.w = g.measureText(lab.text).width; }
   const lx = x - (dx / d) * 40 * u, step = (y > cy ? -17 : 17) * u; // stack toward the centre; clear by 15 so sub-pixel offsets cost no extra row
-  const ly = placeLabel(placed, lx, y - (dy / d) * 40 * u + 4 * u, lab.w, 15 * u, step);
+  const ly = placeLabel(placed, lx, y - (dy / d) * 40 * u + 4 * u, lab.w, (goal ? 21 : 16) * u, step); // its font and halo
   if (goal) { g.lineJoin = 'round'; g.lineWidth = 3 * u; g.strokeStyle = '#fff'; g.strokeText(lab.text, lx, ly); }
   g.fillStyle = '#12202b'; g.fillText(lab.text, lx, ly);
   g.restore();
@@ -253,6 +270,7 @@ export function draw(g, s) {
   }
   const f = fold(order, kept, vx0, vy0, vx1, vy1);
   let youTop = 0;
+  nameT.length = nameX.length = nameY.length = 0;
   for (let i = 0; i < order.length; i++) {
     const e = order[i];
     if (f.hide[i]) continue;
@@ -260,7 +278,7 @@ export function draw(g, s) {
       const X = sx(me.x), Y = sy(me.y), r = size(me) * k;
       g.beginPath(); g.ellipse(X, Y + r * 0.8, r * 1.6, r * 0.75, 0, 0, 7);
       g.strokeStyle = '#12202b'; g.lineWidth = 9 * fu; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = 5 * fu; g.stroke();
-      youTop = person(g, X, Y, k, me, true) - 4 * fu;
+      youTop = person(g, X, Y, k, me, false);
       continue;
     }
     const over = i > mi && overYou(e, me);
@@ -287,9 +305,23 @@ export function draw(g, s) {
     mark(g, sx(e.x), sy(e.y), size(e) * k, m, fu, crowd && e.id !== nearest.prey && e.id !== nearest.threat);
     if (fade) g.globalAlpha = 1;
   }
-  if (me) { // YOU over your name, over every mark
-    g.font = `800 ${Math.round(15 * fu)}px system-ui, sans-serif`; g.textAlign = 'center';
-    g.strokeStyle = '#fff'; g.lineWidth = 4 * fu; g.strokeText('YOU', sx(me.x), youTop); g.fillStyle = '#12202b'; g.fillText('YOU', sx(me.x), youTop);
+  // names over every sprite and mark, but none within NAME_GAP px of your label (your name under a YOU plate), which
+  // goes on top of them all
+  const fs = Math.round(Math.max(11, 4 * k));
+  g.font = `${fs}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = INK;
+  let you = null, yx = 0, ny = 0, yy = 0;
+  if (me) {
+    yx = sx(me.x); ny = youTop - size(me) * k * 0.3; yy = ny - fs - 8 * fu;
+    const hw = Math.max(g.measureText(me.name || '').width, 52 * fu) / 2; // 52: the YOU plate
+    you = { x0: yx - hw, y0: yy - 16 * fu, x1: yx + hw, y1: ny + 0.3 * fs };
+  }
+  for (let j = 0; j < nameT.length; j++) {
+    const hw = g.measureText(nameT[j]).width / 2;
+    if (!you || !nearBox(you, nameX[j] - hw, nameY[j] - fs, nameX[j] + hw, nameY[j] + 0.3 * fs, NAME_GAP * fu)) g.fillText(nameT[j], nameX[j], nameY[j]);
+  }
+  if (me) {
+    if (me.name) { g.lineJoin = 'round'; g.strokeStyle = '#fff'; g.lineWidth = 3 * fu; g.strokeText(me.name, yx, ny); g.fillText(me.name, yx, ny); }
+    plateText(g, 'YOU', yx, yy, 15 * fu, fu);
   }
 
   // blizzard: fog from FOG_NEAR to FOG_FAR units around the player, drifting flakes inside it
@@ -305,7 +337,9 @@ export function draw(g, s) {
   }
 
   // markers on top of the fog: Queen halos out to the fog's edge, arrows to what is off screen, the ring countdown
-  const placed = [], px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = 0.5 + 0.5 * Math.sin(s.time / 160);
+  // your label first in this frame's placed labels, so arrow and ping labels keep clear of it
+  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }] : [];
+  const px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = 0.5 + 0.5 * Math.sin(s.time / 160);
   for (const e of order) {
     if (e.role !== ROLE.QUEEN || e.out || Math.hypot(e.x - px, e.y - py) > FOG_FAR) continue;
     g.strokeStyle = `rgba(255,200,40,${0.45 + 0.4 * pulse})`; g.lineWidth = Math.max(3, R * k * 0.35);
@@ -322,5 +356,5 @@ export function draw(g, s) {
   // her halo shows over the fog out to FOG_FAR, the arrow takes over past it
   if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR)) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
   if (s.drop && s.ring?.label) ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, fu, s.ring);
-  for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next });
+  for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next, placed, you });
 }

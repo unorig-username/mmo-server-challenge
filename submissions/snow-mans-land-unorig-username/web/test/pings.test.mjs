@@ -43,3 +43,13 @@ test('drawPings: text in the team colour at the spot, a team dot on the edge, al
   drawPings(late, view(1920, 1080), [ping(5000, 4900, now - 2000, 3, 0)], now);
   assert.deepEqual([late.rec.texts, late.rec.ops.some((o) => o.startsWith('stroke #D55E00'))], [['Got a present!'], false], 'the ring is done, the text stays');
 });
+
+test('drawPings: a label moves up clear of the placed labels (your label, the arrows) and is placed itself', () => {
+  const g = stubContext(), v = { ...view(600, 1080), placed: [{ x: 300, y: 130, w: 100, h: 40 }] };
+  drawPings(g, v, [ping(5000, 4900, 4900, 1, 0)], 5000); // its label would sit at y 117.6, inside the placed box
+  assert.equal(v.placed.length, 2);
+  assert.ok(v.placed[1].y < 90 && v.placed[1].y > 70, `moved up to ${v.placed[1].y}`);
+  const free = { ...view(600, 1080), placed: [] };
+  drawPings(stubContext(), free, [ping(5000, 4900, 4900, 1, 0)], 5000);
+  assert.ok(Math.abs(free.placed[0].y - 117.6) < 1e-9, 'nothing in the way: at its spot');
+});

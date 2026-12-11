@@ -8,8 +8,9 @@
 import { TEAMS } from './ui.js';
 import { TIER_NAMES } from './throws.js';
 import { ROLE, beats, roleName } from './roles.js';
+import { plateText, popAlpha, HOLD_MS, OUT_MS } from './render.js';
 
-const TRUCE = 200, ROUND_CAP = 6000, NO_LOAD = 600, POP_MS = 1500; // rules: the last 200 ticks of a round; a round with no win; no sleigh in a round's first 600 ticks
+const TRUCE = 200, ROUND_CAP = 6000, NO_LOAD = 600, POP_MS = HOLD_MS + OUT_MS; // rules: the last 200 ticks of a round; a round with no win; no sleigh in a round's first 600 ticks
 const JUMP = 1200, PICK = 200, FROZEN = 60, MELTED = 200, SPEED = 100; // rules (ticks): drop jumps, pickups, out timers; walking speed in units/s
 const THINK = 10, HOLD = 60, ORDERS = 160, CALLOUT = 60, REVEAL = 200; // ticks: the what-now cadence, a director line's hold, the card, the callout, no truce map after joining
 const INK = '#12202b';
@@ -417,13 +418,15 @@ export class Hud {
         font(13 * p, 800); text('C', cx, cy + 4.5 * u * p, '#fff', 'center');
       }
     }
-    // pop-ups rising over your player for 1.5 s, newest lowest
+    // pop-ups on ink plates over your label (v.you from render.js), newest lowest, rising a little: 1.2 s at full
+    // opacity, then a 0.4-s fade, so they read over any crowd
     this.pops = this.pops.filter((p) => o.time - p.at < POP_MS);
     if (me) {
-      font(20, 800); g.lineWidth = 4; g.strokeStyle = '#fff'; g.textAlign = 'center';
+      const x = v.sx(me.x), y0 = (v.you ? v.you.y0 : v.sy(me.y) - 30 * v.k) - 12 * u;
       this.pops.forEach((p, i) => {
-        const a = (o.time - p.at) / POP_MS, x = v.sx(me.x), y = v.sy(me.y) - (30 + 12 * a) * v.k - (this.pops.length - 1 - i) * 24 * u;
-        g.globalAlpha = 1 - a * a; g.strokeText(p.text, x, y); g.fillStyle = '#12202b'; g.fillText(p.text, x, y);
+        const t = o.time - p.at;
+        g.globalAlpha = popAlpha(t);
+        plateText(g, p.text, x, y0 - (this.pops.length - 1 - i) * 34 * u - 10 * u * (t / POP_MS), 20 * u, u);
       });
       g.globalAlpha = 1;
     }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placeLabel, fold, draw, CELL, CAP } from '../js/render.js';
-import { ROLE } from '../js/roles.js';
+import { placeLabel, fold, draw, nearBox, popAlpha, plateText, CELL, CAP, NAME_GAP, HOLD_MS, OUT_MS } from '../js/render.js';
+import { ROLE, namedIds } from '../js/roles.js';
 import { stubContext } from './canvas-stub.mjs';
 
 test('placeLabel: overlapping labels stack by step, clear ones stay put', () => {
@@ -54,7 +54,7 @@ const frame = (me, ents) => {
 const count = (list, v) => list.filter((t) => (v instanceof RegExp ? v.test(t) : t === v)).length;
 const RING = 'stroke #fff 3.5', PIP = 'fill #fff', RED_RING = 'stroke #ff2a2a 5', RED_PIP = 'fill #ff2a2a', SPRITE = 'fill rgba(0,0,0,0.15)'; // at 1080p
 
-test('draw: at a packed ring, plain sprites fold into +N, names thin to the 6 nearest, and one in front of you fades', () => {
+test('draw: at a packed ring, plain sprites fold into +N, the 6 nearest named are all too close to your label to draw, and one in front of you fades', () => {
   const me = p(1, 5001, 5002, 0), ents = [];
   for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4950 + (i % 20) * 5, 4950 + Math.floor(i / 20) * 5, 1 + (i % 3)));
   ents[42].flashAt = 990; // (4960, 4960): at the back of a packed cell, just hit
@@ -62,16 +62,17 @@ test('draw: at a packed ring, plain sprites fold into +N, names thin to the 6 ne
   assert.ok(texts.includes('YOU') && texts.includes('p1'));
   assert.equal(count(ops, 'fill #fff'), 2, 'the fresh hit never folds: its white body and hat');
   assert.ok(texts.filter((t) => /^\+\d+$/.test(t)).length > 10, 'badges');
-  assert.equal(texts.filter((t) => /^p\d{3}$/.test(t)).length, 6, 'names: the 6 nearest within 70');
+  assert.equal(namedIds(me, ents, 6, true).size, 7, 'you and the 6 nearest within 70 are named');
+  assert.equal(texts.filter((t) => /^p\d{3}$/.test(t)).length, 0, `all 6 within ${NAME_GAP} px of YOU and your name: none drawn`);
   assert.ok(alphas.includes(0.35), 'the sprite at (5000, 5005) is drawn over you, faded');
 });
 
 test('draw: over 60 on screen is a crowd until under 50: names thin and all prey but the nearest pip; off screen never counts', () => {
-  const me = p(1, 5000, 5000, 0); // an Elf among enemy Yetis (prey), one per cell; Yeti 9999 is below the view
+  const me = p(1, 4840, 5000, 0); // an Elf left of enemy Yetis (prey), one per cell, none near your label; Yeti 9999 is below the view
   const yetis = (n) => [p(9999, 5000, 5250, 1, ROLE.YETI), ...Array.from({ length: n }, (_, i) => p(100 + i, 4905 + (i % 10) * 20, 4935 + Math.floor(i / 10) * 20, 1 + (i % 3), ROLE.YETI))];
   for (const [n, crowd] of [[49, false], [60, false], [61, true], [50, true], [49, false]]) {
     const { texts, ops } = frame(me, yetis(n));
-    assert.deepEqual([count(texts, /^p\d{3,4}$/), count(ops, RING), count(ops, PIP)], crowd ? [6, 1, n - 1] : [n, n, 0], `${n} on screen`);
+    assert.deepEqual([count(texts, /^p\d{3,4}$/), count(ops, RING), count(ops, PIP)], crowd ? [3, 1, n - 1] : [n, n, 0], `${n} on screen (3 within 70)`);
   }
 });
 
@@ -118,3 +119,32 @@ test("draw: Santa's ring is white dashes on an ink band, no amber, so it reads o
   assert.ok(far.rec.texts.includes("Santa's ring: 10 s") && far.rec.ops.includes('fill #12202b'), far.rec.ops.join(' | '));
   assert.ok(!far.rec.ops.some((o) => /e0a800/i.test(o)), 'no amber arrow');
 });
+
+test('placeLabel: a taller label placed first keeps a shorter one off its whole height', () => {
+  const placed = [{ x: 500, y: 900, w: 120, h: 21 }]; // a goal label: 16-px font with its halo
+  assert.equal(placeLabel(placed, 500, 884, 100, 16, -17), 867, '884 would sit on its top 5 px');
+  assert.equal(placeLabel(placed, 500, 917, 100, 16, 17), 917, 'right under it: clear');
+  assert.deepEqual(placed.map((p) => p.h), [21, 16, 16]);
+});
+
+test('nearBox, popAlpha and plateText', () => {
+  const a = { x0: 100, y0: 100, x1: 150, y1: 140 };
+  assert.deepEqual([nearBox(a, 189, 100, 250, 140, 40), nearBox(a, 190, 100, 250, 140, 40), nearBox(a, 120, 181, 130, 200, 40)], [true, false, false]);
+  assert.deepEqual([0, HOLD_MS - 1, HOLD_MS + OUT_MS / 2, HOLD_MS + OUT_MS, 1e9].map(popAlpha), [1, 1, 0.5, 0, 0]);
+  const g = stubContext();
+  assert.equal(plateText(g, 'Boulder!', 50, 50, 20, 1, '#12202b', '#fff', '#b'), 7 * 8 + 24, 'text width and 0.6 px padding a side');
+  assert.deepEqual([g.rec.ops, g.rec.texts], [['fill rgba(18,32,43,0.35)', 'fill #12202b', 'stroke #b 2.5'], ['Boulder!']], 'shadow, plate, edge, then the text');
+});
+
+test('draw: no other name within NAME_GAP px of your label; YOU on a plate on top; your label is the first placed label', () => {
+  const me = p(1, 5000, 5000, 0);
+  let seen = null;
+  const g = stubContext();
+  draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [p(10, 5005, 5003, 1), p(11, 5060, 5000, 2), p(12, 5000, 4990, 3)], drop: null, next: null, overlays: [(g, v) => { seen = v; }] });
+  const { texts, ops } = g.rec;
+  assert.deepEqual(['p10', 'p11', 'p12', 'p1'].map((t) => texts.includes(t)), [false, true, false, true], 'p11, 60 units off, is the only other name');
+  assert.ok(texts.at(-1) === 'YOU' && ops.slice(-2).join() === 'fill rgba(18,32,43,0.35),fill #12202b', 'YOU last, on its plate');
+  assert.ok(seen.you && seen.you.y0 < seen.you.y1);
+  assert.deepEqual(seen.placed, [{ x: 960, y: seen.you.y1, w: seen.you.x1 - seen.you.x0, h: seen.you.y1 - seen.you.y0 }]);
+});
+
