@@ -1033,6 +1033,28 @@ mod tests {
         assert_eq!(g.tokens.of(b), own);
     }
 
+    /// The browser's join bundle: HELLO, TEAM_PICK and RESUME in one session's inbox all take effect in the
+    /// join's tick, so after one apply the team (the token's: it comes after the pick), merit, team counts and
+    /// the TICK_END flags are right. Beside it a HELLO with only a TEAM_PICK gets the picked team.
+    #[test]
+    fn join_bundle_applies_in_one_tick() {
+        let mut g = game_at(1000);
+        let a = join_team(&mut g, 1000, (1000.0, 1000.0), 2);
+        g.players.merit[a] = 130;
+        let tok = g.tokens.of(a);
+        leave(&mut g, a, 1001);
+        assert_eq!(g.team_n, [0; 4]);
+        let mut sess: Vec<Session> = (0..2).map(|i| Session::new(St::Open, i, ([127, 0, 0, 1], 1).into(), 0, 0, 1100)).collect();
+        sess[0].inbox.extend([Msg::Hello(b"t".to_vec()), Msg::TeamPick(1), Msg::Resume(tok)]);
+        sess[1].inbox.extend([Msg::Hello(b"u".to_vec()), Msg::TeamPick(3)]);
+        apply(&mut g, &mut [&mut sess], 1100, &Stats::default());
+        let (b, c) = (sess[0].slot.unwrap(), sess[1].slot.unwrap());
+        let p = &g.players;
+        assert_eq!((p.team[b], p.merit[b], p.flags(b, 1100) & 3), (2, 130, 2));
+        assert_eq!((p.team[c], p.merit[c], p.flags(c, 1100) & 3), (3, 0, 3));
+        assert_eq!(g.team_n, [0, 0, 1, 1]);
+    }
+
     fn painted_cells(g: &Game) -> Vec<usize> {
         (0..PAINT * PAINT).filter(|&c| g.paint.get(c) != 0).collect()
     }
