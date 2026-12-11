@@ -58,9 +58,14 @@ pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, &[u8])], table: &[[u8;
         let n = n.min(rem).min(STATE_MAX_RECORDS);
         if n > 0 {
             state_header(out, h.tick, n as u16);
-            for &i in &records[rec_i..rec_i + n] {
-                out.extend_from_slice(&table[i as usize]);
+            // fixed-size stores into reserved space: no zero fill, capacity check or length update per record
+            let at = out.len();
+            out.reserve(n * STATE_RECORD);
+            for (d, &i) in out.spare_capacity_mut().chunks_exact_mut(STATE_RECORD).zip(&records[rec_i..rec_i + n]) {
+                d.write_copy_of_slice(&table[i as usize]);
             }
+            // SAFETY: the reserve leaves room for all n records, so the loop wrote every byte below the new length.
+            unsafe { out.set_len(at + n * STATE_RECORD) };
             rec_i += n;
         }
         if last {
