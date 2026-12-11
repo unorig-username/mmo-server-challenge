@@ -1,32 +1,24 @@
 use snow_mans_land_server::{load_terrain, run, Config};
-use tide::map::TerrainMap;
 
 fn parse<T: std::str::FromStr>(flag: &str, val: &str) -> T {
     val.parse().unwrap_or_else(|_| panic!("bad value for {flag}: {val}"))
 }
 
 fn main() -> std::io::Result<()> {
-    let mut cfg = Config {
-        bind: "0.0.0.0".parse().unwrap(),
-        port: 7000,
-        seed: std::env::var("HOTSPOT_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
-        workers: 8,
-        start_tick: 0,
-        map: TerrainMap::open(),
-    };
-    let mut terrain = None;
+    let (mut bind, mut port, mut workers, mut terrain) = ("0.0.0.0".parse().unwrap(), 7000, 8, None);
+    let mut seed = std::env::var("HOTSPOT_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let val = args.next().unwrap_or_else(|| panic!("{flag} needs a value"));
         match flag.as_str() {
-            "--port" => cfg.port = parse(&flag, &val),
-            "--seed" => cfg.seed = parse(&flag, &val),
-            "--workers" => cfg.workers = parse(&flag, &val),
-            "--bind" => cfg.bind = parse(&flag, &val),
+            "--port" => port = parse(&flag, &val),
+            "--seed" => seed = parse(&flag, &val),
+            "--workers" => workers = parse(&flag, &val),
+            "--bind" => bind = parse(&flag, &val),
             "--terrain" => terrain = Some(val),
             _ => panic!("unknown flag {flag}"),
         }
     }
-    cfg.map = load_terrain(terrain.as_deref(), "terrain.txt").unwrap_or_else(|e| panic!("terrain: {e}"));
-    run(cfg)
+    let map = load_terrain(terrain.as_deref(), "terrain.txt").unwrap_or_else(|e| panic!("terrain: {e}"));
+    run(Config { bind, port, seed, workers, start_tick: 0, map })
 }
