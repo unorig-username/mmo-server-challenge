@@ -2,7 +2,7 @@
 //! real `tide::core` functions. `cargo test -p snow-mans-land-server --test vectors -- --ignored`
 //! rewrites web/test/vectors.json; the normal test fails if the committed file has drifted.
 //!
-//! Format: `hotspot` = [{seed: "<u64 decimal>", pos: [[x, y] x 21]}] (f64, periods 0..=20).
+//! Format: `hotspot` = [{seed: "<u64 decimal>", pos: [[x, y] x 21]}] (f64, periods 0..=20) on the shipped terrain.txt.
 //! `step` = [{x, y, dx, dy, ux, uy, ox, oy}] where every value is the f32 bit pattern as a u32
 //! `paint` = {window, window_clamped, minimap}: whole frames (len, op, payload as byte arrays) written by the real
 //! `ext.rs` writers from a known paint state, with `tick`, `cx`, `cy` and the expected `cells` (stored values, row-major).
@@ -16,7 +16,8 @@ use tide::core::{step_pos, unit_dir, HotspotPath};
 use tide::map::TerrainMap;
 use tide::rng::SplitMix64;
 
-const SEEDS: [u64; 4] = [0, 1, 42, (1 << 63) + 7];
+/// On the shipped map seed 55's period 0 misses the pads 1,000 times and snaps to the nearest pad cell.
+const SEEDS: [u64; 5] = [0, 1, 42, (1 << 63) + 7, 55];
 const PERIODS: usize = 21;
 const CASES: usize = 200;
 
@@ -25,15 +26,15 @@ fn bits(v: f32) -> u32 {
 }
 
 fn hotspot() -> Value {
-    let open = TerrainMap::open();
+    let map = TerrainMap::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../terrain.txt")).unwrap();
     Value::Array(
         SEEDS
             .iter()
             .map(|&seed| {
-                let mut p = HotspotPath::new(seed, &open);
+                let mut p = HotspotPath::new(seed, &map);
                 let mut pos = vec![json!([p.x, p.y])];
                 for _ in 1..PERIODS {
-                    p.advance(&open);
+                    p.advance(&map);
                     pos.push(json!([p.x, p.y]));
                 }
                 json!({ "seed": seed.to_string(), "pos": pos })

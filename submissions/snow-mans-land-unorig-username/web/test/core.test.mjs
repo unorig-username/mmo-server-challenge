@@ -11,7 +11,7 @@ const bitsOf = (v) => ((f32[0] = v), u32[0]);
 const fromBits = (b) => ((u32[0] = b), f32[0]);
 
 test('forecast_matches_rust', () => {
-  assert.equal(vectors.hotspot.length, 4);
+  assert.equal(vectors.hotspot.length, 5);
   for (const { seed, pos } of vectors.hotspot) {
     const f = new HotspotForecast(BigInt(seed));
     pos.forEach(([x, y], k) => {
@@ -22,6 +22,8 @@ test('forecast_matches_rust', () => {
     assert.deepEqual(f.at(3), f.at(3));
     assert.ok(Math.abs(new HotspotForecast(BigInt(seed)).at(20).x - pos[20][0]) < 1e-6);
   }
+  const snapped = vectors.hotspot.find((h) => h.seed === '55').pos[0];
+  assert.ok(snapped.every((v) => (v - 12.5) % 25 === 0), `seed 55 period 0 is the snap to a cell centre: ${snapped}`);
 });
 
 test('step_matches_rust', () => {
