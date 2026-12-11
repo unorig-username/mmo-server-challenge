@@ -767,7 +767,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
     }
     flush(net, &mut errs);
     sp.flush += now_ns() - t;
-    for (c, n) in [(&stats.tx_bytes, bytes), (&stats.tx_pkts, pkts), (&stats.resends, resends), (&stats.ext_bytes, ext), (&stats.eagain, errs.eagain as u64), (&stats.other_err, errs.other_err as u64)] {
+    for (c, n) in [(&stats.tx_bytes, bytes), (&stats.tx_pkts, pkts), (&stats.resends, resends), (&stats.ext_bytes, ext), (&stats.eagain, errs.eagain as u64), (&stats.other_err, errs.other_err as u64), (&stats.gso_fallback, errs.gso_fallback as u64)] {
         if n > 0 {
             c.fetch_add(n, Relaxed);
         }
@@ -781,6 +781,7 @@ fn flush(net: &mut Net, errs: &mut SendStats) {
         let r = b.flush(s);
         errs.eagain += r.eagain;
         errs.other_err += r.other_err;
+        errs.gso_fallback += r.gso_fallback;
     }
 }
 

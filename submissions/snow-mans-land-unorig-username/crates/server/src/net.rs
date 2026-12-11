@@ -152,6 +152,7 @@ pub struct SendStats {
     pub sent_msgs: u32,
     pub eagain: u32,
     pub other_err: u32,
+    pub gso_fallback: u32,
 }
 
 /// Queued messages, each one `sendmmsg` entry; a multi-segment message carries a `UDP_SEGMENT` of `DGRAM_MAX`.
@@ -197,8 +198,9 @@ impl SendBatch {
         pk
     }
 
-    /// Sends everything queued. On EAGAIN/ENOBUFS the rest stays queued for the next flush; a message
-    /// failing with any other error is dropped and counted.
+    /// Sends everything queued. On EAGAIN/ENOBUFS the rest stays queued for the next flush. A multi-segment
+    /// message the kernel will not segment (EINVAL, EOPNOTSUPP, EIO) goes out as its single datagrams instead
+    /// and is counted; a message failing with any other error is dropped and counted.
     pub fn flush(&mut self, s: &UdpSocket) -> SendStats {
         let mut st = SendStats::default();
         let n = self.q.len();
@@ -216,6 +218,54 @@ impl SendBatch {
             st.sent_msgs = n as u32;
             return st;
         }
+        self.build();
+        let mut done = 0;
+        while done < self.q.len() {
+            // SAFETY: `hdrs[done..]` are valid headers pointing into `q`, `iov`, `cmsg` and `buf`.
+            let r = unsafe { libc::sendmmsg(s.as_raw_fd(), self.hdrs[done..].as_mut_ptr(), (self.q.len() - done) as _, 0) };
+            if r > 0 {
+                st.sent_msgs += r as u32;
+                done += r as usize;
+                continue;
+            }
+            if r == 0 {
+                break;
+            }
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::EINTR) => {}
+                Some(libc::EAGAIN | libc::ENOBUFS) => {
+                    // shortcut: the deferred rest has no cap and may go out a tick late; bound it if eagain shows in stats
+                    st.eagain += 1;
+                    break;
+                }
+                Some(libc::EINVAL | libc::EOPNOTSUPP | libc::EIO) if self.q[done].3 > 1 => {
+                    // shortcut: rebuilds every header per refused message; rebuild from `done` if gso_fallback shows in stats
+                    st.gso_fallback += 1;
+                    let (to, at, len, _) = self.q[done];
+                    self.q.splice(done..=done, (0..len).step_by(DGRAM_MAX).map(|o| (to, at + o, (len - o).min(DGRAM_MAX), 1)));
+                    self.build();
+                }
+                _ => {
+                    st.other_err += 1;
+                    done += 1;
+                }
+            }
+        }
+        if done == self.q.len() {
+            self.q.clear();
+            self.buf.clear();
+        } else {
+            let cut = self.q[done].1;
+            self.q.drain(..done);
+            self.q.iter_mut().for_each(|m| m.1 -= cut);
+            self.buf.drain(..cut);
+        }
+        st
+    }
+
+    /// The `sendmmsg` arguments for everything queued.
+    fn build(&mut self) {
+        let n = self.q.len();
         self.iov.clear();
         self.iov.extend(self.q.iter().map(|m| libc::iovec { iov_base: self.buf[m.1..].as_ptr() as *mut _, iov_len: m.2 }));
         if self.cmsg.len() < n {
@@ -243,41 +293,6 @@ impl SendBatch {
                 libc::mmsghdr { msg_hdr: h, msg_len: 0 }
             }
         }));
-        let mut done = 0;
-        while done < n {
-            // SAFETY: `hdrs[done..]` are valid headers pointing into `q`, `iov`, `cmsg` and `buf`.
-            let r = unsafe { libc::sendmmsg(s.as_raw_fd(), self.hdrs[done..].as_mut_ptr(), (n - done) as _, 0) };
-            if r > 0 {
-                st.sent_msgs += r as u32;
-                done += r as usize;
-                continue;
-            }
-            if r == 0 {
-                break;
-            }
-            match io::Error::last_os_error().raw_os_error() {
-                Some(libc::EINTR) => {}
-                Some(libc::EAGAIN | libc::ENOBUFS) => {
-                    // shortcut: the deferred rest has no cap and may go out a tick late; bound it if eagain shows in stats
-                    st.eagain += 1;
-                    break;
-                }
-                _ => {
-                    st.other_err += 1;
-                    done += 1;
-                }
-            }
-        }
-        if done == n {
-            self.q.clear();
-            self.buf.clear();
-        } else {
-            let cut = self.q[done].1;
-            self.q.drain(..done);
-            self.q.iter_mut().for_each(|m| m.1 -= cut);
-            self.buf.drain(..cut);
-        }
-        st
     }
 }
 
@@ -329,12 +344,33 @@ mod tests {
                 b.push(&to1, &[9; 42], 1);
                 b.push(&to3, &three, 3);
             }
-            assert_eq!(b.flush(&tx), SendStats { sent_msgs: 2, eagain: 0, other_err: 0 });
+            assert_eq!(b.flush(&tx), SendStats { sent_msgs: 2, eagain: 0, other_err: 0, gso_fallback: 0 });
             let got = drain(&mut rb, &rx[k], from, 3);
             assert_eq!(got.iter().map(Vec::len).collect::<Vec<_>>(), vec![DGRAM_MAX, DGRAM_MAX, 100]);
             assert!((0..3).all(|i| got[i].iter().all(|&x| x == i as u8 + 1)));
             assert_eq!(drain(&mut rb, &rx[1 - k], from, 1), vec![vec![9; 42]]);
         }
+    }
+
+    /// With UDP checksums off (SO_NO_CHECK) the kernel refuses every GSO send with EINVAL, as a device
+    /// without checksum offload does with EIO: each refused message goes out in its place as its datagrams.
+    #[test]
+    fn refused_gso_message_goes_out_as_datagrams() {
+        let rx = [(); 2].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let tx = bind_ports("127.0.0.1".parse().unwrap(), 0, 1).unwrap().remove(0);
+        set_opt(&tx, libc::SOL_SOCKET, libc::SO_NO_CHECK, 1);
+        let from = tx.local_addr().unwrap();
+        let (mut b, mut rb) = (SendBatch::new(), RecvBatch::new(8));
+        let three: Vec<u8> = (0..2 * DGRAM_MAX + 100).map(|i| (i / DGRAM_MAX) as u8 + 1).collect();
+        let two = &three[..DGRAM_MAX + 7];
+        b.push(&to_storage(rx[0].local_addr().unwrap()), &three, 3);
+        b.push(&to_storage(rx[1].local_addr().unwrap()), &[9; 42], 1);
+        b.push(&to_storage(rx[1].local_addr().unwrap()), two, 2);
+        assert_eq!(b.flush(&tx), SendStats { sent_msgs: 6, eagain: 0, other_err: 0, gso_fallback: 2 });
+        let dgrams = |m: &[u8]| m.chunks(DGRAM_MAX).map(<[u8]>::to_vec).collect::<Vec<_>>();
+        assert_eq!(drain(&mut rb, &rx[0], from, 3), dgrams(&three));
+        assert_eq!(drain(&mut rb, &rx[1], from, 3), [vec![vec![9; 42]], dgrams(two)].concat());
+        assert_eq!(b.flush(&tx), SendStats::default(), "the queue is empty");
     }
 
     /// Behind a queued message, the batch gets the same bytes and GSO messages, shifted to their place, as
@@ -363,7 +399,7 @@ mod tests {
         let tx = bind_ports("127.0.0.1".parse().unwrap(), 0, 1).unwrap().remove(0);
         let mut b = SendBatch { dry: true, ..SendBatch::new() };
         b.push(&to_storage(rx.local_addr().unwrap()), &[7; 42], 1);
-        assert_eq!(b.flush(&tx), SendStats { sent_msgs: 1, eagain: 0, other_err: 0 });
+        assert_eq!(b.flush(&tx), SendStats { sent_msgs: 1, eagain: 0, other_err: 0, gso_fallback: 0 });
         assert_eq!(b.flush(&tx), SendStats::default(), "the queue is empty");
         rx.set_nonblocking(true).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));

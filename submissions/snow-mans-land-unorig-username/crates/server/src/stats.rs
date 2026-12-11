@@ -43,6 +43,8 @@ pub struct Stats {
     pub ext_bytes: AtomicU64,
     pub eagain: AtomicU64,
     pub other_err: AtomicU64,
+    /// GSO messages the kernel refused, sent again as single datagrams.
+    pub gso_fallback: AtomicU64,
     pub resends: AtomicU64,
     samples: Mutex<Samples>,
     /// `[game]` lines from phase 2 not yet printed, each after a newline; the side thread prints them after
@@ -109,7 +111,7 @@ impl Stats {
         let tx = self.tx_bytes.swap(0, Relaxed);
         let ext = self.ext_bytes.swap(0, Relaxed);
         format!(
-            "players {} | ms p50/p99/max ingest {} apply {} send {} | tx {:.2} MB/s {:.0} pkt/s | eagain {} other_err {} | resends {} | ext {:.1}% | send ms p50/p99 view {} pack {} flush {} spread {} late {}{game}",
+            "players {} | ms p50/p99/max ingest {} apply {} send {} | tx {:.2} MB/s {:.0} pkt/s | eagain {} other_err {} gso_fallback {} | resends {} | ext {:.1}% | send ms p50/p99 view {} pack {} flush {} spread {} late {}{game}",
             self.players.load(Relaxed),
             ms(&mut ph[INGEST]),
             ms(&mut ph[APPLY]),
@@ -118,6 +120,7 @@ impl Stats {
             self.tx_pkts.swap(0, Relaxed) as f64 / secs,
             self.eagain.swap(0, Relaxed),
             self.other_err.swap(0, Relaxed),
+            self.gso_fallback.swap(0, Relaxed),
             self.resends.swap(0, Relaxed),
             if tx == 0 { 0.0 } else { 100.0 * ext as f64 / tx as f64 },
             p(&mut ph[VIEW]),
@@ -143,10 +146,11 @@ mod tests {
         s.tx_bytes.store(10_000_000, Relaxed);
         s.tx_pkts.store(500, Relaxed);
         s.resends.store(3, Relaxed);
+        s.gso_fallback.store(2, Relaxed);
         let l = s.line(5.0);
         assert!(l.starts_with("players 7 |"), "{l}");
         assert!(l.contains("ingest - apply 0.50/0.99/1.00 send -"), "{l}");
-        assert!(l.contains("tx 2.00 MB/s 100 pkt/s") && l.contains("resends 3") && l.contains("ext 0.0%"), "{l}");
+        assert!(l.contains("tx 2.00 MB/s 100 pkt/s") && l.contains("other_err 0 gso_fallback 2 | resends 3") && l.contains("ext 0.0%"), "{l}");
         assert!(l.ends_with("| send ms p50/p99 view - pack - flush - spread - late -"), "{l}");
         assert!(s.line(5.0).contains("apply - "), "samples restart each report");
     }
