@@ -19,11 +19,31 @@ export function markFor(me, e, d) {
 // Whether an aimed throw at aim ([x, y]) lands close enough to you ({x, y}) to freeze, wrap, topple or suit (EFFECT_RANGE on the server).
 export const inEffectRange = (self, aim) => Math.hypot(aim[0] - self.x, aim[1] - self.y) <= RULES.effect;
 
-// Ids whose names are drawn: yours, every Queen and Yeti, and the k nearest others (the rest of the crowd stays nameless).
-export function namedIds(self, ents, k = 6) {
-  const ids = new Set([self.id]), big = (e) => e.role === ROLE.QUEEN || e.role === ROLE.YETI, d = (e) => Math.hypot(e.x - self.x, e.y - self.y);
-  for (const e of ents) if (big(e)) ids.add(e.id);
-  for (const e of ents.filter((e) => !big(e) && e.id !== self.id).sort((a, b) => d(a) - d(b)).slice(0, k)) ids.add(e.id);
+export const CROWD = 60, NEAR = 70; // with over CROWD players on screen, names stay within NEAR units
+const nd = [], ni = []; // the k nearest so far (distance squared, id), reused every frame
+// Ids whose names are drawn, into ids (cleared first): yours, every Queen and Yeti, and the k nearest others (the rest of
+// the crowd stays nameless). In a crowd: yours, your team's Queen, your nearest prey and threat, and the k nearest
+// within NEAR. One pass, each distance once, no sort.
+export function namedIds(self, ents, k = 6, crowd = false, ids = new Set()) {
+  ids.clear(); ids.add(self.id);
+  let n = 0, prey = null, pd = Infinity, threat = null, td = Infinity;
+  for (const e of ents) {
+    if (e.id === self.id) continue;
+    const dx = e.x - self.x, dy = e.y - self.y, d = dx * dx + dy * dy;
+    if (crowd) {
+      if (e.role === ROLE.QUEEN && e.team === self.team) { ids.add(e.id); continue; }
+      const m = markFor(self, e, Math.sqrt(d));
+      if (m === 'prey' && d < pd) { pd = d; prey = e.id; } else if (m === 'threat' && d < td) { td = d; threat = e.id; }
+      if (d > NEAR * NEAR) continue;
+    } else if (e.role === ROLE.QUEEN || e.role === ROLE.YETI) { ids.add(e.id); continue; }
+    if (n === k && !(d < nd[k - 1])) continue; // a tie keeps the earlier one, as a stable sort would
+    let i = n < k ? n++ : k - 1;
+    for (; i > 0 && nd[i - 1] > d; i--) { nd[i] = nd[i - 1]; ni[i] = ni[i - 1]; }
+    nd[i] = d; ni[i] = e.id;
+  }
+  for (let i = 0; i < n; i++) ids.add(ni[i]);
+  if (prey !== null) ids.add(prey);
+  if (threat !== null) ids.add(threat);
   return ids;
 }
 

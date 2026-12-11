@@ -1,6 +1,6 @@
 // Canvas2D renderer: snow ground, players by role, drop rings, the Yeti Pass, blizzard fog. Reads state, owns none.
 import { TEAMS } from './ui.js';
-import { ROLE, RULES, markFor, namedIds } from './roles.js';
+import { ROLE, RULES, CROWD, markFor, namedIds } from './roles.js';
 
 const PX_PER_UNIT = 3.2; // at 1080p (spec 7.4): the 150-unit fog circle fills the screen height
 export const pxPerUnit = (h) => PX_PER_UNIT * (h / 1080);
@@ -11,6 +11,46 @@ const FLASH_MS = 80; // a victim of your hit fills white this long (main.js sets
 const PASS_COLOR = '#7b4fc9'; // purple: no team, ring or threat colour is near it
 const SHAG = Array.from({ length: 18 }, (_, i) => { const a = (i / 18) * 2 * Math.PI, m = i % 2 ? 0.8 : 1; return [Math.cos(a) * m, Math.sin(a) * m]; });
 const size = (e) => R * (e.role === ROLE.YETI ? 1.6 : 1);
+const overYou = (e, me) => Math.abs(e.x - me.x) < size(e) + size(me) && e.y - me.y < 2 * size(e) + size(me); // e in front: its hat reaches your feet
+export const CELL = 16, CAP = 3; // units, one Elf across: a cell with over CAP sprites folds its plain ones into '+N'
+const FADE = 0.35, MARGIN = 40; // alpha of a sprite drawn over you; units past the screen edge still drawn (gift box, name)
+
+// Per-frame buffers, reused so a frame allocates nothing per player.
+const order = [], marks = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
+let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, cx = new Float64Array(0), cy = cx;
+const F = { hide: new Uint8Array(0), nb: 0, bx: cx, by: cx, bn: ci };
+
+// Heavy overlap: es in depth order (y ascending), keep[i] set for one that always draws (you, named, a threat, a Queen,
+// a fresh hit). In each world-aligned CELL x CELL cell over [x0, x1] x [y0, y1] with more than CAP sprites, the plain
+// ones at the back fold until CAP show (keepers count, and never fold), unless that folds just one (a '+1' hides
+// nothing). Returns F (buffers reused by the next call): hide[i] for a folded sprite, and nb badges, badge j at
+// (bx[j], by[j]), the mean of its bn[j] folded sprites.
+export function fold(es, keep, x0, y0, x1, y1) {
+  const c0 = Math.floor(x0 / CELL), r0 = Math.floor(y0 / CELL), cols = Math.floor(x1 / CELL) - c0 + 1;
+  const rows = Math.floor(y1 / CELL) - r0 + 1, cells = cols * rows, n = es.length;
+  if (cn.length < cells) {
+    [cn, ck, cs] = [0, 0, 0].map(() => new Int32Array(cells));
+    [cx, cy, F.bx, F.by] = [0, 0, 0, 0].map(() => new Float64Array(cells)); F.bn = new Int32Array(cells);
+  }
+  if (ci.length < n) { ci = new Int32Array(n * 2); F.hide = new Uint8Array(n * 2); }
+  cn.fill(0, 0, cells); ck.fill(0, 0, cells); cs.fill(0, 0, cells); cx.fill(0, 0, cells); cy.fill(0, 0, cells);
+  for (let i = 0; i < n; i++) {
+    const c = Math.floor(es[i].x / CELL) - c0, r = Math.floor(es[i].y / CELL) - r0;
+    ci[i] = c >= 0 && c < cols && r >= 0 && r < rows ? r * cols + c : -1;
+    if (ci[i] >= 0) { cn[ci[i]]++; ck[ci[i]] += keep[i] ? 1 : 0; }
+  }
+  F.nb = 0;
+  for (let i = 0; i < n; i++) {
+    const c = ci[i];
+    F.hide[i] = 0;
+    if (c < 0 || keep[i]) continue;
+    const folds = cn[c] - Math.max(CAP, ck[c]); // plain ones beyond what CAP leaves after the keepers
+    if (folds < 2 || cs[c] >= folds) continue;
+    F.hide[i] = 1; cx[c] += es[i].x; cy[c] += es[i].y;
+    if (++cs[c] === folds) { F.bx[F.nb] = cx[c] / folds; F.by[F.nb] = cy[c] / folds; F.bn[F.nb++] = folds; }
+  }
+  return F;
+}
 
 const flakes = Array.from({ length: 90 }, (_, i) => ({ a: (i * 97) % 360, d: 20 + ((i * 53) % 140), s: 0.5 + (i % 5) * 0.25 }));
 
@@ -39,9 +79,10 @@ function person(g, x, y, k, e, named, flash = false) {
   let top = y - r; // top of the look so far: headgear, then the gift box and the name go above it
   g.lineWidth = lw;
   if (e.out && e.role === ROLE.QUEEN) { // melted
-    g.globalAlpha = 0.6; g.fillStyle = team;
+    const a = g.globalAlpha; // FADE when drawn over you
+    g.globalAlpha = a * 0.6; g.fillStyle = team;
     g.beginPath(); g.ellipse(x, y + r * 0.5, r * 1.5, r * 0.5, 0, 0, 7); g.fill();
-    g.globalAlpha = 1; g.strokeStyle = '#fff'; g.stroke();
+    g.globalAlpha = a; g.strokeStyle = '#fff'; g.stroke();
     top = crown(g, x, y, r * 0.55);
   } else {
     if (e.role === ROLE.YETI) {
@@ -82,11 +123,16 @@ function person(g, x, y, k, e, named, flash = false) {
   return top;
 }
 
-// Prey: a white pip on the body. Threat: a red rim with a dark outline, so both read on any team colour or snow.
-function mark(g, x, y, r, m) {
+// Prey: a white ring, or in a crowd a white pip but for your nearest prey (as a Queen most of the crowd is prey).
+// Threat: a heavier red ring. Each sits on a dark band and is drawn over everyone, so the matchup reads before the team
+// colour, on any team or on snow (no team is white or this red). u: px scale.
+function mark(g, x, y, r, m, u, pip) {
+  const t = m === 'threat';
   g.beginPath();
-  if (m === 'prey') { g.arc(x, y, Math.max(3, r * 0.28), 0, 7); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.stroke(); return; }
-  g.arc(x, y, r + 4, 0, 7); g.strokeStyle = '#12202b'; g.lineWidth = 6; g.stroke(); g.strokeStyle = '#d11'; g.lineWidth = 3; g.stroke();
+  if (pip) { g.arc(x, y, Math.max(3, r * 0.28), 0, 7); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.stroke(); return; }
+  g.arc(x, y, r + (t ? 5 : 4) * u, 0, 7);
+  g.strokeStyle = '#12202b'; g.lineWidth = (t ? 9 : 7) * u; g.stroke();
+  g.strokeStyle = t ? '#ff2a2a' : '#fff'; g.lineWidth = (t ? 5 : 3.5) * u; g.stroke();
 }
 
 function ring(g, x, y, r, color, dash) {
@@ -179,19 +225,61 @@ export function draw(g, s) {
     g.fillText(`Yeti Pass: ${p.suits} suit${p.suits === 1 ? '' : 's'}`, X, Y + 2 * u + 16 * fu);
   }
 
-  const all = [...s.ents, s.self].filter(Boolean).sort((a, b) => a.y - b.y), me = s.self, named = me ? namedIds(me, s.ents) : new Set();
-  for (const e of all) if (e !== me) person(g, sx(e.x), sy(e.y), k, e, named.has(e.id), s.time - e.flashAt < FLASH_MS);
-  if (me) { // you after the crowd, so it can't hide you: a white ring at your feet and YOU over your name
-    const X = sx(me.x), Y = sy(me.y), r = size(me) * k;
-    g.beginPath(); g.ellipse(X, Y + r * 0.8, r * 1.6, r * 0.75, 0, 0, 7);
-    g.strokeStyle = '#12202b'; g.lineWidth = 9 * fu; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = 5 * fu; g.stroke();
-    const top = person(g, X, Y, k, me, true) - 4 * fu;
-    g.font = `800 ${Math.round(15 * fu)}px system-ui, sans-serif`; g.textAlign = 'center';
-    g.strokeStyle = '#fff'; g.lineWidth = 4 * fu; g.strokeText('YOU', X, top); g.fillStyle = '#12202b'; g.fillText('YOU', X, top);
+  // players on screen in depth order, you among them. Over CROWD of them: fewer names (namedIds). Heavy overlap folds
+  // into '+N' badges (fold), and a sprite in front of you that overlaps you is drawn at FADE (its prey mark too, never
+  // a threat), so the crowd can't hide you.
+  const me = s.self, vx0 = cx - w / 2 / k - MARGIN, vx1 = cx + w / 2 / k + MARGIN; // the view in units
+  const vy0 = cy - h / 2 / k - MARGIN, vy1 = cy + h / 2 / k + MARGIN;
+  order.length = 0;
+  for (const e of s.ents) if (e.x > vx0 && e.x < vx1 && e.y > vy0 && e.y < vy1) order.push(e);
+  const crowd = order.length > CROWD;
+  if (me) { namedIds(me, order, 6, crowd, named); order.push(me); } else named.clear();
+  order.sort(byY);
+  if (kept.length < order.length) kept = new Uint8Array(order.length * 2);
+  let mi = Infinity, pi = -1, pd = Infinity; // your place in depth order; your nearest prey's, and its distance
+  for (let i = 0; i < order.length; i++) { // each distance once: the mark, then whether the sprite may fold
+    const e = order[i], d = me ? Math.hypot(e.x - me.x, e.y - me.y) : 0, m = me && e !== me ? markFor(me, e, d) : null;
+    if (e === me) mi = i;
+    if (m === 'prey' && d < pd) { pi = i; pd = d; }
+    marks[i] = m;
+    kept[i] = e === me || m === 'threat' || e.role === ROLE.QUEEN || named.has(e.id) || s.time - e.flashAt < FLASH_MS ? 1 : 0;
   }
-  if (me) for (const e of all) { // after everyone, so the crowd can't cover a mark
-    const m = markFor(me, e, Math.hypot(e.x - me.x, e.y - me.y));
-    if (m) mark(g, sx(e.x), sy(e.y), size(e) * k, m);
+  const f = fold(order, kept, vx0, vy0, vx1, vy1);
+  let youTop = 0;
+  for (let i = 0; i < order.length; i++) {
+    const e = order[i];
+    if (f.hide[i]) continue;
+    if (e === me) { // a white ring at your feet
+      const X = sx(me.x), Y = sy(me.y), r = size(me) * k;
+      g.beginPath(); g.ellipse(X, Y + r * 0.8, r * 1.6, r * 0.75, 0, 0, 7);
+      g.strokeStyle = '#12202b'; g.lineWidth = 9 * fu; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = 5 * fu; g.stroke();
+      youTop = person(g, X, Y, k, me, true) - 4 * fu;
+      continue;
+    }
+    const over = i > mi && overYou(e, me);
+    if (over) g.globalAlpha = FADE;
+    person(g, sx(e.x), sy(e.y), k, e, named.has(e.id), s.time - e.flashAt < FLASH_MS);
+    if (over) g.globalAlpha = 1;
+  }
+  if (f.nb) { // ink pills, over the crowd and under the marks
+    g.font = `700 ${Math.round(12 * fu)}px system-ui, sans-serif`; g.textAlign = 'center';
+    for (let j = 0; j < f.nb; j++) {
+      const X = sx(f.bx[j]), Y = sy(f.by[j]), t = (plus[f.bn[j]] ??= `+${f.bn[j]}`), bw = (7 * t.length + 6) * fu;
+      g.fillStyle = '#12202b'; g.fillRect(X - bw / 2, Y - 8 * fu, bw, 16 * fu);
+      g.fillStyle = '#fff'; g.fillText(t, X, Y + 4 * fu);
+    }
+  }
+  for (let i = 0; i < order.length; i++) { // after everyone, so the crowd can't cover a mark
+    const e = order[i], m = marks[i];
+    if (!m || f.hide[i]) continue;
+    const fade = m === 'prey' && i > mi && overYou(e, me);
+    if (fade) g.globalAlpha = FADE;
+    mark(g, sx(e.x), sy(e.y), size(e) * k, m, fu, m === 'prey' && crowd && i !== pi);
+    if (fade) g.globalAlpha = 1;
+  }
+  if (me) { // YOU over your name, over every mark
+    g.font = `800 ${Math.round(15 * fu)}px system-ui, sans-serif`; g.textAlign = 'center';
+    g.strokeStyle = '#fff'; g.lineWidth = 4 * fu; g.strokeText('YOU', sx(me.x), youTop); g.fillStyle = '#12202b'; g.fillText('YOU', sx(me.x), youTop);
   }
 
   // blizzard: fog from FOG_NEAR to FOG_FAR units around the player, drifting flakes inside it
@@ -208,7 +296,7 @@ export function draw(g, s) {
 
   // markers on top of the fog: Queen halos out to the fog's edge, arrows to what is off screen, the ring countdown
   const placed = [], px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = 0.5 + 0.5 * Math.sin(s.time / 160);
-  for (const e of all) {
+  for (const e of order) {
     if (e.role !== ROLE.QUEEN || e.out || Math.hypot(e.x - px, e.y - py) > FOG_FAR) continue;
     g.strokeStyle = `rgba(255,200,40,${0.45 + 0.4 * pulse})`; g.lineWidth = Math.max(3, R * k * 0.35);
     g.beginPath(); g.arc(sx(e.x), sy(e.y), R * k * (1.8 + 0.35 * pulse), 0, 7); g.stroke();

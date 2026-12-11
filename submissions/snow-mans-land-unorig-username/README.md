@@ -87,6 +87,7 @@ The browser works all of this out from what it already receives, so it costs no 
   5. An Elf within 400 units of Santa's ring whose crown no volunteer holds: "Press C: be your team's Queen".
   6. Your role's job, such as "Walk into teammates carrying gift boxes: stocking 33/250" or "Hunt enemy Queens (gold halos): 1/3 topples". A conscript Queen gets "Stay near Santa's ring, or press C to keep the crown".
 - **One message at a time:** the banners, the callout and the card share the top of the screen and show one at a time, the round's result first. The enlarged truce map waits until you have been in for 10 s.
+- **Readable crowds:** a white ring marks an enemy you beat, and a heavier red ring marks a near enemy who beats you. Both are drawn over everyone and stand out from the team colours. With more than 60 players on screen, names show only on your team's Queen, your nearest prey and threat, and the 6 nearest players within 70 units. Only your nearest prey keeps the ring; other prey get a small white dot. Where 5 or more sprites pile into one 16-unit cell, the plain ones at the back fold into a "+N" badge so that 3 stay drawn. Queens, threats and named players never fold. A sprite in front of you that overlaps you is drawn at 35%, and YOU is drawn over everything.
 
 **Dropped connection**
 
