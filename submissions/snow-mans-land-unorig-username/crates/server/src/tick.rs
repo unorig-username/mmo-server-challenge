@@ -329,8 +329,12 @@ impl Game {
             (Msg::Resume(token), Some(s)) if token != self.tokens.of(s) && tick.wrapping_sub(self.players.joined[s]) <= TEAM_PICK_WINDOW => {
                 let k = match self.tokens.take(token, tick) {
                     Some(Taken::Left(k)) => k,
-                    // the old session is still open (its drop not seen yet): its merit moves over
-                    Some(Taken::Live(o)) => Kept { team: self.players.team[o], merit: std::mem::take(&mut self.players.merit[o]), round: self.round.n, name: self.names[o].clone() },
+                    // the old session is still open (its drop not seen yet): its merit moves over, and a crown
+                    // it holds empties, so no ghost Queen keeps the team's crown until the drop is seen
+                    Some(Taken::Live(o)) => {
+                        self.vacate(o);
+                        Kept { team: self.players.team[o], merit: std::mem::take(&mut self.players.merit[o]), round: self.round.n, name: self.names[o].clone() }
+                    }
                     None => return,
                 };
                 if k.round == self.round.n {
@@ -1014,12 +1018,14 @@ mod tests {
         let mut g = game_at(1000);
         let a = join_team(&mut g, 1000, (1000.0, 1000.0), 1);
         g.players.merit[a] = 70;
+        g.make_queen(a, true);
         let tok = g.tokens.of(a);
         let b = join(&mut g, 1010, (9000.0, 9000.0));
         let own = g.tokens.of(b);
         assert!(msg(&mut g, b, Msg::Resume(own), 1011).is_empty(), "her own token does nothing");
         assert!(!msg(&mut g, b, Msg::Resume(tok), 1011).is_empty());
         assert_eq!((g.players.team[b], g.players.merit[b], g.players.merit[a], g.team_n), (1, 70, 0, [0, 2, 0, 0]));
+        assert_eq!((g.queen_of(1), g.players.role[a]), (None, ELF), "the old session's crown empties: no ghost Queen");
         // the old session's drop keeps nothing, and b's token is unchanged
         leave(&mut g, a, 1012);
         let c = join(&mut g, 1013, (5000.0, 9000.0));
