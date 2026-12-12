@@ -137,6 +137,7 @@ const wiped = (changed) => { if (changed) { paint.wipe(); ctx.scores = null; min
 function think(tick) {
   if (tick < hud.thinkAt) return;
   const s = ctx.self, sc = ctx.scores, t = s.team, f = ctx.forecast, period = Math.floor(tick / HOTSPOT_EVERY);
+  if (ctx.drop) share = paint.ringShare(ctx.drop.x, ctx.drop.y, ctx.drop.r); // one scan for the bar and the rush line, so their % agree
   let foeYeti = null, fd = 155; // the nearest enemy Yeti in view, for the director line
   for (const p of ctx.world.players.values()) {
     const q = p.s?.at(-1), d = q && p.role === ROLE.YETI && !p.out && p.team !== t ? Math.hypot(q.x - s.x, q.y - s.y) : Infinity;
@@ -273,7 +274,7 @@ addEventListener('keydown', (e) => { // M: sound off or on
 });
 
 let seq = 0, sentDir = -1, lastDir = 0, localTick = 0, lastTickAt = 0, disp = null, firstSnowmanShown = false;
-let frameNo = 0, share = [0, 0, 0, 0]; // the ring share scans ~200 cells: every 10th frame is enough
+let share = [0, 0, 0, 0]; // painted cells in Santa's ring by team, scanned (~200 cells) on the think cadence
 // Leaving the window lets go of every key and a held throw, and stops you now: a hidden tab gets no frames, so pumpTicks
 // would not send the stop, and the server keeps the last MOVE until you come back.
 function letGo() {
@@ -398,7 +399,6 @@ function frame(now) {
   const renderTick = ctx.serverTick + (now - ctx.serverTickAt) / TICK_MS;
   const period = Math.floor(renderTick / HOTSPOT_EVERY);
   const next = ctx.forecast && ctx.drop ? { ...ctx.forecast.at(period + 1), r: ctx.drop.r } : null;
-  if (ctx.drop && frameNo++ % 10 === 0) share = paint.ringShare(ctx.drop.x, ctx.drop.y, ctx.drop.r);
   const pass = ctx.forecast && ctx.scores ? passAt(ctx.forecast, period) : null;
   draw(g, {
     w: canvas.width, h: canvas.height, cam: [s.x + (Math.random() - 0.5) * shake, s.y + (Math.random() - 0.5) * shake], time: now, paint: paintCv,
