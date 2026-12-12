@@ -564,9 +564,10 @@ impl Game {
 
     /// The `[game]` telemetry line: roles, carriers and players out, counted in one pass over the slots,
     /// then the royal meters with the stocking target, this round's win and the last round's winner (Snow Day
-    /// included).
+    /// included), and the resume tokens held and kept for leavers.
     fn game_line(&self, tick: u32) -> String {
         let p = &self.players;
+        let (held, kept) = self.tokens.counts();
         let (mut queens, mut yetis, mut carriers, mut out) = (0, 0, 0, 0);
         for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
             queens += (p.role[s] == QUEEN) as u32;
@@ -578,7 +579,7 @@ impl Game {
         let list = |a: [u32; TEAMS]| a.map(|v| v.to_string()).join(",");
         let win = |w: Option<Win>| w.map_or("-".into(), |w| format!("{}:{}", w.team, ["snowdown", "stocking", "sleigh", "snowday"][w.path as usize]));
         format!(
-            "[game] tick={tick} round={} rt={} queens={queens} yetis={yetis} carriers={carriers} out={out} stocking={} target={} crowns={} loads={} suits={} won={} last={}{}",
+            "[game] tick={tick} round={} rt={} queens={queens} yetis={yetis} carriers={carriers} out={out} stocking={} target={} crowns={} loads={} suits={} won={} last={} tokens={held}/{kept}{}",
             self.round.n,
             tick.saturating_sub(self.round.start),
             list(r.stocking),
@@ -2112,9 +2113,11 @@ mod tests {
         let f = put(&mut g, 1, (1000.0, 1000.0), 3, ELF);
         (g.players.gift[c], g.players.out_until[f]) = (true, 61);
         (g.royal.stocking[2], g.royal.won) = (7, Some(Win { team: 2, path: STOCKING, id: 9 }));
+        let gone = put(&mut g, 1, (500.0, 500.0), 0, ELF);
+        leave(&mut g, gone, 1);
         let l = g.game_line(1);
         assert!(l.starts_with("[game] tick=1 round=0 rt=1 queens=1 yetis=1 carriers=1 out=1 stocking=0,0,7,0 target=30 "), "{l}");
-        assert!(l.contains(" suits=0 won=2:stocking last=- ring=-"), "{l}");
+        assert!(l.contains(" suits=0 won=2:stocking last=- tokens=5/1 ring=-"), "4 live tokens and 1 kept: {l}");
         assert!(l.ends_with(" suits_out_last=- topples=0/0 vol=0,0,0,0 picks=0 melts=0 recrown=0"), "{l}");
     }
 
