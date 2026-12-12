@@ -104,16 +104,16 @@ test('draw: as a Yeti in a packed crowd only the nearest threat keeps the red ri
 
 test('draw: as a Queen in a packed Elf crowd, enemy Yetis at the back of packed cells never fold', () => {
   const me = p(1, 5001, 5002, 0, ROLE.QUEEN), ents = [];
-  for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4960 + (i % 20) * 4, 4960 + Math.floor(i / 20) * 4, 1 + (i % 3))); // prey
+  for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4960 + (i % 20) * 4, 4960 + Math.floor(i / 20) * 4, 1 + (i % 3))); // no presents: not her prey
   for (let i = 0; i < 25; i++) ents.push(p(600 + i, 4962 + (i % 5) * 16, 4960.5 + Math.floor(i / 5) * 16, 1 + (i % 3), ROLE.YETI)); // threats
   const { texts, ops } = frame(me, ents);
-  assert.ok(count(texts, /^\+\d+$/) > 10, 'prey folds');
+  assert.ok(count(texts, /^\+\d+$/) > 10, 'the Elves fold');
   assert.deepEqual([count(ops, 'fill #f3f7fa'), count(ops, RED_RING), count(ops, RED_PIP)], [25, 1, 24]);
 });
 
 test('draw: only what is in front of you fades over you: a sprite, its prey mark (not a threat mark), and a badge on you', () => {
-  const me = p(1, 5000, 5000, 0, ROLE.QUEEN); // prey in front, prey behind, a threat in front
-  const ents = [p(10, 5000, 5006, 1), p(11, 5002, 4994, 2), p(12, 5003, 5010, 3, ROLE.YETI), p(13, 5017, 5006, 1), p(14, 5000, 5025, 2)];
+  const me = p(1, 5000, 5000, 0); // an Elf: prey (Yetis) in front, behind, to the side and far in front, a threat (a Queen) in front
+  const ents = [p(10, 5000, 5006, 1, ROLE.YETI), p(11, 5002, 4994, 2, ROLE.YETI), p(12, 5003, 5010, 3, ROLE.QUEEN), p(13, 5024, 5006, 1, ROLE.YETI), p(14, 5000, 5036, 2, ROLE.YETI)]; // a Yeti is 1.6x as wide
   assert.equal(count(frame(me, ents).alphas, 0.35), 3, 'prey 10 and its mark, threat 12; not prey 13 off to the side or 14 far in front');
   assert.deepEqual(frame(me, [{ ...p(15, 5000, 5006, 1, ROLE.QUEEN), out: true }]).alphas, [0.35, 0.35 * 0.6, 0.35, 1], 'a melted Queen over you');
   const team = Array.from({ length: 12 }, (_, i) => p(20 + i, 4993 + (i % 6) * 2.5, 5009 + Math.floor(i / 6) * 3, 0)); // in your cell, behind you
@@ -172,8 +172,10 @@ test("draw: a Queen's own carriers never fold and glow in her colour, enemy carr
   assert.deepEqual(frame(me, far).alphas, [0.35, 1, 0.35, 1, 0.35, 1], 'each enemy box at 35%');
   const carrier = { ...p(1, 5000, 5000, 0), gift: true }, queens = [p(2, 5030, 5000, 0, ROLE.QUEEN), p(3, 4900, 5000, 1, ROLE.QUEEN)];
   const q = frame(carrier, queens).ops;
-  assert.deepEqual([count(q, /^stroke #12202b 15\.3/), count(q, /^stroke #D55E00 8\.9/)], [1, 1], 'only your own Queen');
-  assert.equal(count(frame(p(1, 5000, 5000, 0), queens).ops, /^stroke #12202b 15\.3/), 0, 'not without a present');
+  const GOLD = /^stroke rgba\(255,200,40,/;
+  assert.deepEqual([count(q, /^stroke #12202b 15\.3/), count(q, /^stroke #D55E00 8\.9/), count(q, GOLD)], [1, 2, 1], 'only your own Queen: the ring, and her halo in your colour; the enemy halo gold');
+  const plain = frame(p(1, 5000, 5000, 0), queens).ops;
+  assert.deepEqual([count(plain, /^stroke #12202b 15\.3/), count(plain, /^stroke #D55E00 8\.9/), count(plain, GOLD)], [0, 1, 1], 'not without a present; the halos stay');
 });
 
 test('placeLabel: a triangle placed first pushes a label off it', () => {

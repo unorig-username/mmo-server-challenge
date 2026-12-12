@@ -136,10 +136,16 @@ const wiped = (changed) => { if (changed) { paint.wipe(); ctx.scores = null; min
 function think(tick) {
   if (tick < hud.thinkAt) return;
   const s = ctx.self, sc = ctx.scores, t = s.team, f = ctx.forecast, period = Math.floor(tick / HOTSPOT_EVERY);
+  let foeYeti = null, fd = 155; // the nearest enemy Yeti in view, for the director line
+  for (const p of ctx.world.players.values()) {
+    const q = p.s?.at(-1), d = q && p.role === ROLE.YETI && !p.out && p.team !== t ? Math.hypot(q.x - s.x, q.y - s.y) : Infinity;
+    if (d <= fd) { fd = d; foeYeti = { x: q.x, y: q.y, team: p.team }; }
+  }
   hud.think({
     tick, role: s.role, team: t, gift: s.gift, out: s.out, outAt: s.outAt, pickedAt: s.pickedAt, lastPick: s.lastPick, x: s.x, y: s.y,
     ring: ctx.drop, next: f ? f.at(period + 1) : null, pass: f && sc ? passAt(f, period) : null, queen: sc?.queen ?? null, suits: sc?.suits ?? 0,
     volunteer: volunteer(), stocking: sc?.stocking[t] ?? 0, target: sc?.target || '-', crowns: sc?.crowns[t] ?? 0, crownsToWin: hud.targets.crowns,
+    foeYeti, crownsAll: sc?.crowns,
   });
 }
 Object.assign(ctx.handlers, {

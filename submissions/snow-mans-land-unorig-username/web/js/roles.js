@@ -1,19 +1,19 @@
 // Chiller Queen roles and the v2 wire helpers (design section 14, README flags table). Pure, no DOM.
 export const ROLE = { ELF: 0, YETI: 2, QUEEN: 3 };
 export const RULES = { freeze: 60, melt: 200, effect: 80, deliver: 30, pass: 50, stray: 400 };
-export const THREAT = 60; // the bot auto-throw range: an enemy this close who beats you is a threat
+export const THREAT = 60; // the unaimed (bot) throw's reach: an enemy Elf this close to a Yeti is a threat
 const NAMES = { 0: 'Elf', 2: 'Yeti', 3: 'Queen' };
 
 export const roleName = (role) => NAMES[role] || 'Elf';
 // Queen > Elf > Yeti > Queen.
 export const beats = (a, b) => (a === ROLE.QUEEN && b === ROLE.ELF) || (a === ROLE.ELF && b === ROLE.YETI) || (a === ROLE.YETI && b === ROLE.QUEEN);
 
-// How e looks from me ({role, team, out} each), d units apart: 'prey' (I beat them), 'threat' (they beat me, close) or null.
-// Out players can't hit or be hit, and hits only count against another team.
+// How e looks from me ({role, team, out, gift} each), d units apart: 'prey' (I beat them; to a Queen only a carrier in
+// throwing reach), 'threat' (they beat me) or null. Out players can't hit or be hit, and hits only count against another team.
 export function markFor(me, e, d) {
   if (me.out || e.out || me.team === e.team) return null;
-  if (beats(me.role, e.role)) return 'prey';
-  return beats(e.role, me.role) && d <= THREAT ? 'threat' : null;
+  if (beats(me.role, e.role)) return me.role !== ROLE.QUEEN || (e.gift && d <= RULES.effect) ? 'prey' : null;
+  return beats(e.role, me.role) && (e.role !== ROLE.ELF || d <= THREAT) ? 'threat' : null; // Yetis and Queens are scarce: marked anywhere in view
 }
 
 // How e's present or crown reads to me (each {role, team, gift}): to a Queen her team's carriers stand out ('mine') and

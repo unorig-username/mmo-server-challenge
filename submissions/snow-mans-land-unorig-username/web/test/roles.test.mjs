@@ -70,21 +70,27 @@ test("passAt: the server's Yeti Pass (royal.rs on_jump), halfway to the middle o
   assert.ok(repeats >= 5, `the vectors hold repeat rooftops: ${repeats}`);
 });
 
-test('markFor: prey anywhere, threats within 60, enemies only, never the out', () => {
+test('markFor: what can hurt you, and only prey you can take: enemies only, never the out', () => {
   const me = (role, out = false) => ({ role, team: 0, out });
-  const e = (role, team = 1, out = false) => ({ role, team, out });
+  const e = (role, team = 1, out = false, gift = false) => ({ role, team, out, gift });
+  const carrier = e(ROLE.ELF, 1, false, true);
   assert.equal(THREAT, 60);
-  assert.equal(markFor(me(ROLE.QUEEN), e(ROLE.ELF), 500), 'prey');
-  assert.equal(markFor(me(ROLE.ELF), e(ROLE.YETI), 5), 'prey');
-  assert.equal(markFor(me(ROLE.YETI), e(ROLE.QUEEN), 140), 'prey');
-  assert.equal(markFor(me(ROLE.ELF), e(ROLE.QUEEN), 60), 'threat');
-  assert.equal(markFor(me(ROLE.ELF), e(ROLE.QUEEN), 61), null, 'beyond the auto-throw range');
-  assert.equal(markFor(me(ROLE.QUEEN), e(ROLE.YETI), 10), 'threat');
-  assert.equal(markFor(me(ROLE.YETI), e(ROLE.ELF), 30), 'threat');
+  assert.equal(markFor(me(ROLE.QUEEN), carrier, 70), 'prey', 'an enemy carrier within throwing reach');
+  assert.equal(markFor(me(ROLE.QUEEN), carrier, RULES.effect), 'prey', 'reach included');
+  assert.equal(markFor(me(ROLE.QUEEN), carrier, 90), null, 'beyond throwing reach');
+  assert.equal(markFor(me(ROLE.QUEEN), e(ROLE.ELF), 10), null, 'never a non-carrier');
+  assert.equal(markFor(me(ROLE.ELF), e(ROLE.YETI), 140), 'prey', 'an Elf: every enemy Yeti in view');
+  assert.equal(markFor(me(ROLE.YETI), e(ROLE.QUEEN), 140), 'prey', 'a Yeti: every enemy Queen in view');
+  assert.equal(markFor(me(ROLE.QUEEN), e(ROLE.YETI), 150), 'threat', 'an enemy Yeti anywhere in view');
+  assert.equal(markFor(me(ROLE.ELF), e(ROLE.QUEEN), 150), 'threat', 'an enemy Queen anywhere in view');
+  assert.equal(markFor(me(ROLE.YETI), e(ROLE.ELF), 50), 'threat');
+  assert.equal(markFor(me(ROLE.YETI), e(ROLE.ELF), 60), 'threat', 'the auto-throw range included');
+  assert.equal(markFor(me(ROLE.YETI), e(ROLE.ELF), 70), null, 'Elves are many: only within the auto-throw range');
+  assert.equal(markFor(me(ROLE.YETI), carrier, 70), null, 'a carrier too');
   assert.equal(markFor(me(ROLE.ELF), e(ROLE.ELF), 10), null, 'same role');
-  assert.equal(markFor(me(ROLE.QUEEN), e(ROLE.ELF, 0), 10), null, 'own team');
+  assert.equal(markFor(me(ROLE.QUEEN), e(ROLE.ELF, 0, false, true), 10), null, 'own team');
   assert.equal(markFor(me(ROLE.ELF), e(ROLE.QUEEN, 0), 10), null, 'own Queen');
-  assert.equal(markFor(me(ROLE.QUEEN), e(ROLE.ELF, 1, true), 10), null, 'a frozen Elf');
+  assert.equal(markFor(me(ROLE.QUEEN), e(ROLE.ELF, 1, true, true), 10), null, 'a frozen Elf');
   assert.equal(markFor(me(ROLE.YETI), e(ROLE.QUEEN, 1, true), 10), null, 'a melted Queen');
   assert.equal(markFor(me(ROLE.ELF, true), e(ROLE.QUEEN), 10), null, 'you are out');
   assert.equal(markFor(me(ROLE.ELF, true), e(ROLE.YETI), 10), null, 'you are out');
@@ -125,6 +131,15 @@ test('namedIds in a crowd: you, your Queen, nearest prey and threat, and the k n
   assert.deepEqual(nearest, { prey: null, threat: null });
   ids(3); namedIds(me, ents);
   assert.deepEqual(nearest, { prey: null, threat: null }, 'outside a crowd: none');
+});
+
+test('namedIds in a crowd: a Queen names the far Yeti that topples her and rings the carrier in reach, not the near Elf', () => {
+  const me = { id: 1, x: 0, y: 0, role: ROLE.QUEEN, team: 0, out: false };
+  const p = (id, role, x, gift = false) => ({ id, role, team: 1, out: false, gift, x, y: 0 });
+  const ents = [p(10, ROLE.ELF, 30), p(11, ROLE.ELF, 75, true), p(12, ROLE.ELF, 95, true), p(40, ROLE.YETI, 140)];
+  const ids = [...namedIds(me, ents, 0, true)].sort((a, b) => a - b);
+  assert.deepEqual(nearest, { prey: 11, threat: 40 }, 'the carrier at 75 is the prey; the Yeti at 140 the threat');
+  assert.deepEqual(ids, [1, 11, 40], 'both named');
 });
 
 test('inEffectRange: an aim point within RULES.effect (80) of you, edge included', () => {

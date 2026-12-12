@@ -116,7 +116,8 @@ export const tickerKeeps = (e, selfId, near) => e.kind >= 7 || e.id === selfId |
 // ---- what now (spec 14.9): one goal, the director line, the first-orders card. st, your state at a tick:
 // {tick, role, team, gift, out, outAt, pickedAt, lastPick (ticks), x, y, ring {x, y, r}, next, pass, queen ({x, y} or null),
 //  suits, volunteer, stocking, target, crowns, crownsToWin (your team's), held (the director line shown, or null),
-//  wipeIn (ticks to the wipe: the truce in the last 200)}
+//  wipeIn (ticks to the wipe: the truce in the last 200), foeYeti (the nearest enemy Yeti in view {x, y, team}, or null),
+//  crownsAll (every team's crowns)}
 const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 const liftIn = (tick) => JUMP - (tick % JUMP); // ticks to the next drop jump
 // Whether Santa's lift-off at jump tick j loads a sleigh: not in a truce, nor in a round's first 600 ticks (game/rounds.rs).
@@ -133,13 +134,15 @@ const DIRECTOR = [ // in priority order; each gives its line, or null when it do
   (st) => st.wipeIn <= TRUCE && `Truce: Fresh Snowfall in ${fmtClock(st.wipeIn)}`, // nothing scores in the truce
   (st) => st.gift && `Deliver: ${goalFor(st) === 'queen' ? `Queen ${Math.round(dist(st, st.queen) / SPEED)} s away` : "meet your Queen at Santa's ring"}` // as the arrow says
     + ` · melts ${fmtClock(left(st.pickedAt, MELT_TICKS, st.tick))}${st.pass && st.suits === 0 && st.queen && dist(st, st.pass) < dist(st, st.queen) ? ' · Yeti Pass empty' : ''}`,
+  (st) => st.foeYeti && (st.role === ROLE.QUEEN ? `Enemy Yeti ${Math.round(dist(st, st.foeYeti) / SPEED)} s away: it topples you, keep moving`
+    : st.role === ROLE.ELF && !st.gift ? `Splat that Yeti (white ring): +100${st.crownsAll?.[st.foeYeti.team] === st.crownsToWin - 1 ? ' · one topple from winning!' : ''}` : null),
   (st) => st.role === ROLE.ELF && st.lastPick != null && st.tick - st.lastPick < PICK && `Next present in ${fmtClock(st.lastPick + PICK - st.tick)}${st.volunteer ? '' : ' · or press C to be Queen'}`,
   (st) => st.role === ROLE.ELF && !st.volunteer && st.ring && dist(st, st.ring) <= 400 && "Press C: be your team's Queen",
   (st) => (st.role === ROLE.QUEEN ? (st.volunteer ? `Walk into teammates carrying gift boxes: stocking ${st.stocking}/${st.target}` : "Stay near Santa's ring, or press C to keep the crown")
     : st.role === ROLE.YETI ? `Hunt enemy Queens (gold halos): ${st.crowns}/${st.crownsToWin} topples`
       : st.ring && goalFor(st) === 'next' ? "Head for Santa's next rooftop (big arrow)" : "Grab a present in Santa's ring"),
 ];
-// The director line {cond (1-6), at, text}: the first condition that holds wins. A line holds at least 3 s against a less
+// The director line {cond (1-7), at, text}: the first condition that holds wins. A line holds at least 3 s against a less
 // urgent one (a more urgent one shows at once), and keeps its object while its text is unchanged, so it is measured once.
 export function director(st) {
   const h = st.held;
@@ -233,8 +236,9 @@ export function scoreBeats(a, m, targets, names) {
   for (const t of matchPoint(m, targets)) {
     if (a.seen.has(t)) continue;
     a.seen.add(t);
-    const n = m.target - s[t], why = m.crowns[t] === targets.crowns - 1 ? 'one topple' : m.loads[t] === targets.loads - 1 ? 'one sleigh load' : `${n} present${n === 1 ? '' : 's'}`;
-    out.push(say('match', t, 'MATCH POINT!', `${TEAMS[t].name} ${is(t, 'is', 'are')} ${why} from winning`));
+    const n = m.target - s[t], [why, act] = m.crowns[t] === targets.crowns - 1 ? ['one topple', 'Elves, splat their Yeti! Queens, keep moving']
+      : m.loads[t] === targets.loads - 1 ? ['one sleigh load', "out-paint them in Santa's ring before lift-off"] : [`${n} present${n === 1 ? '' : 's'}`, 'Queens, freeze their carriers'];
+    out.push(say('match', t, 'MATCH POINT!', `${TEAMS[t].name} ${is(t, 'is', 'are')} ${why} from winning: ${act}`)); // and how to stop it
   }
   if (lead !== null && lead !== a.lead) {
     if (a.lead !== null && top * 4 >= m.target && m.tick - a.leadAt >= LEAD_GAP) {

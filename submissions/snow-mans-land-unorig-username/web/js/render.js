@@ -166,7 +166,7 @@ function person(g, x, y, k, e, named, flash = false, look = null) {
 }
 
 // Prey: a white ring. Threat: a heavier red ring. In a crowd only your nearest prey and threat keep the ring, the rest
-// get a pip in the same colour (as a Queen most of the crowd is prey, as a Yeti most of it is a threat). Each sits on a
+// get a pip in the same colour (as an Elf every enemy Yeti is prey, as a Yeti most of the crowd is a threat). Each sits on a
 // dark band and is drawn over everyone, so the matchup reads before the team colour, on any team or on snow (no team is
 // white or this red). u: px scale.
 function mark(g, x, y, r, m, u, pip) {
@@ -386,7 +386,8 @@ export function draw(g, s) {
       g.beginPath(); g.arc(X, Y, R * k * (2.6 + 0.3 * pulse), 0, 7);
       g.strokeStyle = INK; g.lineWidth = R * k * 0.6; g.stroke(); g.strokeStyle = TEAMS[e.team & 3].color; g.lineWidth = R * k * 0.35; g.stroke();
     }
-    g.strokeStyle = `rgba(255,200,40,${0.45 + 0.4 * pulse})`; g.lineWidth = Math.max(3, R * k * 0.35);
+    // gold halos are enemy Queens (the Yeti line says so); yours is in your colour
+    g.strokeStyle = me && e.team === me.team ? TEAMS[e.team & 3].color : `rgba(255,200,40,${0.45 + 0.4 * pulse})`; g.lineWidth = Math.max(3, R * k * 0.35);
     g.beginPath(); g.arc(X, Y, R * k * (1.8 + 0.35 * pulse), 0, 7); g.stroke();
   }
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
