@@ -40,7 +40,7 @@ pub struct Stats {
     pub players: AtomicU64,
     pub tx_bytes: AtomicU64,
     pub tx_pkts: AtomicU64,
-    /// Extension frame bytes (0xA0-0xA4) queued on the reliable lane, against `tx_bytes` (all egress).
+    /// Extension frame bytes (0xA0-0xA6) queued on the reliable lane, against `tx_bytes` (all egress).
     pub ext_bytes: AtomicU64,
     pub eagain: AtomicU64,
     pub other_err: AtomicU64,
