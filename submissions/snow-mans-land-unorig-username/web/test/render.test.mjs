@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { nextLabel, placeLabel, fold, draw, nearBox, popAlpha, plateText, CELL, CAP, NAME_GAP, HOLD_MS, OUT_MS } from '../js/render.js';
 import { ROLE, namedIds } from '../js/roles.js';
 import { stubContext } from './canvas-stub.mjs';
+import { TEAMS } from '../js/ui.js';
 
 test('placeLabel: overlapping labels stack by step, clear ones stay put', () => {
   const placed = [];
@@ -242,4 +243,19 @@ test('draw: the lift-off label stays below the team panel', () => {
   assert.deepEqual(at(200, -120).slice(0, 2), [960, 40 * 0.8], 'upper right: clear of the panel, held at the top');
   // at x 569 the bar (90 units each side) clears the panel's 572-unit edge, but this label's half width (147 px) does not
   assert.deepEqual([at(-30, -120)[1], at(-30, -120, 'Santa lifts off 0:20 (no sleigh this time)')[1]], [40 * 0.8, 184 * 0.8], 'a wide label goes under the panel');
+});
+
+test("draw: your team's share of the painted ring, in your colour, right of the share bar", () => {
+  const share = (team, counts) => {
+    const g = stubContext(), me = p(1, 5000, 5000, team), ops = [];
+    g.strokeText = (t) => ops.push(`halo ${t} ${g.strokeStyle}`);
+    draw(g, { w: 1280, h: 800, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5200, y: 5000, r: 200 }, next: null, overlays: [], ring: { share: counts, label: lab('Santa lifts off 0:08') } });
+    const lx = g.rec.at[g.rec.texts.indexOf('Santa lifts off 0:08')][0], i = g.rec.texts.findIndex((t) => t.endsWith('%'));
+    return i < 0 ? null : { text: g.rec.texts[i], right: g.rec.at[i][0] >= lx + 90 * 0.8, color: g.rec.at[i][3], halo: ops.includes(`halo ${g.rec.texts[i]} #fff`) };
+  };
+  assert.deepEqual(share(3, [25, 31, 18, 26]), { text: '26%', right: true, color: TEAMS[3].color, halo: true }, 'as the rush line rounds it');
+  assert.deepEqual(share(1, [0, 0, 0, 0]).text, '0%', 'all snow');
+  const g = stubContext();
+  draw(g, { w: 1280, h: 800, cam: [5000, 5000], time: 1000, self: null, ents: [], drop: { x: 5200, y: 5000, r: 200 }, next: null, overlays: [], ring: { share: [1, 0, 0, 0], label: lab('Santa lifts off 0:08') } });
+  assert.ok(!g.rec.texts.some((t) => t.endsWith('%')), 'no team, no share');
 });

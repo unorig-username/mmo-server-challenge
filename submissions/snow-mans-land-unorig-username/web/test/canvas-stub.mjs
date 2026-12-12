@@ -1,13 +1,13 @@
 // A Canvas2D context that draws nothing: it records fillText calls, every globalAlpha set, and (unless ops is false, as
 // in the bench) each fill ('fill <style>') and stroke ('stroke <style> <lineWidth>') in ops and each fillText's
-// [x, y, font] in at, for render tests and the bench.
+// [x, y, font, fillStyle] in at, for render tests and the bench.
 export function stubContext(ops = true) {
   const props = {}, rec = { texts: [], at: [], alphas: [], ops: [] };
   const fns = {
     createRadialGradient: () => ({ addColorStop() {} }), measureText: (t) => ({ width: 7 * t.length }), fillText: (t) => rec.texts.push(t),
   };
   if (ops) Object.assign(fns, { fill: () => rec.ops.push(`fill ${props.fillStyle}`), stroke: () => rec.ops.push(`stroke ${props.strokeStyle} ${props.lineWidth}`),
-    fillText: (t, x, y) => { rec.texts.push(t); rec.at.push([x, y, props.font]); } });
+    fillText: (t, x, y) => { rec.texts.push(t); rec.at.push([x, y, props.font, props.fillStyle]); } });
   const g = new Proxy(props, {
     get: (o, k) => (k === 'rec' ? rec : k in fns ? fns[k] : k in o ? o[k] : () => {}),
     set: (o, k, v) => { if (k === 'globalAlpha') rec.alphas.push(v); o[k] = v; return true; },

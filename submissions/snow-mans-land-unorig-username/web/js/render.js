@@ -220,10 +220,13 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   g.restore();
 }
 
+// Team t's share of Santa's painted ring cells (share: cells by team), in whole percent; 0 with none painted.
+export const ringPct = (share, t) => { const sum = share.reduce((a, b) => a + b, 0); return sum ? Math.round((100 * share[t]) / sum) : 0; };
 // The lift-off label ("Santa lifts off m:ss", plus "(no sleigh this time)" when the lift loads none; built in hud.js, and
 // measured again only when its text changes) and the 4-team paint share bar above the drop ring (X, Y, Rp in px), held on
 // screen and below hud.js's team panel (16 + 144 units tall, 556 wide); at the top centre when the ring is off screen.
-function ringLabel(g, w, h, X, Y, Rp, fu, ring) {
+// team: yours, whose share shows right of the bar in your colour, or null.
+function ringLabel(g, w, h, X, Y, Rp, fu, ring, team) {
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), vis = Math.hypot(X - clamp(X, 0, w), Y - clamp(Y, 0, h)) < Rp, lab = ring.label;
   g.font = `700 ${Math.round(18 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#12202b';
   if (lab.k !== fu) { lab.k = fu; lab.w = g.measureText(lab.text).width; }
@@ -236,6 +239,11 @@ function ringLabel(g, w, h, X, Y, Rp, fu, ring) {
   let at = bx;
   ring.share.forEach((n, i) => { if (sum) { g.fillStyle = TEAMS[i].color; g.fillRect(at, by, (n / sum) * bw, bh); at += (n / sum) * bw; } });
   g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.strokeRect(bx, by, bw, bh);
+  if (team == null) return;
+  const pct = `${ringPct(ring.share, team & 3)}%`;
+  g.font = `800 ${Math.round(14 * fu)}px system-ui, sans-serif`; g.textAlign = 'left'; g.lineJoin = 'round';
+  g.lineWidth = 3 * fu; g.strokeStyle = '#fff'; g.strokeText(pct, bx + bw + 6 * fu, by + bh);
+  g.fillStyle = TEAMS[team & 3].color; g.fillText(pct, bx + bw + 6 * fu, by + bh);
 }
 
 // The label on Santa's next ring when it is on screen: a repeat rooftop is the one the current ring is on.
@@ -404,6 +412,6 @@ export function draw(g, s) {
   if (s.pass && lab.pass && far(s.pass, FOG_NEAR) && shows(s.pass, 'pass')) arrow(g, w, h, sx(s.pass.x), sy(s.pass.y), PASS_COLOR, lab.pass, placed, false, s.time);
   // her halo shows over the fog out to FOG_FAR, the arrow takes over past it
   if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR) && shows(s.queen, 'queen')) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
-  if (s.drop && s.ring?.label) ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, fu, s.ring);
+  if (s.drop && s.ring?.label) ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, fu, s.ring, s.self?.team);
   for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next, placed, you });
 }

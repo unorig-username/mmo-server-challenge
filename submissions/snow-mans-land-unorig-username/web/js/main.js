@@ -20,6 +20,7 @@ import { pingKind, addPing, drawPings, pingReady, WAIT_MS } from './pings.js';
 import { plateText, popAlpha } from './render.js';
 
 const TICK_MS = 50, HOTSPOT_EVERY = 1200, DIRS = 64, MAX_CATCHUP = 200;
+const AHEAD = RULES.effect - 1; // a throw without the mouse lands this far along your last heading: AIM rounds to whole units, and 80 on a diagonal rounds to 80.6, out of hit range
 
 export const ctx = {
   net: null, world: new World(), predictor: null, forecast: null,
@@ -145,7 +146,7 @@ function think(tick) {
     tick, role: s.role, team: t, gift: s.gift, out: s.out, outAt: s.outAt, pickedAt: s.pickedAt, lastPick: s.lastPick, x: s.x, y: s.y,
     ring: ctx.drop, next: f ? f.at(period + 1) : null, pass: f && sc ? passAt(f, period) : null, queen: sc?.queen ?? null, suits: sc?.suits ?? 0,
     volunteer: volunteer(), stocking: sc?.stocking[t] ?? 0, target: sc?.target || '-', crowns: sc?.crowns[t] ?? 0, crownsToWin: hud.targets.crowns,
-    foeYeti, crownsAll: sc?.crowns,
+    foeYeti, crownsAll: sc?.crowns, share,
   });
 }
 Object.assign(ctx.handlers, {
@@ -241,7 +242,7 @@ ctx.overlays.push((g, v) => {
     g.globalAlpha = 1; g.setLineDash(near ? [] : [5, 5]);
     g.strokeStyle = cd || !near ? 'rgba(18,32,43,0.5)' : '#12202b'; g.lineWidth = 3;
     g.beginPath(); g.arc(mouse[0], mouse[1], 16, 0, 7); g.stroke(); g.setLineDash([]);
-    if (!near) { g.font = `600 ${Math.round(12 * Math.max(0.8, v.h / 1080))}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = 'rgba(18,32,43,0.7)'; g.fillText('too far', mouse[0], mouse[1] + 32); }
+    if (!near) { g.font = `600 ${Math.round(12 * Math.max(0.8, v.h / 1080))}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = 'rgba(18,32,43,0.7)'; g.fillText('paints only', mouse[0], mouse[1] + 32); }
     if (cd) { g.strokeStyle = '#e0a800'; g.lineWidth = 5; g.beginPath(); g.arc(mouse[0], mouse[1], 16, -Math.PI / 2, -Math.PI / 2 + cd * 2 * Math.PI); g.stroke(); }
   }
   hud.draw(g, v, { tick: estTick(), time: now, paint: paintCv, self: ctx.predictor ? ctx.self : null, next: v.next, drop: ctx.drop });
@@ -271,7 +272,7 @@ addEventListener('keydown', (e) => { // M: sound off or on
   if (e.key.toLowerCase() === 'm' && !e.repeat && !typing(e)) toast(mute() ? 'Sound off (M)' : 'Sound on (M)', 1500);
 });
 
-let seq = 0, sentDir = -1, localTick = 0, lastTickAt = 0, disp = null, firstSnowmanShown = false;
+let seq = 0, sentDir = -1, lastDir = 0, localTick = 0, lastTickAt = 0, disp = null, firstSnowmanShown = false;
 let frameNo = 0, share = [0, 0, 0, 0]; // the ring share scans ~200 cells: every 10th frame is enough
 // Leaving the window lets go of every key and a held throw, and stops you now: a hidden tab gets no frames, so pumpTicks
 // would not send the stop, and the server keeps the last MOVE until you come back.
@@ -355,6 +356,7 @@ function pumpTicks(now) {
         ctx.net.send(enc.move(++seq, vx, vy));
         ctx.predictor.move(seq, vx, vy);
         sentDir = d;
+        if (d >= 0) lastDir = d; // where Space throws before the mouse moves
       }
     }
     ctx.predictor.tick();
@@ -382,9 +384,9 @@ function frame(now) {
     s.snowman = isSnowman(s.e, localTick);
     if (s.snowman && !firstSnowmanShown) { firstSnowmanShown = true; toast("You're a snowman. Move to thaw."); }
   }
-  if (ctx.predictor && mouse) { // the cursor in world units, then auto-throw while held (throwAt checks the cooldown)
-    const k = pxPerUnit(canvas.height);
-    aimWorld = [s.x + (mouse[0] - canvas.width / 2) / k, s.y + (mouse[1] - canvas.height / 2) / k];
+  if (ctx.predictor && (mouse || holding)) { // the cursor in world units (else ahead of you), then auto-throw while held (throwAt checks the cooldown)
+    const k = pxPerUnit(canvas.height), [ux, uy] = dirVec(lastDir);
+    aimWorld = mouse ? [s.x + (mouse[0] - canvas.width / 2) / k, s.y + (mouse[1] - canvas.height / 2) / k] : [s.x + ux * AHEAD, s.y + uy * AHEAD];
     if (holding && throws.throwAt(aimWorld[0], aimWorld[1]) && !s.out) { // your arc and whoosh at once; the server's throw adopts the arc
       const to = landing([s.x, s.y], 0, aimWorld);
       throws.guess({ from: [s.x, s.y], to, team: s.team }, now);

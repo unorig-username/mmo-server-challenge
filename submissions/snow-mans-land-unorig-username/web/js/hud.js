@@ -9,7 +9,7 @@ import { TEAMS } from './ui.js';
 import { TIER_NAMES } from './throws.js';
 import { ROLE, beats, roleName, sameRoof, refillIn, PASS_REFILL_AT } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
-import { plateText, popAlpha, HOLD_MS, OUT_MS } from './render.js';
+import { plateText, popAlpha, ringPct, HOLD_MS, OUT_MS } from './render.js';
 
 const TRUCE = 200, ROUND_CAP = 6000, NO_LOAD = 600, POP_MS = HOLD_MS + OUT_MS; // rules: the last 200 ticks of a round; a round with no win; no sleigh in a round's first 600 ticks
 const JUMP = 1200, PICK = 200, FROZEN = 60, MELTED = 200, SPEED = 100; // rules (ticks): drop jumps, pickups, out timers; walking speed in units/s
@@ -118,7 +118,7 @@ export const tickerKeeps = (e, selfId, near) => e.kind >= 7 || e.id === selfId |
 // {tick, role, team, gift, out, outAt, pickedAt, lastPick (ticks), x, y, ring {x, y, r}, next, pass, queen ({x, y} or null),
 //  suits, volunteer, stocking, target, crowns, crownsToWin (your team's), held (the director line shown, or null),
 //  wipeIn (ticks to the wipe: the truce in the last 200), foeYeti (the nearest enemy Yeti in view {x, y, team}, or null),
-//  crownsAll (every team's crowns)}
+//  crownsAll (every team's crowns), share (painted cells in Santa's ring by team), start and end (the round's, as Hud's)}
 const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 const liftIn = (tick) => JUMP - (tick % JUMP); // ticks to the next drop jump
 // Whether Santa's lift-off at jump tick j loads a sleigh: not in a truce, nor in a round's first 600 ticks (game/rounds.rs).
@@ -130,6 +130,13 @@ export function goalFor(st) {
   return st.role === ROLE.ELF && !st.gift && st.next && dist(st, st.ring) / SPEED > liftIn(st.tick) / 20 && !sameRoof(st.ring, st.next) ? 'next' : 'ring';
 }
 const left = (at, n, tick) => Math.max(0, (at ?? tick) + n - tick);
+// The lift-off rush: your team's share of Santa's painted ring against the best rival's, `left` ticks before he lifts
+// off. You lead only on more cells: a tie loads no sleigh.
+export function rushText(share, team, left) {
+  const t = team & 3, rival = [0, 1, 2, 3].filter((i) => i !== t).reduce((a, i) => (share[i] > share[a] ? i : a)), mine = ringPct(share, t), theirs = ringPct(share, rival);
+  return share[t] > share[rival] ? `Lift-off ${fmtClock(left)}: you lead Santa's ring ${mine}% to ${theirs}%, keep splatting`
+    : `Lift-off ${fmtClock(left)}: splat Santa's ring! ${short(t)} ${mine}% vs ${short(rival)} ${theirs}%`;
+}
 // The carrier line's other use of a present, when the Yeti Pass is at most twice as far as her Queen (or the ring): too
 // late (the round wipes within the walk plus 20 s), a suit, or when the empty pass refills.
 function passOption(st) {
@@ -146,13 +153,16 @@ const DIRECTOR = [ // in priority order; each gives its line, or null when it do
     + ` · melts ${fmtClock(left(st.pickedAt, MELT_TICKS, st.tick))}${passOption(st)}`,
   (st) => st.foeYeti && (st.role === ROLE.QUEEN ? `Enemy Yeti ${Math.round(dist(st, st.foeYeti) / SPEED)} s away: it topples you, keep moving`
     : st.role === ROLE.ELF && !st.gift ? `Splat that Yeti (white ring): +100${st.crownsAll?.[st.foeYeti.team] === st.crownsToWin - 1 ? ' · one topple from winning!' : ''}` : null),
+  (st) => st.role === ROLE.ELF && !st.gift && st.share && st.ring && liftIn(st.tick) <= 200 && liftLoads(st.tick + liftIn(st.tick), st.start, st.end)
+    && dist(st, st.ring) <= st.ring.r + 120 && rushText(st.share, st.team, liftIn(st.tick)), // the last 10 s before a lift-off that loads a sleigh
   (st) => st.role === ROLE.ELF && st.lastPick != null && st.tick - st.lastPick < PICK && `Next present in ${fmtClock(st.lastPick + PICK - st.tick)}${st.volunteer ? '' : ' · or press C to be Queen'}`,
   (st) => st.role === ROLE.ELF && !st.volunteer && st.ring && dist(st, st.ring) <= 400 && "Press C: be your team's Queen",
+  (st) => st.role === ROLE.ELF && !st.gift && st.ring && dist(st, st[goalFor(st)] ?? st.ring) / SPEED > 20 && `Hold Space as you walk: your splats paint snow for ${mid(st.team)}`,
   (st) => (st.role === ROLE.QUEEN ? (st.volunteer ? `Walk into teammates carrying gift boxes: stocking ${st.stocking}/${st.target}` : "Stay near Santa's ring, or press C to keep the crown")
     : st.role === ROLE.YETI ? `Hunt enemy Queens (gold halos): ${st.crowns}/${st.crownsToWin} topples`
       : st.ring && goalFor(st) === 'next' ? "Head for Santa's next rooftop (big arrow)" : "Grab a present in Santa's ring"),
 ];
-// The director line {cond (1-7), at, text}: the first condition that holds wins. A line holds at least 3 s against a less
+// The director line {cond (1-9), at, text}: the first condition that holds wins. A line holds at least 3 s against a less
 // urgent one (a more urgent one shows at once), and keeps its object while its text is unchanged, so it is measured once.
 export function director(st) {
   const h = st.held;
@@ -377,7 +387,7 @@ export class Hud {
       ? keep(a.pass, `Yeti Pass: ${secs(st.pass)} s`) : null;
     a.queen = st.role === ROLE.ELF && st.queen ? keep(a.queen, `Your Queen: ${secs(st.queen)} s`) : null; // a Queen's own SCORES position is up to 2 s old
     this.lift = keep(this.lift, `Santa lifts off ${fmtClock(lift)}${liftLoads(t + lift, this.start, this.end) ? '' : ' (no sleigh this time)'}`);
-    this.line = director({ ...st, held: this.line, wipeIn: this.end - t });
+    this.line = director({ ...st, held: this.line, wipeIn: this.end - t, start: this.start, end: this.end });
     this.badge = keep(this.badge, badgeText(st.role, st.team, st.out));
     const b = banner(t, this);
     this.put('banner', b && { pri: 3, end: this.end, lines: bannerText(b, this.end - t, b.id ? this.names(b.id) : ''), color: b.team === undefined ? INK : TEAMS[b.team].color });
