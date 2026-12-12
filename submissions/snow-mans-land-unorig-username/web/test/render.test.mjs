@@ -82,6 +82,14 @@ test('draw: over 60 on screen is a crowd until under 50: names thin and all prey
   }
 });
 
+test('draw: in a crowd only you keep the snow cap; outside one every idle player shows it', () => {
+  const CAP_OP = /^stroke #8fa6b5 /, me = { ...p(1, 4840, 5000, 0), snowman: true };
+  const idle = (n) => Array.from({ length: n }, (_, i) => ({ ...p(100 + i, 4905 + (i % 10) * 20, 4935 + Math.floor(i / 10) * 20, 1 + (i % 3)), snowman: true }));
+  for (const [n, caps] of [[49, 50], [61, 1]]) assert.equal(count(frame(me, idle(n)).ops, CAP_OP), caps, `${n} idle on screen`);
+  assert.equal(count(frame({ ...me, snowman: false }, idle(61)).ops, CAP_OP), 0, 'nobody else\'s in a crowd');
+  assert.equal(count(frame(me, idle(49)).ops, CAP_OP), 50, 'under 50 the crowd is over: every cap is back');
+});
+
 test('draw: as a Yeti in a packed crowd only the nearest threat keeps the red ring, the rest pip and fold; Queens never fold', () => {
   const me = p(1, 5001, 5002, 0, ROLE.YETI), ents = [];
   for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4960 + (i % 20) * 4, 4960 + Math.floor(i / 20) * 4, 1 + (i % 3))); // all threats

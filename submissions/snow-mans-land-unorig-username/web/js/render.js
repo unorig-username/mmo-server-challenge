@@ -41,7 +41,7 @@ export const nearBox = (a, x0, y0, x1, y1, gap) => x0 < a.x1 + gap && a.x0 - gap
 // Per-frame buffers, reused so draw's own code allocates nothing per player (sort's work array aside).
 const order = [], marks = [], looks = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
 const nameT = [], nameX = [], nameY = []; // this frame's names (text, x, baseline), drawn over everyone after the sprites
-let crowd = false;
+let crowd = false, meRef = null; // meRef: this frame's you, for person()
 let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, sumX = new Float64Array(0), sumY = sumX;
 const F = { hide: new Uint8Array(0), nb: 0, bx: sumX, by: sumX, bn: ci };
 
@@ -140,7 +140,7 @@ function person(g, x, y, k, e, named, flash = false, look = null) {
     }
     if (e.role === ROLE.QUEEN) top = crown(g, x, top, r);
     else if (e.role !== ROLE.YETI) top = hat(g, x, top, r, team);
-    if (e.snowman) { // idle: a snow cap on the usual look (a full snowman was 2.6x tall and walled off the ring)
+    if (e.snowman && (!crowd || e === meRef)) { // idle: a snow cap on the usual look (a full snowman was 2.6x tall and walled off the ring); in a crowd only yours
       g.fillStyle = '#fff'; g.strokeStyle = '#8fa6b5';
       g.beginPath(); g.ellipse(x, top, r * 0.75, r * 0.32, 0, 0, 7); g.fill(); g.stroke();
       top -= r * 0.32;
@@ -246,6 +246,7 @@ export const nextLabel = (drop, next) => (sameRoof(drop, next) ? 'Santa lands he
 //     goal: 'ring' | 'next' | 'queen' | null, labels: {ring, next, pass, queen} (arrow labels {text, k, w} or null)}
 export function draw(g, s) {
   const { w, h } = s, k = PX_PER_UNIT * (h / 1080), [cx, cy] = s.cam, fu = Math.max(0.8, h / 1080); // fu: font scale as in hud.js
+  meRef = s.self;
   const sx = (x) => w / 2 + (x - cx) * k, sy = (y) => h / 2 + (y - cy) * k;
   g.fillStyle = '#58626b'; g.fillRect(0, 0, w, h); // beyond the world edge
   g.fillStyle = '#eef4f8';

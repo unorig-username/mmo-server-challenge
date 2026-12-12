@@ -52,7 +52,7 @@ export class Throws {
   // Your throw's arc from the key press (e: {from, to, team}; tier 0 until RESULT), before the server shows it. A newer
   // guess replaces it. It goes on a REJECT (reject()), or after GUESS_MS unconfirmed: a throw that lands while you are
   // out shows nothing.
-  guess(e, t) { this.reject(); this.pending = this.addFx({ ...e, tier: 0, guessed: true }, t); }
+  guess(e, t) { this.reject(); this.pending = this.addFx({ ...e, tier: 0, guessed: true, own: true }, t); }
   reject() { this.fx = this.fx.filter((f) => f !== this.pending); this.pending = null; }
   // Your throw as the server showed it: the guess, adopted with the real landing and tier (its ball keeps its start so it
   // never jumps, and its splat starts now if the ball already landed), else a new arc. Returns the arc.
@@ -70,7 +70,7 @@ export class Throws {
     this.onFire({ id, team: flags & 3, tier, octant: (flags >> 5) & 7, tick });
   }
   onLeave(ids) { for (const id of ids) this.held.delete(id); }
-  // t: performance.now() ms. e: {from, to, team, tier, name}
+  // t: performance.now() ms. e: {from, to, team, tier, name, own (your throw)}
   addFx(e, t) {
     const f = { ...e, t };
     this.fx.push(f);
@@ -85,7 +85,7 @@ export class Throws {
         const x = v.sx(e.from[0] + (e.to[0] - e.from[0]) * u), y = v.sy(e.from[1] + (e.to[1] - e.from[1]) * u) - Math.sin(u * Math.PI) * 30 * v.k;
         g.fillStyle = '#fff'; g.strokeStyle = col; g.lineWidth = 3;
         g.beginPath(); g.arc(x, y, (3 + e.tier) * v.k * 0.6, 0, 7); g.fill(); g.stroke();
-      } else {
+      } else if (e.own || e.tier >= 5) { // a crowd's small splats only paint: a ring or plate is yours or a real event
         const a = 1 - (time - e.t - FLIGHT_MS) / FADE_MS, r = SPLAT_R[e.tier - 1] * 25 * v.k;
         g.globalAlpha = Math.max(0, a); g.strokeStyle = col; g.lineWidth = 3;
         g.beginPath(); g.arc(v.sx(e.to[0]), v.sy(e.to[1]), r, 0, 7); g.stroke();

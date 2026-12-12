@@ -3,14 +3,15 @@
 // ring and a short line in the pinger's team colour (main.js plays its tone), or as a small marker on the screen's edge
 // when the spot is off screen. All but drawPings is pure: pings.test.mjs runs it in Node.
 import { TEAMS } from './ui.js';
-import { placeLabel } from './render.js';
+import { placeLabel, HOLD_MS, OUT_MS } from './render.js';
 
 export const PINGS = ['', 'Queen here!', 'Yeti incoming!', 'Got a present!', 'Help!']; // by kind
 export const RING_MS = 900, PING_MS = 3000, KEEP = 8, EDGE = 24; // the ring's growth, how long a ping shows, at most this many, edge inset (px at 1080p)
 
 // The server takes one ping per player every PING_EVERY ticks (2 s). The browser mirrors it from your last sent ping
 // (tick `at`, an estimate of the server's) so a press inside it can say "wait" at once; the server stays the judge.
-export const PING_EVERY = 40, WAIT_MS = 600;
+// The wait plate holds and fades like a pop-up.
+export const PING_EVERY = 40, WAIT_MS = HOLD_MS + OUT_MS;
 export const pingReady = (at, tick) => !(tick - at < PING_EVERY);
 // The kind for a KeyboardEvent code: the 1-4 keys (by position, so any layout), else 0.
 export const pingKind = (code) => (/^(Digit|Numpad)[1-4]$/.test(code) ? +code.at(-1) : 0);

@@ -17,7 +17,7 @@ import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, SPIRIT_M
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
 import { Reconnect } from './reconnect.js';
 import { pingKind, addPing, drawPings, pingReady, WAIT_MS } from './pings.js';
-import { plateText } from './render.js';
+import { plateText, popAlpha } from './render.js';
 
 const TICK_MS = 50, HOTSPOT_EVERY = 1200, DIRS = 64, MAX_CATCHUP = 200;
 
@@ -120,10 +120,11 @@ const throws = new Throws({
     const to = landing(from, e.octant, aim), now = performance.now();
     if (isSelf) landed(e.tick, e.tier, from, to, !!aim);
     paint.splat(to[0], to[1], SPLAT_R[e.tier - 1], e.team, e.tick);
-    const fx = { from, to, team: e.team, tier: e.tier, name: ctx.world.players.get(e.id)?.name }, f = isSelf ? throws.confirm(fx, now) : throws.addFx(fx, now);
+    const fx = { from, to, team: e.team, tier: e.tier, name: ctx.world.players.get(e.id)?.name, own: isSelf }, f = isSelf ? throws.confirm(fx, now) : throws.addFx(fx, now);
     const vol = loud(to[0], to[1]);
-    if (!f.guessed) sound('throw', vol * 0.6, isSelf); // a guess played it at the key press
-    setTimeout(() => sound(e.tier >= 5 ? 'avalanche' : 'splat', vol, isSelf), Math.max(0, f.t + FLIGHT_MS - now)); // as its ball lands
+    // others' whooshes and small splats are crowd noise: you hear your own throw, and anyone's Boulder and up as it lands
+    if (!f.guessed && isSelf) sound('throw', vol * 0.6, true); // a guess played it at the key press
+    if (isSelf || e.tier >= 4) setTimeout(() => sound(e.tier >= 5 ? 'avalanche' : 'splat', vol, isSelf), Math.max(0, f.t + FLIGHT_MS - now));
     if (e.tier === 6 && vol > 0.3) kick(sh, 'topple', now);
   },
 });
@@ -219,10 +220,10 @@ ctx.overlays.push((g, v) => {
   const now = performance.now();
   throws.draw(g, v, now, TEAMS.map((t) => t.color));
   drawPings(g, v, pings, now);
-  if (now - waitAt < WAIT_MS && ctx.predictor) { // a greyed "wait" under your feet: a ping pressed inside its cooldown
+  if (now - waitAt < WAIT_MS && ctx.predictor) { // "wait" on an ink plate under your feet: a ping pressed inside its cooldown
     const u = Math.max(0.8, v.h / 1080);
-    g.globalAlpha = 1 - (now - waitAt) / WAIT_MS;
-    plateText(g, 'wait', v.sx(ctx.self.x), v.sy(ctx.self.y) + 13 * v.k + 16 * u, 14 * u, u, '#7d8b96', '#fff');
+    g.globalAlpha = popAlpha(now - waitAt);
+    plateText(g, 'wait', v.sx(ctx.self.x), v.sy(ctx.self.y) + 13 * v.k + 16 * u, 14 * u, u);
     g.globalAlpha = 1;
   }
   drawSpirits(g, v, spirits, now);
