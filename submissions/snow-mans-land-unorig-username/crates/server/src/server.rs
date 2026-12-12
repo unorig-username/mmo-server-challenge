@@ -276,6 +276,7 @@ fn entropy() -> u64 {
 
 fn worker(w: usize, sh: &Shared, socks: Vec<UdpSocket>, rows: &mut [u64], wpr: usize) {
     net::pin_current(w);
+    sh.stats.register_worker(w);
     // SAFETY: prctl with an integer argument has no memory effects; failure only means coarser sleeps.
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, 1 as libc::c_ulong) };
     let mut net = Net::new(socks);
@@ -313,7 +314,7 @@ fn worker(w: usize, sh: &Shared, socks: Vec<UdpSocket>, rows: &mut [u64], wpr: u
             let (g, sess) = unsafe { (sh.game.get(), sh.sessions[w].get_mut()) };
             tick::send(&mut net, g, sess, rows, wpr, w, tick, &mut send, &sh.stats)
         };
-        sh.stats.send_phase(tick, tick::now_ns() - t, late, &sp);
+        sh.stats.send_phase(w, tick, tick::now_ns() - t, late, &sp);
         tick += 1;
     }
 }
