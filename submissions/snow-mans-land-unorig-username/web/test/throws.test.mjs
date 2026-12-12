@@ -127,3 +127,9 @@ test('draw: a tier label sits on a plate edged in the team colour, full for 1.2 
   t.draw(stubContext(), v, FLIGHT_MS + 1600, colors);
   assert.equal(t.fx.length, 0, 'gone');
 });
+
+test('throwAt keeps the aim as an offset from you, as the server lands it', () => {
+  const t = new Throws({ send() {}, now: () => 50, pos: () => [400, 400] });
+  t.throwAt(470, 360);
+  assert.deepEqual(t.lastAim, { dx: 70, dy: -40, t: 50 });
+});

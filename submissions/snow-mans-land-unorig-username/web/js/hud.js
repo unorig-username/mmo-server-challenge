@@ -42,7 +42,7 @@ export function banner(tick, h) {
 // A banner's [big, small] lines; left: ticks to the wipe; who: the name of the player who sealed it, or ''.
 export function bannerText(b, left, who) {
   const won = b.team === undefined ? '' : `${TEAMS[b.team].name} win by ${PATHS[b.path]}`;
-  if (b.path < 3) return [`${won}${who ? `, sealed by ${who}` : ''} · Fresh Snowfall in ${fmtClock(left)}`, '']; // the celebration
+  if (b.path < 3) return [`${won}!`, `${who ? `Sealed by ${who} · ` : ''}Fresh Snowfall in ${fmtClock(left)}`]; // the celebration
   if (won) return [`${won}!`, `Christmas Truce: scores are frozen. Fresh Snowfall in ${fmtClock(left)}.`]; // Snow Day's frozen leader
   return ['Christmas Truce', `Scores are frozen. Fresh Snowfall in ${fmtClock(left)}.`]; // a tie
 }
@@ -56,7 +56,7 @@ export function matchPoint(s, targets) {
 // melted: a present you lost as an Elf melted (meltedBy), so it was not delivered.
 export function selfPopups(p, c, far = false, melted = false) {
   if (!p) return [];
-  if (c.out) return p.out ? [] : [c.role === ROLE.QUEEN ? 'Melted! 10s' : 'Frozen 3s'];
+  if (c.out) return p.out ? [] : [c.role === ROLE.QUEEN ? 'Melted! 10s' : p.gift ? 'Frozen 3s · present dropped' : 'Frozen 3s'];
   if (p.out) return []; // thawing
   if (c.role === ROLE.YETI && p.role !== ROLE.YETI) return ["Suit up! You're a Yeti"];
   if (c.role === ROLE.QUEEN && p.role !== ROLE.QUEEN) return ["Crowned! You're the Queen"];
@@ -92,9 +92,12 @@ export function eventText(e, names) {
   return `${who} triggered ${(TIER_NAMES[e.kind - 1] || 'a throw').toUpperCase()}!`;
 }
 
-// Hit labels over your victims (spec 14.9 hit-confirm): a pop from 1.4x to 1x in 180 ms, then a 20-px rise and fade over 900 ms.
+// Hit labels over your victims (spec 14.9 hit-confirm): a pop from 1.4x to 1x in 180 ms, a hold (1.5 s for TOPPLED, so a
+// topple is never missed), then a 20-px rise and fade over 900 ms.
 const LABELS = 8, POP_IN = 180, POP_OUT = 900;
-const LABEL = { freeze: ['FROZEN', 'FROZE', '#6cc4ff', 22], wrap: ['WRAPPED', 'WRAPPED', null, 22], topple: ['TOPPLED', 'TOPPLED', '#ffd23f', 32] }; // one hit, merged, colour (null: your team's), px
+const LABEL = { freeze: ['FROZEN', 'FROZE', '#6cc4ff', 22, 0], wrap: ['WRAPPED', 'WRAPPED', null, 22, 0], topple: ['TOPPLED', 'TOPPLED', '#ffd23f', 32, 1500] }; // one hit, merged, colour (null: your team's), px, hold ms
+// A label's opacity t ms after its pop starts: 0 once it has faded.
+export const labelAlpha = (kind, t) => Math.max(0, 1 - Math.max(0, (t - POP_IN - LABEL[kind][4]) / POP_OUT));
 const easeOutBack = (t) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2;
 // One confirmed hit h {kind, merit, x, y} into labels: hits with the same key (your landing's tick) merge into one label
 // and restart its pop; at most 8 live, the oldest dropped.
@@ -159,6 +162,9 @@ export const calloutText = (d, lift) => `Santa's next rooftop: ${Math.round(d).t
 // the server ignores a player who is out. A conscript Queen's CROWN makes her a volunteer.
 export const crownRefusal = (role, volunteer, out) =>
   volunteer ? (role === ROLE.QUEEN ? "You're already the Queen" : 'Your crown is taken by a volunteer') : out ? 'Thaw out first' : null;
+// Whether a volunteer holds your team's crown: the SCORES bit (scVol, from SCORES tick scTick), or you, a Queen whose C
+// went at tick crownAt, after that SCORES (the next one shows the bit up to 40 ticks later).
+export const isVolunteer = (scVol, role, crownAt, scTick) => scVol || (role === ROLE.QUEEN && crownAt > scTick);
 // The shared top-centre slot shows one item {kind, pri, end (tick)} at a time: the highest priority still live.
 export function slotTop(items, tick) {
   let top = null;
@@ -293,6 +299,7 @@ export class Hud {
     }
     this.ticker = this.ticker.slice(-6);
     this.pa.push(scoreBeats(this.pa, m, this.targets, this.names), m.tick);
+    this.thinkAt = -Infinity; // the next TICK_END thinks again: the banner, director line and badge agree with the pips
     return fresh;
   }
   // ROUND_BOARD names the round; tick: the newest tick the frame can be from. A round past ours means we are at, or
@@ -362,6 +369,7 @@ export class Hud {
     const u = Math.max(0.8, v.h / 1080), tick = o.tick, c = clock(tick, this.end), s = this.s, me = o.self;
     const font = (px, w = 600) => { g.font = `${w} ${Math.round(px * u)}px system-ui, sans-serif`; };
     const text = (str, x, y, color = INK, align = 'left') => { g.fillStyle = color; g.textAlign = align; g.fillText(str, x, y); };
+    const halo = (str, x, y, color, lw) => { g.lineJoin = 'round'; g.lineWidth = lw; g.strokeStyle = '#fff'; g.textAlign = 'center'; g.strokeText(str, x, y); text(str, x, y, color, 'center'); };
     const width = (l, str = l.text) => { if (l.k !== u) { l.k = u; l.w = g.measureText(str).width; } return l.w; }; // once per text and size
     const plate = (x, y, w, h) => { g.fillStyle = 'rgba(255,255,255,0.78)'; g.fillRect(x, y, w, h); };
     const pill = (str, x, y, color) => { font(11, 800); g.fillStyle = color; g.fillRect(x, y - 12 * u, g.measureText(str).width + 10 * u, 16 * u); text(str, x + 5 * u, y, '#fff'); };
@@ -434,18 +442,9 @@ export class Hud {
       });
       g.globalAlpha = 1;
     }
-    // hit labels over your victims, haloed with strokeText (no shadowBlur)
-    for (let i = this.labels.length - 1; i >= 0; i--) if (o.time - this.labels[i].at >= POP_IN + POP_OUT) this.labels.splice(i, 1);
-    for (const l of this.labels) {
-      const t = o.time - l.at, f = Math.max(0, (t - POP_IN) / POP_OUT), [, , col, px] = LABEL[l.kind], str = labelText(l), sc = t < POP_IN ? 1.4 - 0.4 * easeOutBack(t / POP_IN) : 1;
-      g.save(); g.translate(v.sx(l.x), v.sy(l.y) - 24 * v.k - 20 * u * f); g.scale(sc, sc);
-      font(px, 800); g.textAlign = 'center'; g.lineJoin = 'round'; g.globalAlpha = 1 - f;
-      g.lineWidth = 5 * u; g.strokeStyle = '#12202b'; g.strokeText(str, 0, 0);
-      g.fillStyle = col || TEAMS[(me?.team ?? 0) & 3].color; g.fillText(str, 0, 0);
-      g.restore();
-    }
-    // minimap: the paint canvas, enlarged for the territory reveal during the truce (not in your first 10 s)
-    const big = c.truce && tick - this.joinTick >= REVEAL;
+    // minimap: the paint canvas, enlarged for the territory reveal in the Snow Day truce, where the map is the result (not
+    // after an instant win, whose win byte is set, nor in your first 10 s)
+    const big = c.truce && !s?.win && tick - this.joinTick >= REVEAL;
     const ms = big ? Math.min(v.w, v.h) * 0.6 : 150 * u, mx = big ? (v.w - ms) / 2 : v.w - m - ms, my = big ? (v.h - ms) / 2 : v.h - m - ms;
     g.fillStyle = '#eef4f8'; g.fillRect(mx, my, ms, ms);
     g.drawImage(o.paint, mx, my, ms, ms);
@@ -455,15 +454,25 @@ export class Hud {
     const mark = (x, y, col, r) => { g.fillStyle = col; g.beginPath(); g.arc(mx + (x / 10000) * ms, my + (y / 10000) * ms, r * u, 0, 7); g.fill(); };
     if (o.next) mark(o.next.x, o.next.y, '#7a8fa0', 5);
     if (me) mark(me.x, me.y, '#12202b', 4);
+    // hit labels over your victims (and over the minimap), haloed with strokeText (no shadowBlur)
+    for (let i = this.labels.length - 1; i >= 0; i--) if (!labelAlpha(this.labels[i].kind, o.time - this.labels[i].at)) this.labels.splice(i, 1);
+    for (const l of this.labels) {
+      const t = o.time - l.at, a = labelAlpha(l.kind, t), [, , col, px] = LABEL[l.kind], str = labelText(l), sc = t < POP_IN ? 1.4 - 0.4 * easeOutBack(t / POP_IN) : 1;
+      g.save(); g.translate(v.sx(l.x), v.sy(l.y) - 24 * v.k - 20 * u * (1 - a)); g.scale(sc, sc);
+      font(px, 800); g.textAlign = 'center'; g.lineJoin = 'round'; g.globalAlpha = a;
+      g.lineWidth = 5 * u; g.strokeStyle = '#12202b'; g.strokeText(str, 0, 0);
+      g.fillStyle = col || TEAMS[(me?.team ?? 0) & 3].color; g.fillText(str, 0, 0);
+      g.restore();
+    }
     // the top-centre slot, one item at a time: the truce banner (a win's celebration up to the wipe, naming who sealed it,
     // or the frozen result in the Snow Day truce), else the join callout, else the first-orders card
     const top = slotTop(this.slot, tick);
     if (top?.kind === 'banner') {
       const [big, sub] = top.lines;
-      font(40, 800); const fit = Math.min(1, (v.w * 0.94) / width(top, big)); // the celebration line is long
+      font(40, 800); const fit = Math.min(1, (v.w * 0.94) / width(top, big)); // a narrow window
       if (fit < 1) font(40 * fit, 800);
-      text(big, v.w / 2, v.h * 0.16, top.color, 'center');
-      if (sub) { font(18); text(sub, v.w / 2, v.h * 0.16 + 32 * u, INK, 'center'); }
+      halo(big, v.w / 2, v.h * 0.16, top.color, 6 * u); // white halos, as the announcer's, so amber reads on pale snow
+      if (sub) { font(18); halo(sub, v.w / 2, v.h * 0.16 + 32 * u, INK, 4 * u); }
     } else if (top) { // a white plate at (w/2, 0.30h): line 1 at 28 px with your team's chip, line 2 at 18 px
       const [l1, l2] = top.lines, chip = top.chip ? 34 * u : 0;
       if (top.k !== u) { font(18); top.w1 = g.measureText(l2).width; }

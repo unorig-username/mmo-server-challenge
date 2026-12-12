@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, meltedBy, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, Hud,
-  goalFor, director, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, Announcer, scoreBeats } from '../js/hud.js';
+import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, meltedBy, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, labelAlpha, Hud,
+  goalFor, director, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, isVolunteer, Announcer, scoreBeats } from '../js/hud.js';
 import { decodeFlags, ROLE } from '../js/roles.js';
 import { stubContext } from './canvas-stub.mjs';
 
@@ -48,7 +48,7 @@ test('selfPopups: your own flags, previous then current', () => {
   assert.deepEqual(selfPopups(carrier, elf), ['Delivered!']);
   assert.deepEqual(selfPopups(carrier, elf, false, true), ['Present melted'], 'a melt is no delivery');
   assert.deepEqual(selfPopups(elf, carrier, false, true), ['+1 present']);
-  assert.deepEqual(selfPopups(carrier, frozen), ['Frozen 3s'], 'a frozen carrier drops the present, nothing was delivered');
+  assert.deepEqual(selfPopups(carrier, frozen), ['Frozen 3s · present dropped'], 'a frozen carrier drops the present, nothing was delivered');
   assert.deepEqual(selfPopups(elf, queen), ["Crowned! You're the Queen"]);
   assert.deepEqual(selfPopups(yeti, elf), ['Wrapped! Back to Elf']);
   assert.deepEqual(selfPopups(queen, elf, true), ["Crown passed on: stay near Santa's ring"], 'a stray conscript handed on, over 400 from the ring (main.js drops it at the wipe)');
@@ -156,8 +156,8 @@ test('Hud: a late SCORES or GAME_HELLO from before the wipe changes nothing (new
 });
 
 test('bannerText: the celebration and the Snow Day truce', () => {
-  assert.deepEqual(bannerText({ kind: 'truce', team: 0, path: 1, id: 7 }, 140, 'Lee88'), ['Team Candy Cane win by Stuffed Stocking, sealed by Lee88 · Fresh Snowfall in 0:07', '']);
-  assert.deepEqual(bannerText({ kind: 'truce', team: 0, path: 2 }, 140, ''), ['Team Candy Cane win by Sleigh Ride · Fresh Snowfall in 0:07', '']);
+  assert.deepEqual(bannerText({ kind: 'truce', team: 0, path: 1, id: 7 }, 140, 'Lee88'), ['Team Candy Cane win by Stuffed Stocking!', 'Sealed by Lee88 · Fresh Snowfall in 0:07']);
+  assert.deepEqual(bannerText({ kind: 'truce', team: 0, path: 2 }, 140, ''), ['Team Candy Cane win by Sleigh Ride!', 'Fresh Snowfall in 0:07']);
   assert.deepEqual(bannerText({ kind: 'truce', team: 2, path: 3 }, 140, ''), ['Team Yellow Snow win by Snow Day!', 'Christmas Truce: scores are frozen. Fresh Snowfall in 0:07.']);
   assert.deepEqual(bannerText({ kind: 'truce' }, 140, ''), ['Christmas Truce', 'Scores are frozen. Fresh Snowfall in 0:07.']);
 });
@@ -373,7 +373,7 @@ test('Hud: the first-orders card after WELCOME and after Fresh Snowfall, the joi
   // a win: the celebration hides everything until the wipe, then the card; a conscript's card says so
   w.onScores({ ...S0, tick: 3040, win: { team: 0, path: 1 }, events: [{ id: 7, kind: 9, team: 0, x: 1, y: 3200 }] }, 0, 3, new Set());
   w.think(me({ tick: 3040, x: 4900 }));
-  assert.deepEqual(slotTop(w.slot, 3040).lines, ['Team Candy Cane win by Stuffed Stocking, sealed by Kai · Fresh Snowfall in 0:08', '']);
+  assert.deepEqual(slotTop(w.slot, 3040).lines, ['Team Candy Cane win by Stuffed Stocking!', 'Sealed by Kai · Fresh Snowfall in 0:08']);
   assert.equal(w.roll(3200), true);
   w.think(me({ tick: 3200, x: 4900 }));
   assert.equal(slotTop(w.slot, 3200).kind, 'card', 'in the ring at the wipe: shown');
@@ -552,4 +552,55 @@ test('Hud.draw: a pop-up sits on a plate at full opacity for 1.2 s, fades over 0
     assert.ok(r.alphas.includes(alpha), `${time} ms: alpha ${alpha}`);
   }
   assert.ok(!at(1600).texts.includes("Crowned! You're the Queen"), 'gone at 1.6 s');
+});
+
+test('Hud.onScores: the next think rebuilds the director line, so it never lags the pips', () => {
+  const h = new Hud(names), yeti = (crowns) => me({ tick: 1500, role: ROLE.YETI, x: 5000, crowns });
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.think(yeti(2));
+  assert.equal(h.line.text, 'Hunt enemy Queens (gold halos): 2/3 topples');
+  h.onScores(full(1500), 0, 3, new Set());
+  assert.equal(h.thinkAt, -Infinity);
+  h.think(yeti(3));
+  assert.equal(h.line.text, 'Hunt enemy Queens (gold halos): 3/3 topples', 'the same tick');
+});
+
+test('labelAlpha: TOPPLED holds 1.5 s before its fade; FROZEN and WRAPPED fade right after the pop', () => {
+  assert.equal(labelAlpha('topple', 1600), 1);
+  assert.ok(labelAlpha('freeze', 1600) < 1);
+  assert.deepEqual([labelAlpha('freeze', 180), labelAlpha('wrap', 630), labelAlpha('topple', 2130), labelAlpha('topple', 2580)], [1, 0.5, 0.5, 0]);
+});
+
+test('Hud.draw: an instant win keeps the minimap in its corner, under the TOPPLED label and the haloed two-line banner; only Snow Day enlarges it', () => {
+  const v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y };
+  const grab = (h, tick, time) => {
+    const g = stubContext(), maps = [], halos = [];
+    g.drawImage = (img, x, y, w) => { maps.push(w); g.rec.texts.push('<map>'); };
+    g.strokeText = (t) => halos.push(t);
+    h.draw(g, v, { tick, time, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
+    return { maps, halos, texts: g.rec.texts };
+  };
+  const h = new Hud(names);
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.hit(3000, hitOf('topple', 500), 0);
+  h.onScores(full(3000, { win: { team: 3, path: 0 }, events: [{ id: 7, kind: 9, team: 3, x: 0, y: 3200 }] }), 0, 3, new Set());
+  h.think(me({ tick: 3000 }));
+  const w = grab(h, 3007, 350);
+  assert.deepEqual(w.maps, [150], 'the corner size');
+  assert.ok(w.texts.indexOf('TOPPLED +500') > w.texts.indexOf('<map>'), 'the label over the map');
+  assert.deepEqual(w.halos, ['TOPPLED +500', 'The Frostbites win by Snowdown!', 'Sealed by Kai · Fresh Snowfall in 0:10'], 'both banner lines haloed');
+  assert.ok(grab(h, 3040, 2500).texts.includes('TOPPLED +500'), 'held');
+  assert.ok(!grab(h, 3060, 2580).texts.includes('TOPPLED +500'), 'gone after its fade');
+  const d = new Hud(names);
+  d.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  d.onScores(full(6420, { territory: [1, 2, 0, 9] }), 0, 3, new Set());
+  assert.deepEqual(grab(d, 6460, 0).maps, [1080 * 0.6], 'the Snow Day reveal');
+});
+
+test('isVolunteer: the SCORES bit, or a Queen whose C went after the latest SCORES', () => {
+  assert.equal(isVolunteer(true, ROLE.ELF, -Infinity, 700), true);
+  assert.equal(isVolunteer(false, ROLE.QUEEN, 710, 700), true, 'crowned by C before a SCORES says so');
+  assert.equal(isVolunteer(false, ROLE.QUEEN, 700, 700), false, 'that SCORES came after the C: it is the truth');
+  assert.equal(isVolunteer(false, ROLE.ELF, 710, 700), false, 'C sent, not crowned yet');
+  assert.equal(isVolunteer(false, ROLE.QUEEN, -Infinity, 700), false, 'a conscript');
 });

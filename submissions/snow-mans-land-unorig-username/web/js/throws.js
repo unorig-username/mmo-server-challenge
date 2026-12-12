@@ -29,7 +29,7 @@ export class Throws {
     Object.assign(this, { send, now, pos, nextSeq: seq, onFire });
     this.readyAt = -Infinity;
     this.held = new Set(); // ids whose tier bits are currently non-zero
-    this.lastAim = null; // {x, y, t}
+    this.lastAim = null; // {dx, dy, t}: the AIM offset from you, which the server lands from your position on the landing tick
     this.fx = [];
     this.pending = null; // your guessed arc, until the server shows the throw
   }
@@ -41,7 +41,7 @@ export class Throws {
     if (![wx, wy, px, py].every(Number.isFinite) || this.now() < this.readyAt) return false;
     this.send(enc.aim(wx - px, wy - py), enc.use(this.nextSeq()));
     this.readyAt = this.now() + COOLDOWN; // until the RESULT says exactly when
-    this.lastAim = { x: wx, y: wy, t: this.now() };
+    this.lastAim = { dx: wx - px, dy: wy - py, t: this.now() };
     return true;
   }
   // RESULT: the cooldown runs from its tick, and its outcome sizes your guess.
