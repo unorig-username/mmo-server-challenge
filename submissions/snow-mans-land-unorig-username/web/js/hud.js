@@ -7,7 +7,7 @@
 // ticks later. The HUD learns the round's start and wipe tick from GAME_HELLO, then from each WIN.
 import { TEAMS } from './ui.js';
 import { TIER_NAMES } from './throws.js';
-import { ROLE, beats, roleName } from './roles.js';
+import { ROLE, beats, roleName, sameRoof } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
 import { plateText, popAlpha, HOLD_MS, OUT_MS } from './render.js';
 
@@ -121,10 +121,11 @@ const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 const liftIn = (tick) => JUMP - (tick % JUMP); // ticks to the next drop jump
 // Whether Santa's lift-off at jump tick j loads a sleigh: not in a truce, nor in a round's first 600 ticks (game/rounds.rs).
 export const liftLoads = (j, start, end) => (j >= end ? j - end >= NO_LOAD : j < end - TRUCE && j - start >= NO_LOAD);
-// Where to go: 'ring' (Santa's ring), 'next' (Santa's next rooftop) or 'queen' (your Queen).
+// Where to go: 'ring' (Santa's ring), 'next' (Santa's next rooftop) or 'queen' (your Queen). A next drop on the ring's
+// rooftop is the same place, so the goal stays the ring.
 export function goalFor(st) {
   if (st.gift && st.queen) return dist(st, st.queen) > 300 && st.tick % JUMP < 600 ? 'ring' : 'queen'; // after a jump she heads for the new ring
-  return st.role === ROLE.ELF && !st.gift && st.next && dist(st, st.ring) / SPEED > liftIn(st.tick) / 20 ? 'next' : 'ring';
+  return st.role === ROLE.ELF && !st.gift && st.next && dist(st, st.ring) / SPEED > liftIn(st.tick) / 20 && !sameRoof(st.ring, st.next) ? 'next' : 'ring';
 }
 const left = (at, n, tick) => Math.max(0, (at ?? tick) + n - tick);
 const DIRECTOR = [ // in priority order; each gives its line, or null when it does not apply
@@ -135,7 +136,8 @@ const DIRECTOR = [ // in priority order; each gives its line, or null when it do
   (st) => st.role === ROLE.ELF && st.lastPick != null && st.tick - st.lastPick < PICK && `Next present in ${fmtClock(st.lastPick + PICK - st.tick)}${st.volunteer ? '' : ' · or press C to be Queen'}`,
   (st) => st.role === ROLE.ELF && !st.volunteer && st.ring && dist(st, st.ring) <= 400 && "Press C: be your team's Queen",
   (st) => (st.role === ROLE.QUEEN ? (st.volunteer ? `Walk into teammates carrying gift boxes: stocking ${st.stocking}/${st.target}` : "Stay near Santa's ring, or press C to keep the crown")
-    : st.role === ROLE.YETI ? `Hunt enemy Queens (gold halos): ${st.crowns}/${st.crownsToWin} topples` : "Grab a present in Santa's ring"),
+    : st.role === ROLE.YETI ? `Hunt enemy Queens (gold halos): ${st.crowns}/${st.crownsToWin} topples`
+      : st.ring && goalFor(st) === 'next' ? "Head for Santa's next rooftop (big arrow)" : "Grab a present in Santa's ring"),
 ];
 // The director line {cond (1-6), at, text}: the first condition that holds wins. A line holds at least 3 s against a less
 // urgent one (a more urgent one shows at once), and keeps its object while its text is unchanged, so it is measured once.
@@ -151,13 +153,15 @@ export function director(st) {
 }
 const up = (r) => roleName(r).toUpperCase();
 export const badgeText = (r, team, out) =>
-  `You: ${up(r)} (${short(team)}${out ? (r === ROLE.QUEEN ? ', melted' : ', frozen') : ''}), beats ${up(ROLES.find((x) => beats(r, x)))}, fears ${up(ROLES.find((x) => beats(x, r)))}`;
+  `You: ${up(r)} (${short(team)}${out ? (r === ROLE.QUEEN ? ', melted' : ', frozen') : ''}), beats ${up(ROLES.find((x) => beats(r, x)))}, fears enemy ${up(ROLES.find((x) => beats(x, r)))}s`;
 const ORDERS_LINE = { [ROLE.ELF]: "Follow the big arrow to Santa's ring and grab a present", [ROLE.QUEEN]: "Santa crowned you Queen! Stay near Santa's ring to meet your carriers", [ROLE.YETI]: 'Hunt enemy Queens (gold halos)' };
 // The first-orders card's two lines; next: the goal arrow points at Santa's next rooftop.
 export const ordersText = (r, team, next = false) =>
   [`You're ${r === ROLE.ELF ? 'an' : 'a'} ${up(r)} on ${mid(team)}`, next ? "Follow the big arrow to Santa's next rooftop" : ORDERS_LINE[r]];
-// The join callout when Santa's ring lifts off before you could reach it: d units to the next ring, lands in `lift` ticks.
-export const calloutText = (d, lift) => `Santa's next rooftop: ${Math.round(d).toLocaleString('en-US')} away, lands in ${fmtClock(lift)}. Go!`;
+// The join callout when Santa's ring lifts off before you could reach it: secs to walk to the next ring (to Santa's ring
+// when same, a bounce onto its rooftop), where he lands in `lift` ticks.
+export const calloutText = (secs, lift, same) => (same ? `Santa lands on this rooftop again in ${fmtClock(lift)}: ${secs} s walk`
+  : `Santa's next rooftop: ${secs} s walk, lands in ${fmtClock(lift)}. Follow the big arrow`);
 // What C says instead of sending CROWN, or null to send it: a volunteer's crown, yours or another's, stays put, and
 // the server ignores a player who is out. A conscript Queen's CROWN makes her a volunteer. Crowning takes your present,
 // so a carrier's first C only warns; armed: a second C within 2 s of it, which sends.
@@ -252,7 +256,7 @@ export class Hud {
     this.n = 0; this.start = 0; this.end = 600; // the round: its number (0 the warm-up, null until ROUND_BOARD names it), first tick, wipe tick
     this.s = null; this.win = null; // this round's latest SCORES and WIN event
     this.shown = [0, 0, 0, 0]; // animated territory values
-    this.frost = 0; this.board = []; this.ticker = []; this.pops = [];
+    this.frost = 0; this.board = []; this.boardRound = null; this.ticker = []; this.pops = [];
     this.labels = []; this.bonus = 0; this.bonusTick = 0; // hit labels, and merit shown before a SCORES from its tick has it
     // what now, rebuilt every 10 ticks by think(): the goal, arrow labels, director line, badge, lift-off label, the top-centre
     // slot's items, and the first-orders card {at, end, join, wasIn, callout} from WELCOME or the last wipe
@@ -316,7 +320,7 @@ export class Hud {
   // ROUND_BOARD names the round; tick: the newest tick the frame can be from. A round past ours means we are at, or
   // missed, a wipe: true when the round changed.
   onBoard(m, tick) {
-    this.board = m.rows;
+    this.board = m.rows; this.boardRound = m.round;
     const fresh = this.n !== null && m.round > this.n;
     if (fresh && !this.roll(tick)) this.next(tick);
     this.n = Math.max(this.n ?? m.round, m.round);
@@ -348,11 +352,12 @@ export class Hud {
     if (t < this.thinkAt) return;
     this.thinkAt = t + THINK;
     const a = this.arrows, secs = (p) => Math.round(dist(st, p) / SPEED), lift = liftIn(t);
+    const same = !!st.ring && !!st.next && sameRoof(st.ring, st.next), late = !!st.ring && dist(st, st.ring) / SPEED > lift / 20; // a bounce; Santa lifts off first
     this.goal = st.ring ? goalFor(st) : null;
-    a.ring = st.ring && keep(a.ring, `Santa's ring: ${secs(st.ring)} s`);
+    a.ring = st.ring && keep(a.ring, `Santa's ring: ${secs(st.ring)} s${same && late ? ` (lands again ${fmtClock(lift)})` : ''}`);
     a.next = st.next && keep(a.next, `Santa's next rooftop: ${secs(st.next)} s (lands ${fmtClock(lift)})`);
     a.pass = st.pass && keep(a.pass, `Yeti Pass: ${secs(st.pass)} s`);
-    a.queen = st.queen && keep(a.queen, `Your Queen: ${secs(st.queen)} s`);
+    a.queen = st.role === ROLE.ELF && st.queen ? keep(a.queen, `Your Queen: ${secs(st.queen)} s`) : null; // a Queen's own SCORES position is up to 2 s old
     this.lift = keep(this.lift, `Santa lifts off ${fmtClock(lift)}${liftLoads(t + lift, this.start, this.end) ? '' : ' (no sleigh this time)'}`);
     this.line = director({ ...st, held: this.line, wipeIn: this.end - t });
     this.badge = keep(this.badge, badgeText(st.role, st.team, st.out));
@@ -373,13 +378,13 @@ export class Hud {
     const o = this.orders;
     if (!o || !st.ring || !st.next) return;
     const inRing = dist(st, st.ring) <= st.ring.r;
-    if (o.wasIn === null && o.join && this.goal === 'next') o.callout = t + CALLOUT; // Santa's ring is out of reach at join
+    if (o.wasIn === null && o.join && late) o.callout = t + CALLOUT; // Santa's ring is out of reach at join
     if (inRing && o.wasIn === false) o.end = t; // cut short when you enter the ring
     o.wasIn = inRing;
-    this.put('callout', t < o.callout && { pri: 2, end: o.callout, lines: [calloutText(dist(st, st.next), lift), ''] });
+    this.put('callout', t < o.callout && { pri: 2, end: o.callout, lines: [calloutText(secs(same ? st.ring : st.next), lift, same), ''] });
     this.put('card', t < o.end && { pri: 1, end: o.end, lines: ordersText(st.role, st.team, this.goal === 'next'), chip: TEAMS[st.team].color });
   }
-  // overlay: g, view {w, h, k, sx, sy}, ctx2 {tick, time, paint (canvas), self, next}
+  // overlay: g, view {w, h, k, sx, sy}, ctx2 {tick, time, paint (canvas), self, next, drop}
   draw(g, v, o) {
     const u = Math.max(0.8, v.h / 1080), tick = o.tick, c = clock(tick, this.end), s = this.s, me = o.self;
     const font = (px, w = 600) => { g.font = `${w} ${Math.round(px * u)}px system-ui, sans-serif`; };
@@ -424,11 +429,13 @@ export class Hud {
     font(13); text(`Rank ${s?.rank || '-'}`, rx + 10 * u, m + 44 * u);
     text(`Frost points ${this.frost}`, rx + 10 * u, m + 62 * u, '#46606f');
     text(`${s ? s.players.reduce((a, b) => a + b, 0) : 0} players`, rx + 10 * u, m + 80 * u, '#46606f');
-    // round board
+    // round board, under a header row while it is still last round's (a new round's board comes up to 200 ticks after the wipe)
     if (this.board.length) {
-      plate(rx, m + 116 * u, 200 * u, (14 + this.board.length * 16) * u);
+      const old = this.boardRound < this.n ? 1 : 0;
+      plate(rx, m + 116 * u, 200 * u, (14 + (this.board.length + old) * 16) * u);
+      if (old) { font(12, 700); text(`${this.boardRound ? `Round ${this.boardRound}` : 'Warm-up'} final`, rx + 10 * u, m + 134 * u, '#46606f'); }
       font(12);
-      this.board.forEach((r, i) => text(`${i + 1}. ${r.name}  ${r.points}`, rx + 10 * u, m + 134 * u + i * 16 * u, TEAMS[r.team & 3].color));
+      this.board.forEach((r, i) => text(`${i + 1}. ${r.name}  ${r.points}`, rx + 10 * u, m + 134 * u + (i + old) * 16 * u, TEAMS[r.team & 3].color));
     }
     // event ticker, bottom left
     this.ticker = this.ticker.filter((e) => o.time - e.at < 9000);
@@ -439,11 +446,11 @@ export class Hud {
     const bl = this.badge, dl = this.line;
     if (me && bl && dl) {
       const chip = dl.text.startsWith('Press C') ? 26 * u : 0;
-      font(18, 800); const w1 = width(bl); font(15, 700); const w2 = width(dl) + chip;
+      font(14, 700); const w1 = width(bl); font(18, 800); const w2 = width(dl) + chip;
       const bw = Math.max(w1, w2) + 28 * u, by = v.h - m - 52 * u, x2 = v.w / 2 - w2 / 2;
       plate(v.w / 2 - bw / 2, by, bw, 52 * u);
-      font(18, 800); text(bl.text, v.w / 2, by + 22 * u, INK, 'center');
-      font(15, 700); text(dl.text, x2 + chip, by + 43 * u);
+      font(14, 700); text(bl.text, v.w / 2, by + 22 * u, INK, 'center');
+      font(18, 800); text(dl.text, x2 + chip, by + 43 * u); // the director line is the big one
       if (chip) keycap(x2 + 9 * u, by + 38 * u);
     }
     // pop-ups on ink plates over your label (v.you from render.js), newest lowest, rising a little: 1.2 s at full
@@ -469,6 +476,7 @@ export class Hud {
     for (const r of ROOFTOPS) g.strokeRect(mx + (r.x / 10000) * ms, my + (r.y / 10000) * ms, Math.max(3 * u, (r.w / 10000) * ms), Math.max(3 * u, (r.w / 10000) * ms));
     const mark = (x, y, col, r) => { g.fillStyle = col; g.beginPath(); g.arc(mx + (x / 10000) * ms, my + (y / 10000) * ms, r * u, 0, 7); g.fill(); };
     if (o.next) mark(o.next.x, o.next.y, '#7a8fa0', 5);
+    if (o.drop) { mark(o.drop.x, o.drop.y, INK, 6); mark(o.drop.x, o.drop.y, '#fff', 4); } // Santa's ring
     if (me) mark(me.x, me.y, '#12202b', 4);
     // hit labels over your victims (and over the minimap), haloed with strokeText (no shadowBlur)
     for (let i = this.labels.length - 1; i >= 0; i--) if (!labelAlpha(this.labels[i].kind, o.time - this.labels[i].at)) this.labels.splice(i, 1);

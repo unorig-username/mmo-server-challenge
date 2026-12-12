@@ -196,7 +196,8 @@ export function placeLabel(placed, x, y, w, lh, step) {
 // Arrow on a circle around the screen centre, pointing at (tx, ty) screen coordinates. lab: its label {text, k, w} from
 // hud.js, measured again only when its text or size changes. goal: the one goal arrow (spec 14.9), 1.6x in white with a
 // 3-px ink edge, pulsing 1.0-1.1 at 1 Hz, with a 16-px haloed label; any other arrow is 0.7x at alpha 0.55. placed: this
-// frame's arrow labels, so arrows pointing the same way stack their labels instead of overprinting.
+// frame's triangles and labels, so arrows pointing the same way stack their labels instead of overprinting, and no label
+// covers a triangle placed before it.
 function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   const cx = w / 2, cy = h / 2, dx = tx - cx, dy = ty - cy, d = Math.hypot(dx, dy) || 1, u = Math.max(0.8, h / 1080); // font scale as in hud.js
   const rad = Math.min(w, h) * 0.42, x = cx + (dx / d) * rad, y = cy + (dy / d) * rad;
@@ -209,20 +210,26 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   g.restore();
   g.font = `${goal ? 800 : 600} ${px}px system-ui, sans-serif`; g.textAlign = 'center';
   if (lab.k !== px) { lab.k = px; lab.w = g.measureText(lab.text).width; }
-  const lx = x - (dx / d) * 40 * u, step = (y > cy ? -17 : 17) * u; // stack toward the centre; clear by 15 so sub-pixel offsets cost no extra row
-  const ly = placeLabel(placed, lx, y - (dy / d) * 40 * u + 4 * u, lab.w, (goal ? 21 : 16) * u, step); // its font and halo
+  const off = 30 * u + (lab.w / 2) * Math.abs(dx / d) + 12 * u * Math.abs(dy / d); // inward past the triangle by half the label's width or height
+  const lx = x - (dx / d) * off, step = (y > cy ? -17 : 17) * u; // stack toward the centre; clear by 15 so sub-pixel offsets cost no extra row
+  placed.push({ x, y: y + 16 * sc, w: 32 * sc, h: 32 * sc }); // the triangle
+  const ly = placeLabel(placed, lx, y - (dy / d) * off + 4 * u, lab.w, (goal ? 21 : 16) * u, step); // its font and halo
   if (goal) { g.lineJoin = 'round'; g.lineWidth = 3 * u; g.strokeStyle = '#fff'; g.strokeText(lab.text, lx, ly); }
   g.fillStyle = '#12202b'; g.fillText(lab.text, lx, ly);
   g.restore();
 }
 
-// The lift-off label ("Santa lifts off m:ss", plus "(no sleigh this time)" when the lift loads none; built in hud.js) and
-// the 4-team paint share bar above the drop ring (X, Y, Rp in px), held on screen; at the top centre when the ring is off screen.
+// The lift-off label ("Santa lifts off m:ss", plus "(no sleigh this time)" when the lift loads none; built in hud.js, and
+// measured again only when its text changes) and the 4-team paint share bar above the drop ring (X, Y, Rp in px), held on
+// screen and below hud.js's team panel (16 + 144 units tall, 556 wide); at the top centre when the ring is off screen.
 function ringLabel(g, w, h, X, Y, Rp, fu, ring) {
-  const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), vis = Math.hypot(X - clamp(X, 0, w), Y - clamp(Y, 0, h)) < Rp;
-  const lx = vis ? clamp(X, w * 0.25, w * 0.75) : w / 2, ly = vis ? clamp(Y - Rp - 30 * fu, 40 * fu, h - 80 * fu) : 40 * fu;
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), vis = Math.hypot(X - clamp(X, 0, w), Y - clamp(Y, 0, h)) < Rp, lab = ring.label;
   g.font = `700 ${Math.round(18 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#12202b';
-  g.fillText(ring.label.text, lx, ly);
+  if (lab.k !== fu) { lab.k = fu; lab.w = g.measureText(lab.text).width; }
+  const lx = vis ? clamp(X, w * 0.25, w * 0.75) : w / 2;
+  let ly = vis ? clamp(Y - Rp - 30 * fu, 40 * fu, h - 80 * fu) : 40 * fu;
+  if (lx - Math.max(90 * fu, lab.w / 2) < 572 * fu) ly = Math.max(ly, 184 * fu); // the text or the bar would reach the panel
+  g.fillText(lab.text, lx, ly);
   const bw = 180 * fu, bh = 10 * fu, bx = lx - bw / 2, by = ly + 8 * fu, sum = ring.share.reduce((a, b) => a + b, 0);
   g.fillStyle = '#fff'; g.fillRect(bx, by, bw, bh);
   let at = bx;
@@ -381,15 +388,18 @@ export function draw(g, s) {
     g.beginPath(); g.arc(X, Y, R * k * (1.8 + 0.35 * pulse), 0, 7); g.stroke();
   }
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
-  if (s.drop && lab.ring && far(s.drop, view)) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time);
+  // one arrow per place: a faint arrow whose target is within 300 units of the goal arrow's is left out
+  const gp = s.goal === 'queen' ? s.queen : s.goal === 'next' ? s.next : s.goal === 'ring' ? s.drop : null;
+  const shows = (p, kind) => s.goal === kind || !(gp && Math.hypot(p.x - gp.x, p.y - gp.y) <= 300);
+  if (s.drop && lab.ring && far(s.drop, view) && shows(s.drop, 'ring')) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time);
   if (s.next) { // its arrow only when it is the goal
     if (!far(s.next, view)) { g.font = `600 ${Math.round(14 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#4b6070'; g.fillText(nextLabel(s.drop, s.next), sx(s.next.x), sy(s.next.y)); }
     else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time);
   }
   // the gate fades into the fog from FOG_NEAR, well inside the screen's half height
-  if (s.pass && lab.pass && far(s.pass, FOG_NEAR)) arrow(g, w, h, sx(s.pass.x), sy(s.pass.y), PASS_COLOR, lab.pass, placed, false, s.time);
+  if (s.pass && lab.pass && far(s.pass, FOG_NEAR) && shows(s.pass, 'pass')) arrow(g, w, h, sx(s.pass.x), sy(s.pass.y), PASS_COLOR, lab.pass, placed, false, s.time);
   // her halo shows over the fog out to FOG_FAR, the arrow takes over past it
-  if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR)) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
+  if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR) && shows(s.queen, 'queen')) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
   if (s.drop && s.ring?.label) ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, fu, s.ring);
   for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next, placed, you });
 }

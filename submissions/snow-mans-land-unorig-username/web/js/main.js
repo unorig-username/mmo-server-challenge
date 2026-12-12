@@ -237,7 +237,7 @@ ctx.overlays.push((g, v) => {
     if (!near) { g.font = `600 ${Math.round(12 * Math.max(0.8, v.h / 1080))}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = 'rgba(18,32,43,0.7)'; g.fillText('too far', mouse[0], mouse[1] + 32); }
     if (cd) { g.strokeStyle = '#e0a800'; g.lineWidth = 5; g.beginPath(); g.arc(mouse[0], mouse[1], 16, -Math.PI / 2, -Math.PI / 2 + cd * 2 * Math.PI); g.stroke(); }
   }
-  hud.draw(g, v, { tick: estTick(), time: now, paint: paintCv, self: ctx.predictor ? ctx.self : null, next: v.next });
+  hud.draw(g, v, { tick: estTick(), time: now, paint: paintCv, self: ctx.predictor ? ctx.self : null, next: v.next, drop: ctx.drop });
 });
 const track = (e) => { mouse = [e.clientX * (devicePixelRatio || 1), e.clientY * (devicePixelRatio || 1)]; };
 canvas.addEventListener('pointermove', track);

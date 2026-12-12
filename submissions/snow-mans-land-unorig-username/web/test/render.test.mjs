@@ -167,3 +167,47 @@ test("draw: a Queen's own carriers never fold and glow in her colour, enemy carr
   assert.deepEqual([count(q, /^stroke #12202b 15\.3/), count(q, /^stroke #D55E00 8\.9/)], [1, 1], 'only your own Queen');
   assert.equal(count(frame(p(1, 5000, 5000, 0), queens).ops, /^stroke #12202b 15\.3/), 0, 'not without a present');
 });
+
+test('placeLabel: a triangle placed first pushes a label off it', () => {
+  const placed = [{ x: 500, y: 916, w: 32, h: 32 }]; // a triangle's box around its tip at (500, 900)
+  assert.equal(placeLabel(placed, 500, 905, 100, 21, -17), 871, 'up past its top edge');
+  assert.equal(placeLabel(placed, 620, 905, 100, 21, -17), 905, 'clear of it to the side');
+});
+
+// One frame with arrows (labels from hud.js), returning its text and what it placed (your label, triangles, labels).
+const arrows = (o) => {
+  const g = stubContext(), me = p(1, 5000, 5000, 0);
+  let placed = null;
+  draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: null, next: null, overlays: [(g, v) => { placed = v.placed; }], ...o });
+  return { texts: g.rec.texts, placed };
+};
+const lab = (text) => ({ text, k: 0, w: 0 });
+
+test("draw: one arrow per place: a faint arrow within 300 units of the goal's target is left out", () => {
+  const drop = { x: 6000, y: 5000, r: 200 }, labels = { ring: lab("Santa's ring: 10 s (lands again 0:08)"), next: lab("Santa's next rooftop: 13 s (lands 0:08)"), queen: lab('Your Queen: 11 s'), pass: lab('Yeti Pass: 10 s') };
+  const pass = { x: 5000, y: 6000, suits: 3, from: null, to: drop };
+  const ring = arrows({ drop, next: { x: 6300, y: 5100 }, queen: { x: 6100, y: 5000 }, pass, goal: 'ring', labels }).texts;
+  assert.deepEqual([labels.ring, labels.next, labels.queen, labels.pass].map((l) => count(ring, l.text)), [1, 0, 0, 1], 'the ring and the next drop on one pad, the Queen at the ring: one arrow there; the pass is elsewhere');
+  const queen = arrows({ drop, queen: { x: 5000, y: 3000 }, pass, goal: 'queen', labels: { ...labels, ring: lab("Santa's ring: 10 s") } }).texts;
+  assert.deepEqual([count(queen, "Santa's ring: 10 s"), count(queen, 'Your Queen: 11 s')], [1, 1], 'a goal elsewhere keeps the faint ring arrow');
+});
+
+test('draw: an arrow label sits clear of its own triangle, whichever way it points', () => {
+  const sc = 1.6, rad = 1080 * 0.42; // the goal arrow's scale at time 1000 (the pulse's low point), the arrow circle
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.6, 0.8], [-0.8, -0.6]]) {
+    const { placed } = arrows({ drop: { x: 5000 + 1000 * dx, y: 5000 + 1000 * dy, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 88 s (lands again 0:08)") } });
+    const l = placed.at(-1), tx = 960 + dx * rad, ty = 540 + dy * rad, hw = 16 * sc;
+    const over = l.x - l.w / 2 < tx + hw && tx - hw < l.x + l.w / 2 && l.y - l.h < ty + hw && ty - hw < l.y;
+    assert.ok(!over, `pointing (${dx}, ${dy}): label ${JSON.stringify(l)}, tip (${tx}, ${ty})`);
+  }
+});
+
+test('draw: the lift-off label stays below the team panel', () => {
+  const at = (dx, dy) => { // 1280x800: font scale 0.8; Santa's ring 200 units across, on screen
+    const g = stubContext(), me = p(1, 5000, 5000, 0);
+    draw(g, { w: 1280, h: 800, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000 + dx, y: 5000 + dy, r: 200 }, next: null, overlays: [], ring: { share: [1, 1, 1, 1], label: lab('Santa lifts off 0:42') } });
+    return g.rec.at[g.rec.texts.indexOf('Santa lifts off 0:42')];
+  };
+  assert.deepEqual(at(-200, -120).slice(0, 2), [320, 184 * 0.8], 'upper left: under the panel (16 + 144 + margin)');
+  assert.deepEqual(at(200, -120).slice(0, 2), [960, 40 * 0.8], 'upper right: clear of the panel, held at the top');
+});
