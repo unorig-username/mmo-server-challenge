@@ -5,7 +5,7 @@ use crate::ext::{self, due, Event, BOARD, MAX_EVENTS, SLEIGH, TOPPLE, WIN, MINIM
 use crate::game::{
     assign_team, beats, for_each_near, land_tick, landing, leader, nearest_enemy, paint_cell, ping_allowed, ranks, relay, ring_leader, stocking_target, team_pick_allowed, throw_flags, Paint, Queen,
     Round, Royal, Scores, Tele, Win, Zone, AIM_FRESH, CONSCRIPT_EVERY, STRAY, DELIVER_RANGE, EFFECT_RANGE, FREEZE_TICKS, MELT_TICKS, MERIT_COLLECT, MERIT_DELIVER, MERIT_FREEZE, MERIT_FREEZE_CARRIER, MERIT_SUIT, MERIT_TOPPLE, MERIT_WIN, MERIT_WRAP, PAINT_CELL,
-    PASS_RANGE, SLEIGH_RIDE, SNOWDOWN, SNOW_DAY, SPLAT_R, STOCKING, TEAMS, THROW_HOLD, Kept, Taken, Tokens, TEAM_PICK_WINDOW,
+    PASS_RANGE, PASS_REFILL_AT, PASS_SUITS, SLEIGH_RIDE, SNOWDOWN, SNOW_DAY, SPLAT_R, STOCKING, TEAMS, THROW_HOLD, Kept, Taken, Tokens, TEAM_PICK_WINDOW,
 };
 use crate::grid::Grid;
 use crate::names;
@@ -373,8 +373,8 @@ impl Game {
 
     /// After the messages: the stocking target from the live players; movement; on the wipe tick, the
     /// winner, Fresh Snowfall, the role reset and the next round; the conscript; on a jump tick the pass
-    /// moves and refills; footprints on the post-move cells, pickups and suits (not in the truce, and not for
-    /// players who are out); spawn occupancy, the grid sort, this tick's landings and hits (they need the
+    /// moves and refills, and 600 ticks later it refills again; footprints on the post-move cells, pickups and
+    /// suits (not in the truce, and not for players who are out); spawn occupancy, the grid sort, this tick's landings and hits (they need the
     /// sorted grid and set flags); deliveries (a stocking the target fell to wins at its next one); the sleigh load and drop zone;
     /// ranks; then the records. A win starts the truce at once, so nothing after it in the tick scores.
     fn advance(&mut self, tick: u32) {
@@ -405,6 +405,10 @@ impl Game {
         if jump {
             // the pass moves first, so this tick's suits use the new one; `self.zone` is still the ring left
             self.royal.on_jump(self.zone.centre(), (self.hot.x, self.hot.y));
+            self.tele.refill(tick);
+        }
+        if tick % every == PASS_REFILL_AT && self.royal.pass.is_some() {
+            self.royal.suits = PASS_SUITS; // a second dozen for whoever walks over after the stampede (design 14.11)
             self.tele.refill(tick);
         }
         if !self.round.in_truce(tick) {
@@ -1710,6 +1714,27 @@ mod tests {
         (g.royal.suits, g.players.y[far]) = (0, 5040.0);
         run(&mut g, 2..3);
         assert_eq!((g.players.role[far], g.players.gift[far]), (ELF, true));
+    }
+
+    /// Design 14.11: 600 ticks after each jump the pass refills to 12 again, and the refill restarts the
+    /// suits_out clock. Period 0 has no pass, so nothing refills at 600.
+    #[test]
+    fn pass_refills_mid_period() {
+        let mut g = game();
+        run(&mut g, 0..601);
+        assert_eq!((g.royal.pass, g.royal.suits), (None, 0));
+        run(&mut g, 601..1201);
+        g.royal.suits = 0; // the stampede took the first dozen
+        run(&mut g, 1201..1800);
+        assert_eq!(g.royal.suits, 0);
+        run(&mut g, 1800..1801);
+        assert_eq!(g.royal.suits, 12);
+        let pass = g.royal.pass.unwrap();
+        g.royal.suits = 1;
+        let c = put(&mut g, 1830, pass, 1, ELF);
+        (g.players.gift[c], g.players.picked[c]) = (true, 1830);
+        run(&mut g, 1830..1831);
+        assert_eq!((g.royal.suits, g.tele.suits_empty_after), (0, Some(30)));
     }
 
     #[test]

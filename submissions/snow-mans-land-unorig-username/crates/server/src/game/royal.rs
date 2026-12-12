@@ -10,6 +10,8 @@ pub const EFFECT_RANGE: f32 = 80.0;
 pub const DELIVER_RANGE: f32 = 30.0;
 pub const PASS_RANGE: f32 = 50.0;
 pub const PASS_SUITS: u8 = 12;
+/// Ticks into each hotspot period when the pass refills again, after the stampede has passed (design 14.11).
+pub const PASS_REFILL_AT: u32 = 600;
 /// Consecutive drops closer than this are on the same rooftop (`Royal::on_jump`).
 pub const SAME_ROOF: f64 = 1000.0;
 pub const STOCKING_MIN: u32 = 30;

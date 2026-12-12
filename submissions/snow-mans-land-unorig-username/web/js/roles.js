@@ -78,6 +78,10 @@ export function passAt(forecast, period) {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, from: same ? null : prev, to: b };
 }
 
+// The pass refills at each jump and again PASS_REFILL_AT ticks later (royal.rs): ticks from `tick` to the next refill.
+export const PASS_REFILL_AT = 600;
+export const refillIn = (tick) => { const t = tick % 1200; return t < PASS_REFILL_AT ? PASS_REFILL_AT - t : 1200 - t; };
+
 export function unpackMeters(v) {
   const crowns = [], loads = [];
   for (let t = 0; t < 4; t++) { crowns.push((v >> (4 * t)) & 3); loads.push((v >> (4 * t + 2)) & 3); }

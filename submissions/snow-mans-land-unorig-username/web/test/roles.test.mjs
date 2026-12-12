@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { HotspotForecast } from '../js/forecast.js';
-import { ROLE, RULES, THREAT, decodeFlags, beats, passAt, markFor, roleName, unpackMeters, unpackWin, namedIds, nearest, inEffectRange, carryLook, CROWD, NEAR } from '../js/roles.js';
+import { ROLE, RULES, THREAT, decodeFlags, beats, passAt, markFor, roleName, unpackMeters, unpackWin, namedIds, nearest, inEffectRange, carryLook, CROWD, NEAR, refillIn } from '../js/roles.js';
 
 const f = (team, tier, hi) => team | (tier << 2) | (hi << 5);
 
@@ -44,6 +44,10 @@ test('beats: Queen > Elf > Yeti > Queen', () => {
 test('constants and names', () => {
   assert.deepEqual(RULES, { freeze: 60, melt: 200, effect: 80, deliver: 30, pass: 50, stray: 400 });
   assert.deepEqual([0, 2, 3].map(roleName), ['Elf', 'Yeti', 'Queen']);
+});
+
+test('refillIn: the pass refills at each jump and 600 ticks after it (royal.rs PASS_REFILL_AT)', () => {
+  assert.deepEqual([0, 599, 600, 1199, 1200, 1800].map(refillIn), [600, 1, 600, 1, 600, 600]);
 });
 
 test('passAt: null at period 0, midpoint after', () => {

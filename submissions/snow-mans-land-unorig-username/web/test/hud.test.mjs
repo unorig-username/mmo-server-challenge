@@ -268,12 +268,19 @@ test('director: the first true condition of the seven', () => {
   assert.equal(line({ out: true, outAt: 1482 }), 'Frozen: thaw in 2.1 s');
   assert.equal(line({ out: true, role: ROLE.QUEEN, outAt: 1440 }), 'Melted: back in 7 s');
   const carry = (o) => line({ tick: 1900, gift: true, pickedAt: 1540, ...o }); // 700 ticks after the jump; melts in 840
-  assert.equal(carry({ x: 3900 }), 'Deliver: Queen 12 s away · melts 0:42');
-  assert.equal(carry({ x: 3900, suits: 0 }), 'Deliver: Queen 12 s away · melts 0:42', 'the empty pass is further than the Queen');
-  assert.equal(carry({ suits: 0 }), 'Deliver: Queen 46 s away · melts 0:42 · Yeti Pass empty', 'the empty pass is nearer');
-  assert.equal(carry({ suits: 0, pass: null }), 'Deliver: Queen 46 s away · melts 0:42', 'no pass in the first minute');
-  assert.equal(line({ gift: true, pickedAt: 1140, x: 3900 }), "Deliver: meet your Queen at Santa's ring · melts 0:42", 'she is 1,200 away just after a jump: as the arrow says');
-  assert.equal(line({ gift: true, pickedAt: 1140, queen: null }), "Deliver: meet your Queen at Santa's ring · melts 0:42", 'no Queen yet');
+  assert.equal(carry({ x: 4500 }), 'Deliver: Queen 6 s away · melts 0:42', 'the pass is over twice as far as the Queen: no offer');
+  assert.equal(carry({ x: 3900, pass: null }), 'Deliver: Queen 12 s away · melts 0:42', 'no pass in the first minute');
+  // the pass 9 s off, the Queen 12 s: both uses of the present (design 14.11)
+  const pass = { x: 3000, y: 5000 }, offer = (o) => carry({ x: 3900, pass, ...o });
+  assert.equal(offer({ suits: 7 }), 'Deliver: Queen 12 s away · melts 0:42 · or Yeti Pass 9 s (7 suits)');
+  assert.equal(offer({ suits: 1 }), 'Deliver: Queen 12 s away · melts 0:42 · or Yeti Pass 9 s (1 suit)');
+  assert.equal(offer({ suits: 0 }), 'Deliver: Queen 12 s away · melts 0:42 · Yeti Pass refills in 0:25', 'empty at 1900: it refills at the jump');
+  assert.equal(line({ tick: 1560, gift: true, pickedAt: 1200, x: 3900, pass, suits: 0 }), "Deliver: meet your Queen at Santa's ring · melts 0:42 · Yeti Pass refills in 0:12", 'empty at 1560: the mid refill at 1800');
+  assert.equal(offer({ suits: 7, wipeIn: 579 }), 'Deliver: Queen 12 s away · melts 0:42 · too late to suit up', 'the round ends under 20 s after the 9 s walk');
+  assert.equal(offer({ suits: 7, wipeIn: 580 }), 'Deliver: Queen 12 s away · melts 0:42 · or Yeti Pass 9 s (7 suits)', '20 s to spare');
+  assert.equal(offer({ suits: 7, queen: null }), "Deliver: meet your Queen at Santa's ring · melts 0:42 · or Yeti Pass 9 s (7 suits)", 'no Queen yet: weighed against the ring, 11 s off');
+  assert.equal(line({ gift: true, pickedAt: 1140, x: 3900, pass: null }), "Deliver: meet your Queen at Santa's ring · melts 0:42", 'she is 1,200 away just after a jump: as the arrow says');
+  assert.equal(line({ gift: true, pickedAt: 1140, queen: null, pass: null }), "Deliver: meet your Queen at Santa's ring · melts 0:42", 'no Queen yet');
   assert.equal(line({ gift: true, pickedAt: 1140, wipeIn: 140 }), 'Truce: Fresh Snowfall in 0:07', 'deliveries are frozen in the truce');
   assert.equal(line({ x: 4600, wipeIn: 200 }), 'Truce: Fresh Snowfall in 0:10', 'beats Press C: nothing scores in the truce');
   assert.equal(line({ x: 4600, wipeIn: 201 }), "Press C: be your team's Queen");
@@ -298,7 +305,7 @@ test('director: an enemy Yeti in view tells a Queen to keep moving and an Elf to
   assert.equal(line({ crownsAll: [1, 2, 0, 0] }).text, 'Splat that Yeti (white ring): +100 · one topple from winning!', 'its team is at match point');
   assert.equal(line({ crownsAll: [2, 1, 0, 0] }).text, 'Splat that Yeti (white ring): +100', 'your own team at match point is not its');
   assert.equal(line({ lastPick: 1440, x: 5000 }).text, 'Splat that Yeti (white ring): +100', 'beats Next present');
-  assert.equal(line({ gift: true, pickedAt: 1140, x: 3900 }).text, "Deliver: meet your Queen at Santa's ring · melts 0:42", 'a carrier delivers first');
+  assert.equal(line({ gift: true, pickedAt: 1140, x: 3900, pass: null }).text, "Deliver: meet your Queen at Santa's ring · melts 0:42", 'a carrier delivers first');
   assert.equal(line({ role: ROLE.YETI, x: 5000 }).text, 'Hunt enemy Queens (gold halos): 1/3 topples', 'a Yeti fears no Yeti');
   assert.equal(line({ out: true, outAt: 1482 }).text, 'Frozen: thaw in 2.1 s');
   assert.equal(line({ wipeIn: 140 }).text, 'Truce: Fresh Snowfall in 0:07');
@@ -329,8 +336,8 @@ test('Hud.think: every 10 ticks; the badge names your team; the lift-off label s
   assert.equal(h.line.cond, 1);
   assert.equal(h.badge.text, 'You: ELF (Candy Cane, frozen), beats YETI, fears enemy QUEENS');
   assert.equal(h.lift.text, 'Santa lifts off 0:45');
-  assert.deepEqual([h.goal, h.arrows.ring.text, h.arrows.next.text, h.arrows.queen.text, h.arrows.pass.text],
-    ['next', "Santa's ring: 45 s", "Santa's next rooftop: 75 s (lands 0:45)", 'Your Queen: 46 s', 'Yeti Pass: 32 s'], '45 s away with 44.5 s left: the next ring');
+  assert.deepEqual([h.goal, h.arrows.ring.text, h.arrows.next.text, h.arrows.queen.text, h.arrows.pass],
+    ['next', "Santa's ring: 45 s", "Santa's next rooftop: 75 s (lands 0:45)", 'Your Queen: 46 s', null], '45 s away with 44.5 s left: the next ring; no pass arrow without a present');
   const r = new Hud(names);
   r.hello({ roundLen: 6000, roundOffset: 1900, targets: {} });
   r.think(me({ tick: 2000 }));
@@ -348,6 +355,17 @@ test("Hud.think: only an Elf gets the Queen arrow; a Queen's own SCORES position
     h.think(me({ role }));
     assert.equal(h.arrows.queen, null, `role ${role}`);
   }
+});
+
+test('Hud.think: the Yeti Pass arrow only for a carrier who can still suit up (design 14.11)', () => {
+  const arrow = (o, end = 6600) => { const h = new Hud(names); h.hello({ roundLen: end - 600, roundOffset: 600, targets: {} }); h.think(me(o)); return h.arrows.pass?.text ?? null; };
+  assert.equal(arrow({ gift: true }), 'Yeti Pass: 32 s', '5 suits left');
+  for (const o of [{}, { role: ROLE.QUEEN }, { role: ROLE.YETI }]) assert.equal(arrow(o), null, `no present: ${JSON.stringify(o)}`);
+  assert.equal(arrow({ gift: true, suits: 0 }), 'Yeti Pass: 32 s', 'empty, but the refill at 1800 lands before her 32 s walk ends');
+  assert.equal(arrow({ gift: true, suits: 0, x: 2900, y: 3000 }), null, 'empty, and she would be there 14 s before the refill');
+  assert.equal(arrow({ gift: true, suits: 0, tick: 1900 }), null, 'empty after the mid refill: the next one is at the jump, at the next pass');
+  assert.equal(arrow({ gift: true }, 2540), 'Yeti Pass: 32 s', 'the round lasts 20 s past her arrival');
+  assert.equal(arrow({ gift: true }, 2539), null, 'too late to suit up');
 });
 
 test('liftLoads: no sleigh in a truce or in the first 600 ticks of a round', () => {

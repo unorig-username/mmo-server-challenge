@@ -11,10 +11,10 @@ import { draw, pxPerUnit } from './render.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
-import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, meltedBy, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone } from './hud.js';
+import { Hud, fmtClock, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, meltedBy, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone } from './hud.js';
 import { sound, sting, jingle, mute, unlock } from './audio.js';
 import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, SPIRIT_MS, SLEIGH_MS } from './juice.js';
-import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
+import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange, refillIn } from './roles.js';
 import { Reconnect } from './reconnect.js';
 import { pingKind, addPing, drawPings, pingReady, WAIT_MS } from './pings.js';
 import { plateText, popAlpha } from './render.js';
@@ -403,7 +403,7 @@ function frame(now) {
     self: ctx.predictor ? { ...s, name: s.name } : null,
     ents: ctx.world.entities(renderTick), drop: ctx.drop, next, overlays: ctx.overlays,
     ring: ctx.drop ? { share, label: hud.lift } : null,
-    pass: pass && { ...pass, suits: ctx.scores.suits }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
+    pass: pass && { ...pass, suits: ctx.scores.suits, refill: fmtClock(refillIn(renderTick)) }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
   });
 }
 

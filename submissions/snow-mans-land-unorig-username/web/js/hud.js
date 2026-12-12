@@ -7,13 +7,14 @@
 // ticks later. The HUD learns the round's start and wipe tick from GAME_HELLO, then from each WIN.
 import { TEAMS } from './ui.js';
 import { TIER_NAMES } from './throws.js';
-import { ROLE, beats, roleName, sameRoof } from './roles.js';
+import { ROLE, beats, roleName, sameRoof, refillIn, PASS_REFILL_AT } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
 import { plateText, popAlpha, HOLD_MS, OUT_MS } from './render.js';
 
 const TRUCE = 200, ROUND_CAP = 6000, NO_LOAD = 600, POP_MS = HOLD_MS + OUT_MS; // rules: the last 200 ticks of a round; a round with no win; no sleigh in a round's first 600 ticks
 const JUMP = 1200, PICK = 200, FROZEN = 60, MELTED = 200, SPEED = 100; // rules (ticks): drop jumps, pickups, out timers; walking speed in units/s
 const THINK = 10, HOLD = 60, ORDERS = 160, CALLOUT = 60, REVEAL = 200; // ticks: the what-now cadence, a director line's hold, the card, the callout, no truce map after joining
+const SUIT_UP = 400; // ticks: a suit is worth the walk only if the round lasts this long after you reach the pass
 const INK = '#12202b';
 export const PATHS = ['Snowdown', 'Stuffed Stocking', 'Sleigh Ride', 'Snow Day']; // the win byte's and WIN event's path
 const ROLES = [ROLE.ELF, ROLE.YETI, ROLE.QUEEN];
@@ -129,11 +130,20 @@ export function goalFor(st) {
   return st.role === ROLE.ELF && !st.gift && st.next && dist(st, st.ring) / SPEED > liftIn(st.tick) / 20 && !sameRoof(st.ring, st.next) ? 'next' : 'ring';
 }
 const left = (at, n, tick) => Math.max(0, (at ?? tick) + n - tick);
+// The carrier line's other use of a present, when the Yeti Pass is at most twice as far as her Queen (or the ring): too
+// late (the round wipes within the walk plus 20 s), a suit, or when the empty pass refills.
+function passOption(st) {
+  const to = st.queen ?? st.ring;
+  if (st.role !== ROLE.ELF || !st.pass || !to || dist(st, st.pass) > 2 * dist(st, to)) return '';
+  const secs = Math.round(dist(st, st.pass) / SPEED);
+  return st.wipeIn < secs * 20 + SUIT_UP ? ' · too late to suit up' : st.suits > 0 ? ` · or Yeti Pass ${secs} s (${st.suits} suit${st.suits === 1 ? '' : 's'})`
+    : ` · Yeti Pass refills in ${fmtClock(refillIn(st.tick))}`;
+}
 const DIRECTOR = [ // in priority order; each gives its line, or null when it does not apply
   (st) => st.out && (st.role === ROLE.QUEEN ? `Melted: back in ${Math.ceil(left(st.outAt, MELTED, st.tick) / 20)} s` : `Frozen: thaw in ${(left(st.outAt, FROZEN, st.tick) / 20).toFixed(1)} s`),
   (st) => st.wipeIn <= TRUCE && `Truce: Fresh Snowfall in ${fmtClock(st.wipeIn)}`, // nothing scores in the truce
   (st) => st.gift && `Deliver: ${goalFor(st) === 'queen' ? `Queen ${Math.round(dist(st, st.queen) / SPEED)} s away` : "meet your Queen at Santa's ring"}` // as the arrow says
-    + ` · melts ${fmtClock(left(st.pickedAt, MELT_TICKS, st.tick))}${st.pass && st.suits === 0 && st.queen && dist(st, st.pass) < dist(st, st.queen) ? ' · Yeti Pass empty' : ''}`,
+    + ` · melts ${fmtClock(left(st.pickedAt, MELT_TICKS, st.tick))}${passOption(st)}`,
   (st) => st.foeYeti && (st.role === ROLE.QUEEN ? `Enemy Yeti ${Math.round(dist(st, st.foeYeti) / SPEED)} s away: it topples you, keep moving`
     : st.role === ROLE.ELF && !st.gift ? `Splat that Yeti (white ring): +100${st.crownsAll?.[st.foeYeti.team] === st.crownsToWin - 1 ? ' · one topple from winning!' : ''}` : null),
   (st) => st.role === ROLE.ELF && st.lastPick != null && st.tick - st.lastPick < PICK && `Next present in ${fmtClock(st.lastPick + PICK - st.tick)}${st.volunteer ? '' : ' · or press C to be Queen'}`,
@@ -361,7 +371,10 @@ export class Hud {
     this.goal = st.ring ? goalFor(st) : null;
     a.ring = st.ring && keep(a.ring, `Santa's ring: ${secs(st.ring)} s${same && late ? ` (lands again ${fmtClock(lift)})` : ''}`);
     a.next = st.next && keep(a.next, `Santa's next rooftop: ${secs(st.next)} s (lands ${fmtClock(lift)})`);
-    a.pass = st.pass && keep(a.pass, `Yeti Pass: ${secs(st.pass)} s`);
+    // the pass arrow only for a carrier who can still use a suit: suits left, or the mid refill lands before she would
+    const walk = st.pass ? secs(st.pass) * 20 : 0;
+    a.pass = st.pass && st.role === ROLE.ELF && st.gift && this.end - t >= walk + SUIT_UP && (st.suits > 0 || (t % JUMP < PASS_REFILL_AT && refillIn(t) <= walk))
+      ? keep(a.pass, `Yeti Pass: ${secs(st.pass)} s`) : null;
     a.queen = st.role === ROLE.ELF && st.queen ? keep(a.queen, `Your Queen: ${secs(st.queen)} s`) : null; // a Queen's own SCORES position is up to 2 s old
     this.lift = keep(this.lift, `Santa lifts off ${fmtClock(lift)}${liftLoads(t + lift, this.start, this.end) ? '' : ' (no sleigh this time)'}`);
     this.line = director({ ...st, held: this.line, wipeIn: this.end - t });

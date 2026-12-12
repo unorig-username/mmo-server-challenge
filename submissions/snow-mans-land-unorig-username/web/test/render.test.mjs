@@ -204,6 +204,12 @@ test("draw: one arrow per place: a faint arrow within 300 units of the goal's ta
   assert.deepEqual([count(near, labels.ring.text), count(near, 'Your Queen: 11 s')], [0, 1], 'the Queen goal at the ring hides the ring arrow');
 });
 
+test('draw: the Yeti Pass label says when an empty pass refills', () => {
+  const pass = (suits) => ({ x: 5000, y: 5050, suits, refill: '0:12', from: null, to: { x: 6000, y: 5000 } });
+  assert.equal(count(arrows({ pass: pass(0) }).texts, 'Yeti Pass: 0 suits · refills 0:12'), 1);
+  assert.equal(count(arrows({ pass: pass(1) }).texts, 'Yeti Pass: 1 suit'), 1, 'suits left: no refill clock');
+});
+
 test('draw: an arrow label sits clear of its own triangle, whichever way it points', () => {
   const sc = 1.6, rad = 1080 * 0.42; // the goal arrow's scale at time 1000 (the pulse's low point), the arrow circle
   for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.6, 0.8], [-0.8, -0.6]]) {
