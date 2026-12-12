@@ -192,7 +192,7 @@ WIN's `y` is win + 200 for an instant win and the wipe tick itself for Snow Day.
 | 0xB3 | TEAM_PICK | `u8 team` | Accepted within 100 ticks of WELCOME, ignored after |
 | 0xB4 | CROWN | empty | Takes your team's crown when it is empty or held by a conscript and you are not out. From the conscript Queen herself it makes her a volunteer. A CROWN with any payload is ignored |
 
-Unknown or malformed extension frames from a client are ignored. There is no ROUND_END frame: the wipe tick comes from GAME_HELLO and WIN's `y`. The round's winner is the `win` byte of the last SCORES when it is set (the first win of a round stands), otherwise the team with the most territory in the last SCORES before the wipe (Snow Day). The truce freezes everything for 200 ticks, so every player gets those final SCORES at least 5 times.
+Unknown or malformed extension frames from a client are ignored. A client that sends more than 256 DATA datagrams, or more than 256 frames other than ignored extension frames, in one tick gets BYE, like the reference server's per-tick limit. There is no ROUND_END frame: the wipe tick comes from GAME_HELLO and WIN's `y`. The round's winner is the `win` byte of the last SCORES when it is set (the first win of a round stands), otherwise the team with the most territory in the last SCORES before the wipe (Snow Day). The truce freezes everything for 200 ticks, so every player gets those final SCORES at least 5 times.
 
 ### Conventions
 

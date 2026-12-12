@@ -28,6 +28,9 @@ use tide::udp::{parse_data, HELLO_MIN, K_BYE, K_CONNECT, K_DATA, K_HELLO};
 
 const PORTS: u16 = 16;
 const RECV_BATCH: usize = 64;
+/// The reference server's per-tick limit: a session that sends more DATA datagrams, or more messages, in
+/// one tick gets BYE. Browsers and bots send a few of each per tick.
+const IN_MAX: u32 = 256;
 /// 5 s of silence.
 const TIMEOUT_TICKS: u32 = 100;
 /// Cookie epochs of 10 s.
@@ -92,6 +95,8 @@ pub(crate) struct Session {
     pub sock: usize,
     nonce: u64,
     last_rx: u32,
+    /// DATA datagrams received on tick `last_rx`.
+    rx_n: u32,
     pub slot: Option<usize>,
     pub out: RelOut,
     pub inp: RelIn,
@@ -102,7 +107,7 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn new(st: St, sid: u32, addr: SocketAddr, sock: usize, nonce: u64, tick: u32) -> Self {
-        Session { st, sid, addr, name: net::to_storage(addr), sock, nonce, last_rx: tick, slot: None, out: RelOut::new(), inp: RelIn::new(), inbox: Vec::new(), max_sent: 0 }
+        Session { st, sid, addr, name: net::to_storage(addr), sock, nonce, last_rx: tick, rx_n: 0, slot: None, out: RelOut::new(), inp: RelIn::new(), inbox: Vec::new(), max_sent: 0 }
     }
 }
 
@@ -205,7 +210,12 @@ impl Net {
                 if s.st != St::Open || s.sid != data.session || s.addr != addr || s.sock != k {
                     return;
                 }
+                s.rx_n = if s.last_rx == tick { s.rx_n + 1 } else { 1 };
                 s.last_rx = tick;
+                if s.rx_n > IN_MAX {
+                    self.close(sess, i, true);
+                    return;
+                }
                 s.out.on_ack(data.ack);
                 let mut bad = false;
                 for (seq, body) in data.rel {
@@ -224,8 +234,9 @@ impl Net {
                             .is_err();
                     });
                 }
-                if bad {
-                    self.close(sess, i, true); // a malformed core frame drops the client
+                // a malformed core frame or a flood drops the client; close clears the inbox before phase 2
+                if bad || s.inbox.len() > IN_MAX as usize {
+                    self.close(sess, i, true);
                 }
             }
             Some(&K_BYE) if d.len() >= 5 => {
@@ -321,4 +332,64 @@ pub(crate) fn run(cfg: Config) -> io::Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tide::udp::{put_data_header, put_rel, set_nrel};
+
+    /// A worker with one socket, and one open session (id 0, opened on tick 0) from `peer`.
+    fn worker() -> (Net, Vec<Session>, UdpSocket) {
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        let sess = vec![Session::new(St::Open, 0, peer.local_addr().unwrap(), 0, 0, 0)];
+        (Net::new(vec![UdpSocket::bind("127.0.0.1:0").unwrap()]), sess, peer)
+    }
+
+    /// A DATA datagram from session 0 carrying reliable message `seq` with `body`, or nothing if `seq` is 0.
+    fn data(seq: u32, body: &[u8]) -> Vec<u8> {
+        let mut d = Vec::new();
+        let at = put_data_header(&mut d, 0, 0, 0, seq + 1, 0, 1);
+        if seq > 0 {
+            put_rel(&mut d, seq, body);
+            set_nrel(&mut d, at, 1);
+        }
+        d
+    }
+
+    fn assert_bye(peer: &UdpSocket) {
+        let mut b = [0u8; 64];
+        let n = peer.recv(&mut b).unwrap();
+        assert_eq!(&b[..n], &[K_BYE, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn datagram_flood_gets_bye() {
+        let (mut net, mut sess, peer) = worker();
+        let (addr, ack, c) = (peer.local_addr().unwrap(), data(0, &[]), Cookies::new());
+        for tick in [0, 1] {
+            for _ in 0..IN_MAX {
+                net.on_dgram(&mut sess, 0, addr, &ack, tick, 0, &c);
+            }
+        }
+        assert!(sess[0].st == St::Open, "256 a tick is allowed, on the join tick too");
+        net.on_dgram(&mut sess, 0, addr, &ack, 1, 0, &c);
+        assert!(sess[0].st == St::Closing);
+        assert_bye(&peer);
+    }
+
+    #[test]
+    fn message_flood_gets_bye_before_phase_2() {
+        let (mut net, mut sess, peer) = worker();
+        let (addr, c) = (peer.local_addr().unwrap(), Cookies::new());
+        let crowns = |n: u32| [1u8, 0, 0xB4].repeat(n as usize);
+        net.on_dgram(&mut sess, 0, addr, &data(1, &crowns(IN_MAX)), 1, 0, &c);
+        assert!(sess[0].st == St::Open && sess[0].inbox.len() == IN_MAX as usize);
+        sess[0].inbox.clear(); // phase 2
+        net.on_dgram(&mut sess, 0, addr, &data(2, &crowns(IN_MAX / 2)), 2, 0, &c);
+        net.on_dgram(&mut sess, 0, addr, &data(3, &crowns(IN_MAX / 2 + 1)), 2, 0, &c);
+        assert!(sess[0].st == St::Closing && sess[0].inbox.is_empty(), "257 in one tick, across two datagrams");
+        assert_bye(&peer);
+    }
 }
