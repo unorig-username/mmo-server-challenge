@@ -198,7 +198,7 @@ Unknown or malformed extension frames from a client are ignored. There is no ROU
 
 - **3-bit packing** (PAINT_WINDOW and MINIMAP): values in row-major order, x fastest, as one little-endian bit stream. Value i sits in stream bits 3i to 3i+2, low bit first, where stream bit b is bit (b % 8) of byte b / 8. The last byte's spare high bits are 0. A value is the stored paint value: 0 is fresh snow, 1 to 4 is team + 1.
 - **PAINT_WINDOW origin:** `cx, cy` is the window's top-left paint cell (0 to 399). The window is 32 x 24 cells with your cell at column 16, row 12, clamped to stay on the map (`cx` at most 368, `cy` at most 376).
-- **MINIMAP regions:** region (rx, ry) covers paint cells x 8rx to 8rx+7 and y 8ry to 8ry+7. Its value is the most common stored value among those 64 cells, ties going to the lowest value.
+- **MINIMAP regions:** region (rx, ry) covers paint cells x 8rx to 8rx+7 and y 8ry to 8ry+7. Its value is the most common stored value among those 64 cells on the frame's tick (no staleness), ties going to the lowest value.
 - **Octant:** as above, 0 is +x, 2 is +y, 4 is -x, 6 is -y. See `crates/server/src/game/throws.rs`.
 - **Positions in frames** (event x and y, `queen_x`, `queen_y`) are whole world units, the fraction dropped.
 - Full details are in the module doc of `crates/server/src/ext.rs`.
