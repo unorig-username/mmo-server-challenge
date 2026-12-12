@@ -534,7 +534,8 @@ impl Game {
 
     /// Spec 14.3: each Queen who is not out collects the presents of her own team's carriers (not out)
     /// within 30 units: +1 stocking and +20 to the carrier, +5 to the Queen. The present that takes it to the
-    /// live target wins for its carrier, and no present after it counts (nor any in a truce).
+    /// live target wins, sealed by a volunteer Queen herself or else by its carrier, and no present after it
+    /// counts (nor any in a truce).
     fn deliver(&mut self, tick: u32) {
         let target = self.royal.target;
         for team in 0..TEAMS as u8 {
@@ -552,12 +553,12 @@ impl Game {
                     *stocking += 1;
                     tele.vol[team as usize] += vol as u32;
                     if *stocking >= target {
-                        by = Some((p.id[c], c));
+                        by = Some(if vol { (p.id[q], q) } else { (p.id[c], c) });
                     }
                 }
             });
-            if let Some((id, c)) = by {
-                self.check_win(tick, team, id, Some(c), STOCKING);
+            if let Some((id, s)) = by {
+                self.check_win(tick, team, id, Some(s), STOCKING);
             }
         }
     }
@@ -1047,6 +1048,9 @@ mod tests {
         assert!(!msg(&mut g, b, Msg::Resume(tok), 1011).is_empty());
         assert_eq!((g.players.team[b], g.players.merit[b], g.players.merit[a], g.team_n), (1, 70, 0, [0, 2, 0, 0]));
         assert_eq!((g.queen_of(1), g.players.role[a]), (None, ELF), "the old session's crown empties: no ghost Queen");
+        // the browser sends CROWN once it is back as a volunteer Queen: b is crowned on her old team, a stays an Elf
+        msg(&mut g, b, Msg::Crown, 1012);
+        assert_eq!((g.royal.queen[1], g.players.role[b], g.players.role[a]), (Some(Queen { slot: b, id: g.players.id[b], volunteer: true }), QUEEN, ELF));
         // the old session's drop keeps nothing, and b's token is unchanged
         leave(&mut g, a, 1012);
         let c = join(&mut g, 1013, (5000.0, 9000.0));
@@ -1728,10 +1732,10 @@ mod tests {
         run(&mut g, 2..3);
         assert_eq!((g.players.gift[b], g.royal.stocking[0]), (true, 1));
         // thawed, at 29 the next present fills the stocking (4 live players: the target is the floor, 30)
-        // and wins for its carrier
+        // and wins, sealed by the volunteer Queen herself
         (g.players.out_until[q], g.royal.stocking[0]) = (0, 29);
         run(&mut g, 3..4);
-        let id = g.players.id[b];
+        let id = g.players.id[q];
         assert_eq!((g.royal.stocking[0], g.royal.won), (30, Some(Win { team: 0, path: STOCKING, id })));
         let mut ev = Vec::new();
         g.events(3, &mut ev);
@@ -1767,11 +1771,12 @@ mod tests {
         assert_eq!((g.players.merit[c], g.players.merit[q]), (20, 5));
     }
 
+    /// A conscript's stocking is sealed by the carrier: she gets MERIT_WIN.
     #[test]
     fn merit_win_by_slot() {
         let mut g = game();
         let q = put(&mut g, 1, (5000.0, 5000.0), 0, ELF);
-        g.make_queen(q, true);
+        g.make_queen(q, false);
         let c = put(&mut g, 1, (5020.0, 5000.0), 0, ELF);
         (g.players.gift[c], g.royal.stocking[0]) = (true, 29);
         run(&mut g, 1..2);
@@ -1782,6 +1787,20 @@ mod tests {
         g.royal.loads[0] = 3;
         g.check_win(5, 0, 0, None, SLEIGH_RIDE);
         assert_eq!((g.royal.won.map(|w| w.path), g.players.merit[s]), (Some(SLEIGH_RIDE), 0));
+    }
+
+    /// A volunteer Queen seals her own stocking: the WIN names her and she gets MERIT_WIN; her carrier
+    /// gets the delivery's merit only.
+    #[test]
+    fn volunteer_queen_seals_her_stocking() {
+        let mut g = game();
+        let q = put(&mut g, 1, (5000.0, 5000.0), 0, ELF);
+        g.make_queen(q, true);
+        let c = put(&mut g, 1, (5020.0, 5000.0), 0, ELF);
+        (g.players.gift[c], g.royal.stocking[0]) = (true, g.royal.target - 1);
+        run(&mut g, 1..2);
+        assert_eq!(g.royal.won, Some(Win { team: 0, path: STOCKING, id: g.players.id[q] }));
+        assert_eq!((g.players.merit[q], g.players.merit[c]), (MERIT_COLLECT + MERIT_WIN, MERIT_DELIVER));
     }
 
     #[test]
@@ -1796,13 +1815,14 @@ mod tests {
     }
 
     /// The stocking target follows the live players: at 600 (target 100) the present that takes the
-    /// stocking from 99 to 100 wins; at 1,200 (target 200) the same present does not.
+    /// stocking from 99 to 100 wins (for the carrier: her Queen is a conscript); at 1,200 (target 200) the
+    /// same present does not.
     #[test]
     fn stocking_win_uses_live_target() {
         for (live, before, won) in [(400, 99, true), (800, 99, false)] {
             let mut g = game();
             let q = put(&mut g, 1, (5000.0, 5000.0), 0, ELF);
-            g.make_queen(q, true);
+            g.make_queen(q, false);
             let c = put(&mut g, 1, (5020.0, 5000.0), 0, ELF);
             (g.players.gift[c], g.royal.stocking[0], g.live) = (true, before, live);
             run(&mut g, 1..2);
@@ -1820,7 +1840,7 @@ mod tests {
         let y = put(&mut g, 1001, (5000.0, 5000.0), 0, YETI);
         let q = put(&mut g, 1001, (5000.0, 5040.0), 1, QUEEN);
         let q0 = put(&mut g, 1001, (8000.0, 8000.0), 0, ELF);
-        g.make_queen(q0, true);
+        g.make_queen(q0, false); // a conscript: the carrier seals it
         let c = put(&mut g, 1001, (8100.0, 8000.0), 0, ELF); // out of her reach for now
         (g.players.gift[c], g.players.picked[c]) = (true, 1001);
         (g.royal.stocking, g.live) = ([99, 120, 0, 120], 396);
@@ -1940,8 +1960,9 @@ mod tests {
         assert_eq!(g.royal.suits, 11);
     }
 
-    /// Team 0 wins Stuffed Stocking at `tick`: its Queen collects the present that fills the stocking (the
-    /// target is the floor, 30, with few players), well away from the early drop rings. Returns the carrier.
+    /// Team 0 wins Stuffed Stocking at `tick`: its volunteer Queen collects the present that fills the
+    /// stocking (the target is the floor, 30, with few players), well away from the early drop rings.
+    /// Returns the Queen, who sealed it.
     fn win_stocking(g: &mut Game, tick: u32) -> usize {
         let q = put(g, tick, (5000.0, 5000.0), 0, ELF);
         g.make_queen(q, true);
@@ -1949,7 +1970,7 @@ mod tests {
         (g.players.gift[c], g.players.picked[c], g.royal.stocking[0]) = (true, tick, 29);
         run(g, tick..tick + 1);
         assert_eq!(g.royal.won.map(|w| w.path), Some(STOCKING));
-        c
+        q
     }
 
     /// The midpoint of drops k and k + 1: the pass jump k + 1 sets.
@@ -1965,16 +1986,16 @@ mod tests {
     #[test]
     fn win_sets_round_end_to_win_plus_200() {
         let mut g = game_at(3010);
-        let c = win_stocking(&mut g, 3010);
+        let q = win_stocking(&mut g, 3010);
         assert_eq!(g.round, Round { n: 1, start: 600, end: 3210 });
-        let fresh = g.players.fresh[c];
-        msg(&mut g, c, Msg::Move(1, 1.0, 0.0), 3011);
+        let fresh = g.players.fresh[q];
+        msg(&mut g, q, Msg::Move(1, 1.0, 0.0), 3011);
         run(&mut g, 3011..3210);
-        assert_eq!((g.round.n, g.players.fresh[c]), (1, fresh), "the celebration is a truce: no footprints");
+        assert_eq!((g.round.n, g.players.fresh[q]), (1, fresh), "the celebration is a truce: no footprints");
         run(&mut g, 3210..3211);
         assert_eq!(g.round, Round { n: 2, start: 3210, end: 9210 });
-        assert_eq!(g.winner, Some(Win { team: 0, path: STOCKING, id: g.players.id[c] }));
-        assert_eq!((g.royal.won, g.royal.stocking, g.players.fresh[c]), (None, [0; 4], 1), "wiped; this tick's footprint opens round 2");
+        assert_eq!(g.winner, Some(Win { team: 0, path: STOCKING, id: g.players.id[q] }));
+        assert_eq!((g.royal.won, g.royal.stocking, g.players.fresh[q]), (None, [0; 4], 1), "wiped; this tick's footprint opens round 2");
         let mut r = tide::proto::Rd::new(&g.board[3..]);
         assert_eq!(r.u32(), Some(2), "the board is ranked on the wipe tick, not only every 40");
     }
@@ -2139,13 +2160,13 @@ mod tests {
     #[test]
     fn round_end_line() {
         let mut g = game_at(3010);
-        let c = win_stocking(&mut g, 3010);
+        let q = win_stocking(&mut g, 3010);
         g.tele.topple(9);
         run(&mut g, 3011..3210);
         assert_eq!(g.tele.ended, None);
         g.advance(3210);
         let e = g.tele.ended.take().unwrap();
-        assert_eq!(e.line(), format!("[round] n=1 len=2610 path=stocking team=0 winner={} stocking=30,0,0,0 target=30 topples=1/1 vol=1,0,0,0 picks=0 melts=0 suits_out=-", g.players.id[c]));
+        assert_eq!(e.line(), format!("[round] n=1 len=2610 path=stocking team=0 winner={} stocking=30,0,0,0 target=30 topples=1/1 vol=1,0,0,0 picks=0 melts=0 suits_out=-", g.players.id[q]));
         assert_eq!((g.tele.topples, g.tele.vol, g.tele.ended), (0, [0; 4], None), "the next round counts afresh");
     }
 

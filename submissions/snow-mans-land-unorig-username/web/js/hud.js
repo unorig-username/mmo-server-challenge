@@ -132,7 +132,7 @@ const DIRECTOR = [ // in priority order; each gives its line, or null when it do
   (st) => st.wipeIn <= TRUCE && `Truce: Fresh Snowfall in ${fmtClock(st.wipeIn)}`, // nothing scores in the truce
   (st) => st.gift && `Deliver: ${goalFor(st) === 'queen' ? `Queen ${Math.round(dist(st, st.queen) / SPEED)} s away` : "meet your Queen at Santa's ring"}` // as the arrow says
     + ` · melts ${fmtClock(left(st.pickedAt, MELT_TICKS, st.tick))}${st.pass && st.suits === 0 && st.queen && dist(st, st.pass) < dist(st, st.queen) ? ' · Yeti Pass empty' : ''}`,
-  (st) => st.role === ROLE.ELF && st.lastPick != null && st.tick - st.lastPick < PICK && `Next present in ${fmtClock(st.lastPick + PICK - st.tick)}`,
+  (st) => st.role === ROLE.ELF && st.lastPick != null && st.tick - st.lastPick < PICK && `Next present in ${fmtClock(st.lastPick + PICK - st.tick)}${st.volunteer ? '' : ' · or press C to be Queen'}`,
   (st) => st.role === ROLE.ELF && !st.volunteer && st.ring && dist(st, st.ring) <= 400 && "Press C: be your team's Queen",
   (st) => (st.role === ROLE.QUEEN ? (st.volunteer ? `Walk into teammates carrying gift boxes: stocking ${st.stocking}/${st.target}` : "Stay near Santa's ring, or press C to keep the crown")
     : st.role === ROLE.YETI ? `Hunt enemy Queens (gold halos): ${st.crowns}/${st.crownsToWin} topples` : "Grab a present in Santa's ring"),
@@ -159,9 +159,11 @@ export const ordersText = (r, team, next = false) =>
 // The join callout when Santa's ring lifts off before you could reach it: d units to the next ring, lands in `lift` ticks.
 export const calloutText = (d, lift) => `Santa's next rooftop: ${Math.round(d).toLocaleString('en-US')} away, lands in ${fmtClock(lift)}. Go!`;
 // What C says instead of sending CROWN, or null to send it: a volunteer's crown, yours or another's, stays put, and
-// the server ignores a player who is out. A conscript Queen's CROWN makes her a volunteer.
-export const crownRefusal = (role, volunteer, out) =>
-  volunteer ? (role === ROLE.QUEEN ? "You're already the Queen" : 'Your crown is taken by a volunteer') : out ? 'Thaw out first' : null;
+// the server ignores a player who is out. A conscript Queen's CROWN makes her a volunteer. Crowning takes your present,
+// so a carrier's first C only warns; armed: a second C within 2 s of it, which sends.
+export const crownRefusal = (role, volunteer, out, gift = false, armed = false) =>
+  volunteer ? (role === ROLE.QUEEN ? "You're already the Queen" : 'Your crown is taken by a volunteer') : out ? 'Thaw out first'
+    : gift && !armed ? 'C again to be Queen: you lose your present' : null;
 // Whether a volunteer holds your team's crown: the SCORES bit (scVol, from SCORES tick scTick), or you, a Queen whose C
 // went at tick crownAt, after that SCORES (the next one shows the bit up to 40 ticks later).
 export const isVolunteer = (scVol, role, crownAt, scTick) => scVol || (role === ROLE.QUEEN && crownAt > scTick);
@@ -326,6 +328,10 @@ export class Hud {
     if (old) this.slot.splice(i, 1);
     if (item) this.slot.push({ kind, k: 0, w: 0, w1: 0, ...item });
   }
+  // Your first delivery of a round, with no volunteer on your team: offer the crown for 6 s from tick t.
+  offerCrown(t, team) {
+    this.put('offer', { pri: 1, end: t + 120, lines: ["Be your team's Queen: press C", "Walk into carriers to fill the stocking. You're the one who wins it"], chip: TEAMS[team].color, keyC: true });
+  }
   // What now, on a 10-tick cadence (never per frame): every string here is rebuilt at most twice a second and measured
   // again only when its text changes. st: as for goalFor and director, without held.
   think(st) {
@@ -373,6 +379,11 @@ export class Hud {
     const width = (l, str = l.text) => { if (l.k !== u) { l.k = u; l.w = g.measureText(str).width; } return l.w; }; // once per text and size
     const plate = (x, y, w, h) => { g.fillStyle = 'rgba(255,255,255,0.78)'; g.fillRect(x, y, w, h); };
     const pill = (str, x, y, color) => { font(11, 800); g.fillStyle = color; g.fillRect(x, y - 12 * u, g.measureText(str).width + 10 * u, 16 * u); text(str, x + 5 * u, y, '#fff'); };
+    const keycap = (cx, cy) => { // a pulsing C key centred on (cx, cy)
+      const p = 1 + 0.12 * (0.5 + 0.5 * Math.sin((o.time / 1000) * 2 * Math.PI)), cs = 18 * u * p;
+      g.fillStyle = INK; g.fillRect(cx - cs / 2, cy - cs / 2, cs, cs);
+      font(13 * p, 800); text('C', cx, cy + 4.5 * u * p, '#fff', 'center');
+    };
     const pips = (n, of, x, y, color) => {
       for (let i = 0; i < of; i++) { g.beginPath(); g.arc(x + i * 12 * u, y, 4.5 * u, 0, 7); g.fillStyle = i < n ? color : '#fff'; g.fill(); g.strokeStyle = '#46606f'; g.lineWidth = 1; g.stroke(); }
     };
@@ -418,17 +429,13 @@ export class Hud {
     // with a pulsing C keycap on "Press C"
     const bl = this.badge, dl = this.line;
     if (me && bl && dl) {
-      const chip = dl.cond === 5 ? 26 * u : 0; // "Press C"
+      const chip = dl.text.startsWith('Press C') ? 26 * u : 0;
       font(18, 800); const w1 = width(bl); font(15, 700); const w2 = width(dl) + chip;
       const bw = Math.max(w1, w2) + 28 * u, by = v.h - m - 52 * u, x2 = v.w / 2 - w2 / 2;
       plate(v.w / 2 - bw / 2, by, bw, 52 * u);
       font(18, 800); text(bl.text, v.w / 2, by + 22 * u, INK, 'center');
       font(15, 700); text(dl.text, x2 + chip, by + 43 * u);
-      if (chip) {
-        const p = 1 + 0.12 * (0.5 + 0.5 * Math.sin((o.time / 1000) * 2 * Math.PI)), cs = 18 * u * p, cx = x2 + 9 * u, cy = by + 38 * u;
-        g.fillStyle = INK; g.fillRect(cx - cs / 2, cy - cs / 2, cs, cs);
-        font(13 * p, 800); text('C', cx, cy + 4.5 * u * p, '#fff', 'center');
-      }
+      if (chip) keycap(x2 + 9 * u, by + 38 * u);
     }
     // pop-ups on ink plates over your label (v.you from render.js), newest lowest, rising a little: 1.2 s at full
     // opacity, then a 0.4-s fade, so they read over any crowd
@@ -465,7 +472,7 @@ export class Hud {
       g.restore();
     }
     // the top-centre slot, one item at a time: the truce banner (a win's celebration up to the wipe, naming who sealed it,
-    // or the frozen result in the Snow Day truce), else the join callout, else the first-orders card
+    // or the frozen result in the Snow Day truce), else the join callout, else the first-orders card or the crown offer
     const top = slotTop(this.slot, tick);
     if (top?.kind === 'banner') {
       const [big, sub] = top.lines;
@@ -473,14 +480,15 @@ export class Hud {
       if (fit < 1) font(40 * fit, 800);
       halo(big, v.w / 2, v.h * 0.16, top.color, 6 * u); // white halos, as the announcer's, so amber reads on pale snow
       if (sub) { font(18); halo(sub, v.w / 2, v.h * 0.16 + 32 * u, INK, 4 * u); }
-    } else if (top) { // a white plate at (w/2, 0.30h): line 1 at 28 px with your team's chip, line 2 at 18 px
-      const [l1, l2] = top.lines, chip = top.chip ? 34 * u : 0;
+    } else if (top) { // a white plate at (w/2, 0.30h): line 1 at 28 px with your team's chip (and the crown offer's C key), line 2 at 18 px
+      const [l1, l2] = top.lines, chip = (top.chip ? 34 * u : 0) + (top.keyC ? 30 * u : 0);
       if (top.k !== u) { font(18); top.w1 = g.measureText(l2).width; }
       font(28, 800); const w1 = width(top, l1) + chip, pw = Math.max(w1, top.w1) + 48 * u, ph = (l2 ? 88 : 56) * u, py = v.h * 0.3 - ph / 2;
       g.fillStyle = '#fff'; g.fillRect(v.w / 2 - pw / 2, py, pw, ph);
       g.strokeStyle = INK; g.lineWidth = 2; g.strokeRect(v.w / 2 - pw / 2, py, pw, ph);
-      if (chip) { g.fillStyle = top.chip; g.fillRect(v.w / 2 - w1 / 2, py + 16 * u, 24 * u, 24 * u); }
+      if (top.chip) { g.fillStyle = top.chip; g.fillRect(v.w / 2 - w1 / 2, py + 16 * u, 24 * u, 24 * u); }
       text(l1, v.w / 2 - w1 / 2 + chip, py + 38 * u);
+      if (top.keyC) keycap(v.w / 2 - w1 / 2 + chip - 18 * u, py + 28 * u);
       if (l2) { font(18); text(l2, v.w / 2, py + 72 * u, INK, 'center'); }
     }
     // the announcer's banner for 2.5 s, popping in and fading out: high (clear of the card at 0.30h), or low when the

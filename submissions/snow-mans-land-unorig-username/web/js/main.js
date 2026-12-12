@@ -53,6 +53,10 @@ const estTick = () => ctx.serverTick + (performance.now() - ctx.serverTickAt) / 
 let useSeq = 0, curStart = null, holding = false, mouse = null, aimWorld = null; // curStart: the round's start at the last TICK_END
 let selfWas = null; // your {role, gift, out} at the previous TICK_END, for pop-ups
 let selfAt = null, crownAt = -Infinity; // your position at the last TICK_END (where the server lands your throw); the tick your last C went
+// The crown across a drop: the round start when you dropped as your team's volunteer Queen, else null; true from the C
+// a restore sends until your TICK_END shows it worked or a SCORES shows a teammate holds it. armedAt: a carrier's first C (ms).
+let crownBack = null, crownWait = false, armedAt = -Infinity, deliveredYet = false; // deliveredYet: this round
+const volunteer = () => isVolunteer(!!ctx.scores?.volunteer, ctx.self.role, crownAt, ctx.scores?.tick ?? hud.start);
 // Your latest landing that can still confirm hits: one is enough, since the 20-tick cooldown outlasts the 8-tick window.
 let mine = null, hitSoundTick = -1;
 const toppleAt = [-Infinity, -Infinity, -Infinity, -Infinity]; // by the toppled Queen's team: your last TOPPLED! pop-up for her
@@ -126,7 +130,7 @@ const throws = new Throws({
 const last = new Map(); // id -> [x, y, tick] of the previous STATE sample, to fill footprints between samples
 const pings = []; // live quick-pings (pings.js)
 // Fresh Snowfall, from whichever frame first shows the round changed (see Hud.roll)
-const wiped = (changed) => { if (changed) { paint.wipe(); ctx.scores = null; mine = null; ctx.self.lastPick = null; } };
+const wiped = (changed) => { if (changed) { paint.wipe(); ctx.scores = null; mine = null; ctx.self.lastPick = null; deliveredYet = crownWait = false; } };
 // What now (hud.think: the goal, arrow labels, director line, badge and top-centre slot) from your state, every 10th TICK_END
 function think(tick) {
   if (tick < hud.thinkAt) return;
@@ -134,7 +138,7 @@ function think(tick) {
   hud.think({
     tick, role: s.role, team: t, gift: s.gift, out: s.out, outAt: s.outAt, pickedAt: s.pickedAt, lastPick: s.lastPick, x: s.x, y: s.y,
     ring: ctx.drop, next: f ? f.at(period + 1) : null, pass: f && sc ? passAt(f, period) : null, queen: sc?.queen ?? null, suits: sc?.suits ?? 0,
-    volunteer: isVolunteer(!!sc?.volunteer, s.role, crownAt, sc?.tick ?? hud.start), stocking: sc?.stocking[t] ?? 0, target: sc?.target || '-', crowns: sc?.crowns[t] ?? 0, crownsToWin: hud.targets.crowns,
+    volunteer: volunteer(), stocking: sc?.stocking[t] ?? 0, target: sc?.target || '-', crowns: sc?.crowns[t] ?? 0, crownsToWin: hud.targets.crowns,
   });
 }
 Object.assign(ctx.handlers, {
@@ -163,7 +167,11 @@ Object.assign(ctx.handlers, {
       for (const t of selfPopups(selfWas, cur, far, meltedBy(s.pickedAt, m.tick))) { // s.pickedAt: still the pickup tick here
         hud.popup(t, performance.now());
         if (HURT[t]) kick(sh, HURT[t], performance.now());
-        if (t === 'Delivered!') delivered(s.team, m.x, m.y, true);
+        if (t === 'Delivered!') { // the first of the round offers the crown when no volunteer holds it
+          delivered(s.team, m.x, m.y, true);
+          if (!deliveredYet && !volunteer()) hud.offerCrown(m.tick, s.team);
+          deliveredYet = true;
+        }
       }
     }
     const at = pickedAtNext(selfWas, cur, m.tick, s.pickedAt ?? null);
@@ -173,6 +181,11 @@ Object.assign(ctx.handlers, {
     s.outAt = cur.out ? (selfWas?.out ? s.outAt : m.tick) : null;
     if (!s.meltWarned && meltWarnDue(s.pickedAt, m.tick, hud.end)) { s.meltWarned = true; hud.popup('Present melts 0:15', performance.now()); }
     if (selfWas && selfWas.role !== cur.role) hud.thinkAt = -Infinity; // a new role: its badge and director line at once
+    // the C a restore sent: worked once you are Queen, else a SCORES after it showing a volunteer means a teammate's crown
+    if (crownWait && (cur.role === ROLE.QUEEN || (ctx.scores?.volunteer && ctx.scores.tick > crownAt))) {
+      if (cur.role !== ROLE.QUEEN) toast('A teammate took the crown while you were away');
+      crownWait = false;
+    }
     selfWas = cur; curStart = hud.start;
     think(m.tick);
   },
@@ -231,11 +244,11 @@ canvas.addEventListener('pointerdown', (e) => { if (e.button === 0) { holding = 
 addEventListener('pointerup', () => { holding = false; });
 addEventListener('keydown', (e) => { if (e.code === 'Space' && !typing(e)) { holding = true; e.preventDefault(); } });
 addEventListener('keyup', (e) => { if (e.code === 'Space') holding = false; });
-addEventListener('keydown', (e) => { // C: take your team's crown, or keep it as its conscript Queen
+addEventListener('keydown', (e) => { // C: take your team's crown, or keep it as its conscript Queen; a carrier presses twice
   if (e.key.toLowerCase() !== 'c' || e.repeat || typing(e)) return;
-  const sc = ctx.scores, no = crownRefusal(ctx.self.role, isVolunteer(!!sc?.volunteer, ctx.self.role, crownAt, sc?.tick ?? hud.start), ctx.self.out);
-  if (no) toast(no, 2000);
-  else { ctx.net.send(enc.crown()); crownAt = estTick(); hud.thinkAt = -Infinity; } // a conscript Queen's line turns at once
+  const s = ctx.self, now = performance.now(), no = crownRefusal(s.role, volunteer(), s.out, s.gift, now - armedAt < 2000);
+  if (no) { toast(no, 2000); if (no.startsWith('C again')) armedAt = now; }
+  else { ctx.net.send(enc.crown()); crownAt = estTick(); armedAt = -Infinity; hud.put('offer', null); hud.thinkAt = -Infinity; } // a conscript Queen's line turns at once
 });
 let pingAt = -Infinity, waitAt = -Infinity; // your last sent ping (estimated server tick); a press inside its cooldown (ms)
 addEventListener('keydown', (e) => { // 1-4: a quick-ping to everyone within 150 units; the server takes one per 2 s
@@ -309,7 +322,13 @@ function dispatch(op, view) {
       break;
     case 0xa5: // RESUME_TOKEN: in the join bundle, and again when a RESUME brought your team and merit back
       token = m.token;
-      if (m.restored) toast('Welcome back! Team and merit kept; paint points restart.'); // Fresh Tracks are not kept
+      if (m.restored) { // Fresh Tracks are not kept
+        // a volunteer Queen back in the round she dropped in (GAME_HELLO has set it) presses C again, as she did before
+        crownWait = crownBack === hud.start;
+        if (crownWait) { ctx.net.send(enc.crown()); crownAt = estTick(); }
+        crownBack = null;
+        toast(`Welcome back! ${crownWait ? 'Crown, team' : 'Team'} and merit kept; paint points restart.`);
+      }
       break;
   }
   ctx.handlers[op]?.(m);
@@ -396,6 +415,7 @@ function join() {
   ctx.net.send(...f);
 }
 function dropped() {
+  crownBack = ctx.self.role === ROLE.QUEEN && volunteer() ? hud.start : null;
   ctx.predictor = null; // no input and no local movement until the next WELCOME
   const wait = rc.closed(performance.now());
   if (wait !== null) setTimeout(join, wait);

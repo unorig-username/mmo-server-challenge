@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, meltedBy, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, labelAlpha, Hud,
   goalFor, director, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, isVolunteer, Announcer, scoreBeats } from '../js/hud.js';
 import { decodeFlags, ROLE } from '../js/roles.js';
+import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
 
 const names = (id) => ({ 7: 'Kai' })[id] || '';
@@ -276,7 +277,8 @@ test('director: the first true condition of the six', () => {
   assert.equal(line({ x: 4600, wipeIn: 200 }), 'Truce: Fresh Snowfall in 0:10', 'beats Press C: nothing scores in the truce');
   assert.equal(line({ x: 4600, wipeIn: 201 }), "Press C: be your team's Queen");
   assert.equal(line({ out: true, outAt: 1482, wipeIn: 140 }), 'Frozen: thaw in 2.1 s', 'out beats the truce');
-  assert.equal(line({ lastPick: 1440, x: 5000 }), 'Next present in 0:07', 'beats Press C in the ring');
+  assert.equal(line({ lastPick: 1440, x: 5000 }), 'Next present in 0:07 · or press C to be Queen', 'beats Press C in the ring, and offers it');
+  assert.equal(line({ lastPick: 1440, x: 5000, volunteer: true }), 'Next present in 0:07', 'a volunteer holds the crown: no offer');
   assert.equal(line({ lastPick: 1300, x: 4600 }), "Press C: be your team's Queen", 'the next present is due; 400 from the ring');
   assert.equal(line({ x: 4600, volunteer: true }), "Grab a present in Santa's ring", 'a volunteer holds the crown');
   assert.equal(line({ x: 4599 }), "Grab a present in Santa's ring", '401 away');
@@ -295,7 +297,7 @@ test('director: a line holds at least 3 s, a more urgent one shows at once, and 
   assert.deepEqual([f.cond, f.at, f.text], [1, 1510, 'Frozen: thaw in 2.8 s'], 'frozen beats the held line at once');
   const n = director(me({ tick: 1500, lastPick: 1400 }));
   const n2 = director(me({ tick: 1520, lastPick: 1400, held: n }));
-  assert.deepEqual([n.text, n2.text, n2.at], ['Next present in 0:05', 'Next present in 0:04', 1500]);
+  assert.deepEqual([n.text, n2.text, n2.at], ['Next present in 0:05 · or press C to be Queen', 'Next present in 0:04 · or press C to be Queen', 1500]);
   assert.equal(director(me({ tick: 1530, lastPick: 1400, held: n2 })), n2, 'same text: the same object, so it is not measured again');
 });
 
@@ -343,6 +345,23 @@ test("crownRefusal: C sends CROWN unless a volunteer holds the crown or you are 
   assert.equal(crownRefusal(ROLE.YETI, true, false), 'Your crown is taken by a volunteer');
   assert.equal(crownRefusal(ROLE.QUEEN, false, true), 'Thaw out first');
   assert.equal(crownRefusal(ROLE.ELF, false, true), 'Thaw out first');
+  // carrying: the first C warns that the present goes, a second C within 2 s (armed) sends
+  assert.equal(crownRefusal(ROLE.ELF, false, false, true), 'C again to be Queen: you lose your present');
+  assert.equal(crownRefusal(ROLE.ELF, false, false, true, true), null, 'armed: send');
+  assert.equal(crownRefusal(ROLE.ELF, true, false, true), 'Your crown is taken by a volunteer', 'a volunteer holds it: no warning');
+  assert.equal(crownRefusal(ROLE.ELF, false, true, true), 'Thaw out first', 'out: no warning');
+});
+
+test('Hud.offerCrown: the crown offer after your first delivery, 6 s, with the C keycap and your team chip', () => {
+  const h = new Hud(names);
+  h.offerCrown(2000, 1);
+  const c = slotTop(h.slot, 2000);
+  assert.deepEqual([c.lines, c.keyC, c.chip], [["Be your team's Queen: press C", "Walk into carriers to fill the stocking. You're the one who wins it"], true, TEAMS[1].color]);
+  assert.equal(slotTop(h.slot, 2119), c);
+  assert.equal(slotTop(h.slot, 2120), null, 'gone after 6 s');
+  const g = stubContext();
+  h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 2000, time: 0, paint: null, self: null, next: null });
+  assert.deepEqual(g.rec.texts.filter((t) => t === 'C' || t.includes('Queen')), ["Be your team's Queen: press C", 'C'], 'drawn with its keycap');
 });
 
 test('slotTop: one item at a time, the highest priority still live', () => {
