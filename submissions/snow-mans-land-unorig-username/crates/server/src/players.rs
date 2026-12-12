@@ -167,6 +167,28 @@ mod tests {
         assert_eq!(p.alloc(0, 5, 28), Some(s));
     }
 
+    /// Churn at a steady population reuses the lowest freed slots, so `hi` (and with it the membership rows
+    /// a worker touches) only follows the population. 125 players of each residue, and every tick one
+    /// leaves and one of the same residue joins: a join finds a slot below 124 live and at most 2
+    /// quarantined (frees 4 ticks apart, quarantine 8), so the offset is at most 4 x 126 + 3.
+    #[test]
+    fn churn_keeps_hi_at_the_population() {
+        let mut p = Players::new(1);
+        let mut live: [Vec<usize>; 4] = Default::default();
+        for id in 0..500u32 {
+            live[id as usize % 4].push(p.alloc(0, id, 0).unwrap());
+        }
+        let mut rng = tide::rng::SplitMix64(7);
+        for tick in 1..40_000u32 {
+            let id = 500 + tick;
+            let l = &mut live[id as usize % 4];
+            let gone = l.swap_remove(rng.below(l.len() as u32) as usize);
+            p.free(gone, tick);
+            l.push(p.alloc(0, id, tick).unwrap());
+        }
+        assert!(p.hi[0] <= 4 * 126 + 4, "hi {}", p.hi[0]);
+    }
+
     #[test]
     fn reuse_resets_every_field() {
         let mut p = Players::new(1);
