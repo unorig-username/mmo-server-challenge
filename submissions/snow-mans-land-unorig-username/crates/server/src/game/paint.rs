@@ -1,8 +1,14 @@
 //! The paint map: 400 x 400 cells of 25 units, one byte each.
 
+use super::TEAMS;
+
 /// Cells per side.
 pub const PAINT: usize = 400;
 pub const PAINT_CELL: f32 = 25.0;
+/// Minimap regions per side, and paint cells per region side.
+pub const MINI: usize = 50;
+pub const REGION: usize = PAINT / MINI;
+const FRESH_REGION: [u8; TEAMS + 1] = [(REGION * REGION) as u8, 0, 0, 0, 0];
 
 /// Cell index of (x, y), row-major; each axis is clamped to 0..=399 (the cast saturates negatives and NaN to 0).
 pub fn paint_cell(x: f32, y: f32) -> usize {
@@ -17,21 +23,32 @@ fn axis(v: f32) -> usize {
 /// `on_change(cell, old)` callbacks report stored values.
 pub struct Paint {
     cells: Vec<u8>,
+    /// Per minimap region, row-major: how many of its cells hold each stored value, so the MINIMAP frame
+    /// costs 2,500 small argmax steps instead of a 160,000-cell scan.
+    regions: Vec<[u8; TEAMS + 1]>,
 }
 
 impl Paint {
     pub fn new() -> Self {
-        Paint { cells: vec![0; PAINT * PAINT] }
+        Paint { cells: vec![0; PAINT * PAINT], regions: vec![FRESH_REGION; MINI * MINI] }
     }
 
     pub fn get(&self, cell: usize) -> u8 {
         self.cells[cell]
     }
 
+    /// Region r's count of each stored value (r = ry * 50 + rx).
+    pub fn region(&self, r: usize) -> &[u8; TEAMS + 1] {
+        &self.regions[r]
+    }
+
     /// Paints `cell` for `team`; `on_change(cell, old)` runs only if the stored value changed.
     pub fn set(&mut self, cell: usize, team: u8, mut on_change: impl FnMut(usize, u8)) {
         let old = std::mem::replace(&mut self.cells[cell], team + 1);
         if old != team + 1 {
+            let n = &mut self.regions[cell / PAINT / REGION * MINI + cell % PAINT / REGION];
+            n[old as usize] -= 1;
+            n[team as usize + 1] += 1;
             on_change(cell, old);
         }
     }
@@ -54,6 +71,7 @@ impl Paint {
     /// Fresh snowfall: every cell back to 0.
     pub fn wipe(&mut self) {
         self.cells.fill(0);
+        self.regions.fill(FRESH_REGION);
     }
 }
 

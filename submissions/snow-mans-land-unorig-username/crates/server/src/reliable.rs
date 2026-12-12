@@ -55,10 +55,11 @@ impl RelOut {
 
     /// Messages never sent or unacked for `RESEND_TICKS`, oldest first, up to
     /// `max_bytes` of wire bytes (body plus `REL_HDR` each), stopping at the
-    /// first that doesn't fit to keep order. Pass at least `REL_MAX + REL_HDR`
-    /// or a full message can never be sent.
-    pub fn due(&mut self, tick: u32, max_bytes: usize) -> Vec<(u32, Range<usize>)> {
-        let mut out = Vec::new();
+    /// first that doesn't fit to keep order. Replaces `out` with them as
+    /// (seq, byte range of `bodies()`), valid until the next `on_ack`. Pass at
+    /// least `REL_MAX + REL_HDR` or a full message can never be sent.
+    pub fn due(&mut self, tick: u32, max_bytes: usize, out: &mut Vec<(u32, Range<usize>)>) {
+        out.clear();
         let mut used = 0;
         for m in self.msgs.iter_mut() {
             if m.sent.is_some_and(|t| tick.wrapping_sub(t) < RESEND_TICKS) {
@@ -70,13 +71,13 @@ impl RelOut {
             }
             used += wire;
             m.sent = Some(tick);
-            out.push((m.seq, m.at.clone()));
+            out.push((m.seq, m.at.start - self.base..m.at.end - self.base));
         }
-        out
     }
 
-    pub fn body(&self, r: Range<usize>) -> &[u8] {
-        &self.buf[r.start - self.base..r.end - self.base]
+    /// The queued message bodies, which `due`'s ranges index.
+    pub fn bodies(&self) -> &[u8] {
+        &self.buf
     }
 
     pub fn rel_next(&self) -> u32 {
@@ -122,6 +123,12 @@ impl RelIn {
 mod tests {
     use super::*;
 
+    fn due(o: &mut RelOut, tick: u32, max_bytes: usize) -> Vec<(u32, Range<usize>)> {
+        let mut v = vec![(0, 0..0)]; // stale entries must not survive
+        o.due(tick, max_bytes, &mut v);
+        v
+    }
+
     fn frame(n: usize) -> Vec<u8> {
         let mut f = ((n + 1) as u16).to_le_bytes().to_vec();
         f.push(0x84);
@@ -134,9 +141,9 @@ mod tests {
         let mut o = RelOut::new();
         let f = frame(597); // 600 bytes on the wire
         o.push(&[f.clone(), f.clone(), f.clone()].concat());
-        let d = o.due(0, usize::MAX);
+        let d = due(&mut o, 0, usize::MAX);
         assert_eq!(d.iter().map(|(s, r)| (*s, r.len())).collect::<Vec<_>>(), vec![(1, 1200), (2, 600)]);
-        assert_eq!(o.body(d[1].1.clone()), &f[..]);
+        assert_eq!(&o.bodies()[d[1].1.clone()], &f[..]);
         assert_eq!(o.rel_next(), 3);
     }
 
@@ -144,7 +151,7 @@ mod tests {
     fn exactly_rel_max_is_one_message() {
         let mut o = RelOut::new();
         o.push(&frame(REL_MAX - 3));
-        let d = o.due(0, usize::MAX);
+        let d = due(&mut o, 0, usize::MAX);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].1.len(), REL_MAX);
     }
@@ -161,21 +168,21 @@ mod tests {
         let mut o = RelOut::new();
         o.push(&[frame(1000), frame(1000)].concat());
         o.on_ack(2);
-        let d = o.due(100, usize::MAX);
+        let d = due(&mut o, 100, usize::MAX);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].0, 2);
-        assert_eq!(o.body(d[0].1.clone()), &frame(1000)[..]);
+        assert_eq!(&o.bodies()[d[0].1.clone()], &frame(1000)[..]);
         o.on_ack(3);
-        assert!(o.due(200, usize::MAX).is_empty());
+        assert!(due(&mut o, 200, usize::MAX).is_empty());
     }
 
     #[test]
     fn resend_after_6_ticks_not_before() {
         let mut o = RelOut::new();
         o.push(&frame(10));
-        assert_eq!(o.due(10, usize::MAX).len(), 1);
-        assert!(o.due(15, usize::MAX).is_empty());
-        assert_eq!(o.due(16, usize::MAX).len(), 1);
+        assert_eq!(due(&mut o, 10, usize::MAX).len(), 1);
+        assert!(due(&mut o, 15, usize::MAX).is_empty());
+        assert_eq!(due(&mut o, 16, usize::MAX).len(), 1);
     }
 
     #[test]
@@ -183,15 +190,15 @@ mod tests {
         let mut o = RelOut::new();
         o.push(&[frame(1000), frame(1000)].concat());
         let wire = |d: &[(u32, Range<usize>)]| d.iter().map(|(_, r)| r.len() + tide::udp::REL_HDR).sum::<usize>();
-        let d = o.due(1, 1500);
+        let d = due(&mut o, 1, 1500);
         assert_eq!(d.len(), 1);
         assert!(wire(&d) <= 1500);
-        let d = o.due(1, 1500);
+        let d = due(&mut o, 1, 1500);
         assert_eq!(d[0].0, 2);
         assert!(wire(&d) <= 1500);
         // 1000 + 6 fits, a second does not (2012 > 2000)
         o.push(&[frame(1000), frame(1000)].concat());
-        assert_eq!(o.due(50, 2000).len(), 1);
+        assert_eq!(due(&mut o, 50, 2000).len(), 1);
     }
 
     #[test]

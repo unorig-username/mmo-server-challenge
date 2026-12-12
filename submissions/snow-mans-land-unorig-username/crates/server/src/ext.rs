@@ -62,7 +62,7 @@
 //!   and the pinger's team in bits 4-5; x and y are her position in whole units. One PING per sender per 2 s
 //!   counts, and at most 2,000 PINGED go out per tick in all.
 
-use crate::game::{paint_cell, Paint, CROWNS_TO_WIN, LOADS_TO_WIN, PASS_SUITS, PAINT, STOCKING_MIN, TEAMS};
+use crate::game::{paint_cell, Paint, CROWNS_TO_WIN, LOADS_TO_WIN, MINI, PASS_SUITS, PAINT, STOCKING_MIN, TEAMS};
 use tide::proto::{begin, end, Put};
 
 pub const GAME_HELLO: u8 = 0xA0;
@@ -82,9 +82,6 @@ pub const BOARD: usize = 10;
 pub const SCORES_EVERY: u32 = 40;
 const WIN_W: usize = 32;
 const WIN_H: usize = 24;
-/// Minimap regions per side, and paint cells per region side.
-const MINI: usize = 50;
-const REGION: usize = PAINT / MINI;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Event {
@@ -160,13 +157,7 @@ pub fn minimap(out: &mut Vec<u8>, tick: u32, paint: &Paint) {
     pack3(
         out,
         (0..MINI * MINI).map(|r| {
-            let (x0, y0) = (r % MINI * REGION, r / MINI * REGION);
-            let mut n = [0u8; TEAMS + 1];
-            for y in y0..y0 + REGION {
-                for x in x0..x0 + REGION {
-                    n[paint.get(y * PAINT + x) as usize] += 1;
-                }
-            }
+            let n = paint.region(r);
             // max_by_key keeps the last maximum, so walk down for ties to go to the lowest value
             (0..=TEAMS).rev().max_by_key(|&v| n[v]).unwrap_or(0) as u8
         }),
@@ -353,6 +344,34 @@ mod tests {
             }
             let me = paint_cell(x, y);
             assert!((cx as usize..cx as usize + 32).contains(&(me % PAINT)) && (cy as usize..cy as usize + 24).contains(&(me / PAINT)));
+        }
+    }
+
+    /// The frame from the incremental region counts equals a fresh scan of all 160,000 cells, through
+    /// repaints over other teams and a wipe.
+    #[test]
+    fn minimap_matches_fresh_scan() {
+        let mut rng = SplitMix64(11);
+        let mut p = Paint::new();
+        let mut o = vec![];
+        for step in 0..4 {
+            if step == 2 {
+                p.wipe();
+            }
+            for _ in 0..300 {
+                p.splat(rng.f64() as f32 * 10_000.0, rng.f64() as f32 * 10_000.0, rng.below(17), rng.below(4) as u8, |_, _| {});
+            }
+            o.clear();
+            minimap(&mut o, step, &p);
+            let b = &payload(&o, MINIMAP)[4..];
+            for r in 0..50 * 50 {
+                let mut n = [0; 5];
+                for c in (0..64).map(|i| (r / 50 * 8 + i / 8) * PAINT + r % 50 * 8 + i % 8) {
+                    n[p.get(c) as usize] += 1;
+                }
+                let want = (1..5).fold(0, |best, v| if n[v] > n[best] { v } else { best });
+                assert_eq!(unpack3(b, r) as usize, want, "step {step} region {r}: {n:?}");
+            }
         }
     }
 

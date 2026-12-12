@@ -28,6 +28,14 @@ use tide::udp::{parse_data, HELLO_MIN, K_BYE, K_CONNECT, K_DATA, K_HELLO};
 
 const PORTS: u16 = 16;
 const RECV_BATCH: usize = 64;
+/// Most `recvmmsg` batches one ingest pass reads from a socket (4,096 datagrams, several times the bench
+/// peak): a flood on one port waits in the kernel buffer for the next tick instead of holding every worker
+/// at the barrier. shortcut: a fixed count, not a time budget; switch if a capped flood still overruns.
+/// Unit tests use 2, which a default-size kernel buffer can hold more than.
+const RECV_BATCHES: usize = if cfg!(test) { 2 } else { 64 };
+/// The reference server's per-tick limit: a session that sends more DATA datagrams, or more frames (ignored
+/// extension frames too), in one tick gets BYE. Browsers and bots send a few of each per tick.
+const IN_MAX: u32 = 256;
 /// 5 s of silence.
 const TIMEOUT_TICKS: u32 = 100;
 /// Cookie epochs of 10 s.
@@ -88,10 +96,16 @@ pub(crate) struct Session {
     pub st: St,
     pub sid: u32,
     pub addr: SocketAddr,
+    /// `addr` as `sendmmsg` takes it, converted once.
+    pub name: net::Name,
     /// Index into the worker's sockets.
     pub sock: usize,
     nonce: u64,
     last_rx: u32,
+    /// DATA datagrams received on tick `last_rx`.
+    rx_n: u32,
+    /// Frames parsed on tick `last_rx`, ignored extension frames included.
+    rx_frames: u32,
     pub slot: Option<usize>,
     pub out: RelOut,
     pub inp: RelIn,
@@ -102,7 +116,7 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn new(st: St, sid: u32, addr: SocketAddr, sock: usize, nonce: u64, tick: u32) -> Self {
-        Session { st, sid, addr, sock, nonce, last_rx: tick, slot: None, out: RelOut::new(), inp: RelIn::new(), inbox: Vec::new(), max_sent: 0 }
+        Session { st, sid, addr, name: net::to_storage(addr), sock, nonce, last_rx: tick, rx_n: 0, rx_frames: 0, slot: None, out: RelOut::new(), inp: RelIn::new(), inbox: Vec::new(), max_sent: 0 }
     }
 }
 
@@ -126,6 +140,11 @@ pub(crate) struct Net {
 }
 
 impl Net {
+    pub fn new(socks: Vec<UdpSocket>) -> Self {
+        let batches = socks.iter().map(|_| SendBatch::new()).collect();
+        Net { socks, batches, by_addr: HashMap::new(), rng: SplitMix64(entropy()) }
+    }
+
     pub fn close(&mut self, sess: &mut [Session], i: usize, bye: bool) {
         let s = &mut sess[i];
         if bye {
@@ -140,7 +159,7 @@ impl Net {
 
     fn ingest(&mut self, sess: &mut Vec<Session>, rb: &mut RecvBatch, tick: u32, epoch: u64, cookies: &Cookies) {
         for k in 0..self.socks.len() {
-            loop {
+            for _ in 0..RECV_BATCHES {
                 let n = rb.recv(&self.socks[k]);
                 for i in 0..n {
                     let (addr, d) = rb.get(i);
@@ -200,29 +219,41 @@ impl Net {
                 if s.st != St::Open || s.sid != data.session || s.addr != addr || s.sock != k {
                     return;
                 }
+                if s.last_rx != tick {
+                    (s.rx_n, s.rx_frames) = (0, 0);
+                }
+                s.rx_n += 1;
                 s.last_rx = tick;
+                if s.rx_n > IN_MAX {
+                    self.close(sess, i, true);
+                    return;
+                }
                 s.out.on_ack(data.ack);
                 let mut bad = false;
                 for (seq, body) in data.rel {
                     s.inp.accept(seq, body, |b| {
                         bad = bad
-                            || wire::parse_frames(b, |m| match m {
-                                ClientMsg::Hello(name) => s.inbox.push(Msg::Hello(name.to_vec())),
-                                ClientMsg::Move { seq, dx, dy } => s.inbox.push(Msg::Move(seq, dx, dy)),
-                                ClientMsg::Use { seq } => s.inbox.push(Msg::Use(seq)),
-                                ClientMsg::Layer { layer, .. } => s.inbox.push(Msg::Layer(layer)),
-                                ClientMsg::Aim { dx, dy } => s.inbox.push(Msg::Aim(dx, dy)),
-                                ClientMsg::TeamPick(team) => s.inbox.push(Msg::TeamPick(team)),
-                                ClientMsg::Crown => s.inbox.push(Msg::Crown),
-                                ClientMsg::Resume(t) => s.inbox.push(Msg::Resume(t)),
-                                ClientMsg::Ping(kind) => s.inbox.push(Msg::Ping(kind)),
-                                ClientMsg::IgnoredExt => {}
+                            || wire::parse_frames(b, |m| {
+                                s.rx_frames += 1;
+                                match m {
+                                    ClientMsg::Hello(name) => s.inbox.push(Msg::Hello(name.to_vec())),
+                                    ClientMsg::Move { seq, dx, dy } => s.inbox.push(Msg::Move(seq, dx, dy)),
+                                    ClientMsg::Use { seq } => s.inbox.push(Msg::Use(seq)),
+                                    ClientMsg::Layer { layer, .. } => s.inbox.push(Msg::Layer(layer)),
+                                    ClientMsg::Aim { dx, dy } => s.inbox.push(Msg::Aim(dx, dy)),
+                                    ClientMsg::TeamPick(team) => s.inbox.push(Msg::TeamPick(team)),
+                                    ClientMsg::Crown => s.inbox.push(Msg::Crown),
+                                    ClientMsg::Resume(t) => s.inbox.push(Msg::Resume(t)),
+                                    ClientMsg::Ping(kind) => s.inbox.push(Msg::Ping(kind)),
+                                    ClientMsg::IgnoredExt => {}
+                                }
                             })
                             .is_err();
                     });
                 }
-                if bad {
-                    self.close(sess, i, true); // a malformed core frame drops the client
+                // a malformed core frame or a flood drops the client; close clears the inbox before phase 2
+                if bad || s.rx_frames > IN_MAX {
+                    self.close(sess, i, true);
                 }
             }
             Some(&K_BYE) if d.len() >= 5 => {
@@ -247,14 +278,15 @@ fn worker(w: usize, sh: &Shared, socks: Vec<UdpSocket>, rows: &mut [u64], wpr: u
     net::pin_current(w);
     // SAFETY: prctl with an integer argument has no memory effects; failure only means coarser sleeps.
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, 1 as libc::c_ulong) };
-    let batches = socks.iter().map(|_| SendBatch::new()).collect();
-    let mut net = Net { socks, batches, by_addr: HashMap::new(), rng: SplitMix64(entropy()) };
+    let mut net = Net::new(socks);
     let mut rb = RecvBatch::new(RECV_BATCH);
     let mut send = tick::SendScratch::default();
     let mut tick = sh.start_tick;
     loop {
-        tick::sleep_until(sh.t0 + (tick - sh.start_tick) as u64 * tick::TICK_NS);
+        let deadline = sh.t0 + (tick - sh.start_tick) as u64 * tick::TICK_NS;
+        tick::sleep_until(deadline);
         let t = tick::now_ns();
+        let late = t.saturating_sub(deadline);
         {
             // SAFETY: phase 1: worker w alone touches its own session table.
             let sess = unsafe { sh.sessions[w].get_mut() };
@@ -275,13 +307,13 @@ fn worker(w: usize, sh: &Shared, socks: Vec<UdpSocket>, rows: &mut [u64], wpr: u
         }
         sh.after_apply.wait();
         let t = tick::now_ns();
-        {
+        let sp = {
             // SAFETY: phase 3: the game is read-only for every worker; worker w alone touches its own
             // session table, and its membership rows are its own `rows` chunk.
             let (g, sess) = unsafe { (sh.game.get(), sh.sessions[w].get_mut()) };
-            tick::send(&mut net, g, sess, rows, wpr, w, tick, &mut send, &sh.stats);
-        }
-        tick::lap(&sh.stats, 2, t);
+            tick::send(&mut net, g, sess, rows, wpr, w, tick, &mut send, &sh.stats)
+        };
+        sh.stats.send_phase(tick, tick::now_ns() - t, late, &sp);
         tick += 1;
     }
 }
@@ -317,4 +349,97 @@ pub(crate) fn run(cfg: Config) -> io::Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tide::udp::{put_data_header, put_rel, set_nrel};
+
+    /// A worker with one socket, and one open session (id 0, opened on tick 0) from `peer`.
+    fn worker() -> (Net, Vec<Session>, UdpSocket) {
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        let sess = vec![Session::new(St::Open, 0, peer.local_addr().unwrap(), 0, 0, 0)];
+        (Net::new(vec![UdpSocket::bind("127.0.0.1:0").unwrap()]), sess, peer)
+    }
+
+    /// A DATA datagram from session 0 carrying reliable message `seq` with `body`, or nothing if `seq` is 0.
+    fn data(seq: u32, body: &[u8]) -> Vec<u8> {
+        let mut d = Vec::new();
+        let at = put_data_header(&mut d, 0, 0, 0, seq + 1, 0, 1);
+        if seq > 0 {
+            put_rel(&mut d, seq, body);
+            set_nrel(&mut d, at, 1);
+        }
+        d
+    }
+
+    fn assert_bye(peer: &UdpSocket) {
+        let mut b = [0u8; 64];
+        let n = peer.recv(&mut b).unwrap();
+        assert_eq!(&b[..n], &[K_BYE, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn datagram_flood_gets_bye() {
+        let (mut net, mut sess, peer) = worker();
+        let (addr, ack, c) = (peer.local_addr().unwrap(), data(0, &[]), Cookies::new());
+        for tick in [0, 1] {
+            for _ in 0..IN_MAX {
+                net.on_dgram(&mut sess, 0, addr, &ack, tick, 0, &c);
+            }
+        }
+        assert!(sess[0].st == St::Open, "256 a tick is allowed, on the join tick too");
+        net.on_dgram(&mut sess, 0, addr, &ack, 1, 0, &c);
+        assert!(sess[0].st == St::Closing);
+        assert_bye(&peer);
+    }
+
+    #[test]
+    fn message_flood_gets_bye_before_phase_2() {
+        let (mut net, mut sess, peer) = worker();
+        let (addr, c) = (peer.local_addr().unwrap(), Cookies::new());
+        let crowns = |n: u32| [1u8, 0, 0xB4].repeat(n as usize);
+        net.on_dgram(&mut sess, 0, addr, &data(1, &crowns(IN_MAX)), 1, 0, &c);
+        assert!(sess[0].st == St::Open && sess[0].inbox.len() == IN_MAX as usize);
+        sess[0].inbox.clear(); // phase 2
+        net.on_dgram(&mut sess, 0, addr, &data(2, &crowns(IN_MAX / 2)), 2, 0, &c);
+        net.on_dgram(&mut sess, 0, addr, &data(3, &crowns(IN_MAX / 2 + 1)), 2, 0, &c);
+        assert!(sess[0].st == St::Closing && sess[0].inbox.is_empty(), "257 in one tick, across two datagrams");
+        assert_bye(&peer);
+    }
+
+    #[test]
+    fn ignored_extension_frames_count_toward_the_flood_limit() {
+        let (mut net, mut sess, peer) = worker();
+        let (addr, c) = (peer.local_addr().unwrap(), Cookies::new());
+        let unknown = |n: u32| [1u8, 0, 0xA9].repeat(n as usize);
+        for tick in 1..=3 {
+            net.on_dgram(&mut sess, 0, addr, &data(tick, &unknown(IN_MAX)), tick, 0, &c);
+        }
+        assert!(sess[0].st == St::Open && sess[0].inbox.is_empty(), "256 a tick is allowed, every tick");
+        for seq in 4..7 {
+            net.on_dgram(&mut sess, 0, addr, &data(seq, &unknown(IN_MAX / 3 + 1)), 4, 0, &c);
+        }
+        assert!(sess[0].st == St::Closing, "258 in one tick, across three datagrams");
+        assert_bye(&peer);
+    }
+
+    #[test]
+    fn ingest_leaves_a_flood_for_the_next_tick() {
+        let (mut net, mut sess, peer) = worker();
+        let (to, ack, cap) = (net.socks[0].local_addr().unwrap(), data(0, &[]), RECV_BATCHES * RECV_BATCH);
+        for _ in 0..cap + 10 {
+            peer.send_to(&ack, to).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut rb = RecvBatch::new(RECV_BATCH);
+        let mut read = Vec::new();
+        for tick in 1..=3 {
+            net.ingest(&mut sess, &mut rb, tick, 0, &Cookies::new());
+            read.push(if sess[0].last_rx == tick { sess[0].rx_n } else { 0 });
+        }
+        assert_eq!(read, [cap as u32, 10, 0]);
+    }
 }

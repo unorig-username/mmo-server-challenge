@@ -9,11 +9,12 @@ use crate::game::{
 };
 use crate::grid::Grid;
 use crate::names;
+use crate::net::SendStats;
 use crate::packer::{pack_tick, Hdr};
 use crate::players::{Players, ELF, NEVER, QUEEN, SLOTS_PER_WORKER, YETI};
 use crate::server::{Msg, Net, Session, St};
 use crate::spawn::{spawn, Occupancy};
-use crate::stats::Stats;
+use crate::stats::{SendSplit, Stats};
 use crate::vis::{view, ViewOut};
 use crate::wire;
 use std::sync::atomic::Ordering::Relaxed;
@@ -76,7 +77,7 @@ fn painted(scores: &mut Scores, fresh: &mut u32, old: u8, new: u8) {
 
 pub(crate) struct Game {
     pub players: Players,
-    grid: Grid,
+    pub(crate) grid: Grid,
     occ: Occupancy,
     names: Vec<String>,
     hot: HotspotPath,
@@ -118,7 +119,7 @@ pub(crate) struct Game {
     pub ext_bytes: u64,
     /// The hotspot period of each team's last stray hand-off (u32::MAX: none yet).
     handed: [u32; TEAMS],
-    tokens: Tokens,
+    pub(crate) tokens: Tokens,
     /// This tick's accepted PINGs (pinger slot, kind), then their relays (recipient slot, pinger slot, kind),
     /// sorted by recipient (`game::pings::relay`).
     pings: Vec<(usize, u8)>,
@@ -718,8 +719,9 @@ pub(crate) struct SendScratch {
     view: ViewOut,
     frames: Vec<u8>,
     tick_end: Vec<u8>,
-    out: Vec<u8>,
     events: Vec<Event>,
+    /// This client's due reliable messages (`RelOut::due`).
+    due: Vec<(u32, std::ops::Range<usize>)>,
     /// This tick's MINIMAP frame, the same for every player: built once per worker per tick.
     minimap: Vec<u8>,
     minimap_tick: Option<u32>,
@@ -728,10 +730,18 @@ pub(crate) struct SendScratch {
 /// Phase 3 (each worker, its own sessions): HOTSPOT on a period's first tick, LEAVE and INFO from the
 /// visibility pass, the extension pushes due for this player (`ext::due`) and PINGEDs, then due reliable messages,
 /// STATE records and TICK_END, sent as soon as each client is built (`sendmmsg` every 32 clients).
+/// Returns the phase's time split: the clock is read at the same points for every client every tick, so
+/// it adds a constant cost, not jitter.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u64], wpr: usize, w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) {
+pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u64], wpr: usize, w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) -> SendSplit {
     let p = &g.players;
     let mut built = 0;
+    let mut sp = SendSplit::default();
+    // summed here and added to `stats` once per tick: an atomic add per client would move the shared Stats
+    // cache line between the workers' cores every client
+    let (mut bytes, mut pkts, mut resends, mut ext, mut errs) = (0, 0, 0, 0, SendStats::default());
+    // skipped sessions and a closed client's frames count toward the next client's view
+    let mut t = now_ns();
     for i in 0..sess.len() {
         let Some(slot) = sess[i].slot.filter(|_| sess[i].st == St::Open) else { continue };
         let s = &mut sess[i];
@@ -745,6 +755,9 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
             g.hotspot(&mut x.frames, tick); // joiners already got this period's in their WELCOME bundle
         }
         view(tick, slot, p, &g.grid, row, &mut x.view);
+        let tv = now_ns();
+        sp.view += tv - t;
+        sp.records += x.view.records.len() as u64;
         for ids in x.view.leaves.chunks(LEAVE_IDS) {
             wire::leave(&mut x.frames, tick, ids);
         }
@@ -787,9 +800,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
             x.frames.extend_from_slice(&g.board);
         }
         g.pinged(slot, &mut x.frames);
-        if x.frames.len() > ext_at {
-            stats.ext_bytes.fetch_add((x.frames.len() - ext_at) as u64, Relaxed);
-        }
+        ext += (x.frames.len() - ext_at) as u64;
         if !x.frames.is_empty() {
             s.out.push(&x.frames);
         }
@@ -797,34 +808,42 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
             net.close(sess, i, true); // the client stopped acking
             continue;
         }
-        let due = s.out.due(tick, DUE_BUDGET);
-        let resent = due.iter().filter(|d| d.0 <= s.max_sent).count();
-        s.max_sent = due.last().map_or(s.max_sent, |d| d.0.max(s.max_sent));
-        let rel: Vec<(u32, &[u8])> = due.into_iter().map(|(seq, r)| (seq, s.out.body(r))).collect();
+        s.out.due(tick, DUE_BUDGET, &mut x.due);
+        resends += x.due.iter().filter(|d| d.0 <= s.max_sent).count() as u64;
+        s.max_sent = x.due.last().map_or(s.max_sent, |d| d.0.max(s.max_sent));
         x.tick_end.clear();
         g.tick_end(&mut x.tick_end, slot, tick);
-        x.out.clear();
         let hdr = Hdr { session: s.sid, ack: s.inp.ack(), tick, rel_next: s.out.rel_next() };
-        let pk = pack_tick(&mut x.out, &hdr, &rel, &x.view.records, &x.tick_end);
-        for &(at, len, segs) in &pk.msgs {
-            net.batches[s.sock].push(s.addr, &x.out[at..at + len], segs);
-        }
-        stats.tx_bytes.fetch_add(x.out.len() as u64, Relaxed);
-        stats.tx_pkts.fetch_add(pk.nseg as u64, Relaxed);
-        stats.resends.fetch_add(resent as u64, Relaxed);
+        let pk = net.batches[s.sock].push_packed(&s.name, |b| pack_tick(b, &hdr, &x.due, s.out.bodies(), g.grid.recs(), &x.view.records, &x.tick_end));
+        bytes += pk.len as u64;
+        pkts += pk.nseg as u64;
+        t = now_ns();
+        sp.pack += t - tv;
         built += 1;
         if built % FLUSH_EVERY == 0 {
-            flush(net, stats);
+            flush(net, &mut errs);
+            let tf = now_ns();
+            sp.flush += tf - t;
+            t = tf;
         }
     }
-    flush(net, stats);
+    flush(net, &mut errs);
+    sp.flush += now_ns() - t;
+    for (c, n) in [(&stats.tx_bytes, bytes), (&stats.tx_pkts, pkts), (&stats.resends, resends), (&stats.ext_bytes, ext), (&stats.eagain, errs.eagain as u64), (&stats.other_err, errs.other_err as u64), (&stats.gso_fallback, errs.gso_fallback as u64)] {
+        if n > 0 {
+            c.fetch_add(n, Relaxed);
+        }
+    }
+    sp
 }
 
-fn flush(net: &mut Net, stats: &Stats) {
+/// Sends every socket's queue, adding its errors to `errs`.
+fn flush(net: &mut Net, errs: &mut SendStats) {
     for (b, s) in net.batches.iter_mut().zip(&net.socks) {
         let r = b.flush(s);
-        stats.eagain.fetch_add(r.eagain as u64, Relaxed);
-        stats.other_err.fetch_add(r.other_err as u64, Relaxed);
+        errs.eagain += r.eagain;
+        errs.other_err += r.other_err;
+        errs.gso_fallback += r.gso_fallback;
     }
 }
 
@@ -869,7 +888,7 @@ mod tests {
     fn rec_flags(g: &Game, s: usize) -> u8 {
         let p = &g.players;
         let i = g.grid.run(cell_of(p.x[s], p.y[s]), s % 4).find(|&i| g.grid.slot(i) == s).unwrap();
-        g.grid.rec(i)[12]
+        g.grid.recs()[i][12]
     }
 
     #[test]

@@ -337,6 +337,25 @@ fn malformed_move_gets_bye() {
     });
 }
 
+/// One WebSocket message of CROWN frames becomes one reliable message at the bridge, all read in one tick:
+/// 256 keep the client (the reference server's per-tick limit), 257 get BYE.
+#[test]
+fn message_flood_gets_bye() {
+    let port = server(0, TerrainMap::open());
+    let (mut c, _) = Client::join(port, "flood");
+    let crowns = |n: usize| [1u8, 0, 0xB4].repeat(n);
+    c.conn.queue(&crowns(256));
+    for _ in 0..3 {
+        c.next_of(&[p::S_TICK_END]);
+    }
+    assert!(c.conn.is_open());
+    c.conn.queue(&crowns(257));
+    wait_until("BYE", || {
+        c.pump();
+        c.conn.is_closed()
+    });
+}
+
 /// A join processed on tick 1200 (period 1's first tick) must carry period 1's HOTSPOT. A watcher
 /// that already plays triggers the late HELLO when it sees TICK_END(1199), so the server reads it
 /// at the start of tick 1200. That leaves a window of about 45 ms; a host too busy to hit it gets
