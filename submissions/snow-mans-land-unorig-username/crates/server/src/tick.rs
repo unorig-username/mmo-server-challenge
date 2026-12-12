@@ -564,7 +564,7 @@ impl Game {
 
     /// The `[game]` telemetry line: roles, carriers and players out, counted in one pass over the slots,
     /// then the royal meters with the stocking target, this round's win and the last round's winner (Snow Day
-    /// included), and the resume tokens held and kept for leavers.
+    /// included), the resume tokens held and kept for leavers, and each worker's slot high-water mark.
     fn game_line(&self, tick: u32) -> String {
         let p = &self.players;
         let (held, kept) = self.tokens.counts();
@@ -579,7 +579,7 @@ impl Game {
         let list = |a: [u32; TEAMS]| a.map(|v| v.to_string()).join(",");
         let win = |w: Option<Win>| w.map_or("-".into(), |w| format!("{}:{}", w.team, ["snowdown", "stocking", "sleigh", "snowday"][w.path as usize]));
         format!(
-            "[game] tick={tick} round={} rt={} queens={queens} yetis={yetis} carriers={carriers} out={out} stocking={} target={} crowns={} loads={} suits={} won={} last={} tokens={held}/{kept}{}",
+            "[game] tick={tick} round={} rt={} queens={queens} yetis={yetis} carriers={carriers} out={out} stocking={} target={} crowns={} loads={} suits={} won={} last={} tokens={held}/{kept} hi={}{}",
             self.round.n,
             tick.saturating_sub(self.round.start),
             list(r.stocking),
@@ -589,6 +589,7 @@ impl Game {
             r.suits,
             win(r.won),
             win(self.winner),
+            p.hi.iter().map(|h| h.to_string()).collect::<Vec<_>>().join(","),
             self.tele.fields(),
         )
     }
@@ -2117,7 +2118,7 @@ mod tests {
         leave(&mut g, gone, 1);
         let l = g.game_line(1);
         assert!(l.starts_with("[game] tick=1 round=0 rt=1 queens=1 yetis=1 carriers=1 out=1 stocking=0,0,7,0 target=30 "), "{l}");
-        assert!(l.contains(" suits=0 won=2:stocking last=- tokens=5/1 ring=-"), "4 live tokens and 1 kept: {l}");
+        assert!(l.contains(" suits=0 won=2:stocking last=- tokens=5/1 hi=6 ring=-"), "4 live tokens and 1 kept; ids 1-5 took slots 0-3 and 5: {l}");
         assert!(l.ends_with(" suits_out_last=- topples=0/0 vol=0,0,0,0 picks=0 melts=0 recrown=0"), "{l}");
     }
 

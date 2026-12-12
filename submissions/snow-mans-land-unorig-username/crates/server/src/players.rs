@@ -167,10 +167,9 @@ mod tests {
         assert_eq!(p.alloc(0, 5, 28), Some(s));
     }
 
-    /// Churn at a steady population reuses the lowest freed slots, so `hi` (and with it the membership rows
-    /// a worker touches) only follows the population. 125 players of each residue, and every tick one
-    /// leaves and one of the same residue joins: a join finds a slot below 124 live and at most 2
-    /// quarantined (frees 4 ticks apart, quarantine 8), so the offset is at most 4 x 126 + 3.
+    /// Lowest-free reuse and the 8-tick quarantine at constant per-residue occupancy: 125 players of each
+    /// residue, and every tick one leaves and one of the same residue joins. A join finds a slot below 124
+    /// live and at most 2 quarantined (frees 4 ticks apart), so the offset is at most 4 x 126 + 3.
     #[test]
     fn churn_keeps_hi_at_the_population() {
         let mut p = Players::new(1);
@@ -187,6 +186,30 @@ mod tests {
             l.push(p.alloc(0, id, tick).unwrap());
         }
         assert!(p.hi[0] <= 4 * 126 + 4, "hi {}", p.hi[0]);
+    }
+
+    /// As in the server, a join takes the next id, so its residue need not match the leaver's: per-residue
+    /// occupancy drifts, and `hi` follows its running peak. Every same-residue slot below a join is live or
+    /// quarantined, so `hi` never passes 4 x the peak of (live + quarantined) in one residue, even when the
+    /// population stays at 500 and drift alone lifts it past the fixed-residue bound above.
+    #[test]
+    fn churn_keeps_hi_within_peak_residue_occupancy() {
+        let mut p = Players::new(1);
+        let mut live: Vec<usize> = (0..500u32).map(|id| p.alloc(0, id, 0).unwrap()).collect();
+        let (mut n, mut quarantined, mut peak) = ([125usize; 4], [usize::MAX; QUARANTINE_TICKS as usize], 125);
+        let mut rng = tide::rng::SplitMix64(7);
+        for tick in 1..40_000u32 {
+            let gone = live.swap_remove(rng.below(live.len() as u32) as usize);
+            p.free(gone, tick);
+            n[gone % 4] -= 1;
+            quarantined[tick as usize % quarantined.len()] = gone % 4; // freed in the last 8 ticks, this one included
+            let s = p.alloc(0, 500 + tick, tick).unwrap();
+            live.push(s);
+            n[s % 4] += 1;
+            peak = peak.max(n[s % 4] + quarantined.iter().filter(|&&q| q == s % 4).count());
+        }
+        assert!(p.hi[0] <= 4 * peak, "hi {} peak {peak}", p.hi[0]);
+        assert!(p.hi[0] > 4 * 126 + 4, "drift lifts hi past the fixed-residue bound: hi {}", p.hi[0]);
     }
 
     #[test]
