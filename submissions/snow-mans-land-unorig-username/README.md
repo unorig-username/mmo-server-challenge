@@ -120,7 +120,7 @@ The server logs two kinds of line to stderr. Every 5 s, a stats line: players, t
 ## Honest state: what the server does today
 
 - 16 UDP sockets and 8 pinned workers by default (`--workers` changes it). Each worker ingests and sends for its own sockets and sessions.
-- Batched receive and send: `recvmmsg`, then `sendmmsg` with GSO segments grouped per client.
+- Batched receive and send: `recvmmsg`, then `sendmmsg` with GSO segments grouped per client. A worker reads at most 4,096 datagrams per socket per tick; any rest waits in the kernel buffer for the next tick.
 - A spatial grid plus phased visibility: near players every tick, far players on a phase by id. Players enter and leave view at 150 units.
 - Each tick has three phases with barriers: ingest (all workers), apply (worker 0 alone: joins, movement, paint, throws and hits, the Chiller Queen rules, scores, rounds, the grid), then send (all workers). All player-state writes are single-threaded in the apply phase.
 - Each client is sent as soon as its packet is built. There are no paced send slots.

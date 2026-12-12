@@ -28,6 +28,11 @@ use tide::udp::{parse_data, HELLO_MIN, K_BYE, K_CONNECT, K_DATA, K_HELLO};
 
 const PORTS: u16 = 16;
 const RECV_BATCH: usize = 64;
+/// Most `recvmmsg` batches one ingest pass reads from a socket (4,096 datagrams, several times the bench
+/// peak): a flood on one port waits in the kernel buffer for the next tick instead of holding every worker
+/// at the barrier. shortcut: a fixed count, not a time budget; switch if a capped flood still overruns.
+/// Unit tests use 2, which a default-size kernel buffer can hold more than.
+const RECV_BATCHES: usize = if cfg!(test) { 2 } else { 64 };
 /// The reference server's per-tick limit: a session that sends more DATA datagrams, or more messages, in
 /// one tick gets BYE. Browsers and bots send a few of each per tick.
 const IN_MAX: u32 = 256;
@@ -150,7 +155,7 @@ impl Net {
 
     fn ingest(&mut self, sess: &mut Vec<Session>, rb: &mut RecvBatch, tick: u32, epoch: u64, cookies: &Cookies) {
         for k in 0..self.socks.len() {
-            loop {
+            for _ in 0..RECV_BATCHES {
                 let n = rb.recv(&self.socks[k]);
                 for i in 0..n {
                     let (addr, d) = rb.get(i);
@@ -391,5 +396,22 @@ mod tests {
         net.on_dgram(&mut sess, 0, addr, &data(3, &crowns(IN_MAX / 2 + 1)), 2, 0, &c);
         assert!(sess[0].st == St::Closing && sess[0].inbox.is_empty(), "257 in one tick, across two datagrams");
         assert_bye(&peer);
+    }
+
+    #[test]
+    fn ingest_leaves_a_flood_for_the_next_tick() {
+        let (mut net, mut sess, peer) = worker();
+        let (to, ack, cap) = (net.socks[0].local_addr().unwrap(), data(0, &[]), RECV_BATCHES * RECV_BATCH);
+        for _ in 0..cap + 10 {
+            peer.send_to(&ack, to).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut rb = RecvBatch::new(RECV_BATCH);
+        let mut read = Vec::new();
+        for tick in 1..=3 {
+            net.ingest(&mut sess, &mut rb, tick, 0, &Cookies::new());
+            read.push(if sess[0].last_rx == tick { sess[0].rx_n } else { 0 });
+        }
+        assert_eq!(read, [cap as u32, 10, 0]);
     }
 }
