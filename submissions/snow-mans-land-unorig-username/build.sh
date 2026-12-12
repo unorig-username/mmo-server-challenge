@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-# build.sh runs on the box that runs the server, so build for its own CPU
-export RUSTFLAGS="-C target-cpu=native"
+if [ "$(uname -m)" = x86_64 ]; then export RUSTFLAGS="-C target-cpu=x86-64-v3"; fi
 cargo build --release --locked -p snow-mans-land-server
