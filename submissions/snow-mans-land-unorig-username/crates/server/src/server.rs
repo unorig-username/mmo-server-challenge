@@ -77,6 +77,8 @@ pub(crate) enum St {
     Open,
     /// Dropped in phase 1 or 3; phase 2 frees its slot and the entry.
     Closing,
+    /// Phase 2 found no slot for its HELLO; the next ingest says BYE (only the worker's `Net` may close).
+    Refused,
 }
 
 /// A client message waiting for phase 2.
@@ -171,7 +173,7 @@ impl Net {
             }
         }
         for i in 0..sess.len() {
-            if sess[i].st == St::Open && tick.wrapping_sub(sess[i].last_rx) > TIMEOUT_TICKS {
+            if sess[i].st == St::Refused || sess[i].st == St::Open && tick.wrapping_sub(sess[i].last_rx) > TIMEOUT_TICKS {
                 self.close(sess, i, true);
             }
         }
@@ -441,6 +443,18 @@ mod tests {
         net.on_dgram(&mut sess, 0, addr, &data(1, &[]), 1, 0, &c); // releases 64 x 400 frames
         assert!(sess[0].st == St::Closing);
         assert!(sess[0].inbox.capacity() <= IN_MAX as usize, "inbox grew to {}", sess[0].inbox.capacity());
+        assert_bye(&peer);
+    }
+
+    /// A session whose HELLO phase 2 refused gets BYE from the next ingest and leaves the address map, so a
+    /// later CONNECT from its address can't close whoever reuses the entry.
+    #[test]
+    fn ingest_says_bye_to_a_refused_session() {
+        let (mut net, mut sess, peer) = worker();
+        net.by_addr.insert((0, peer.local_addr().unwrap()), 0);
+        sess[0].st = St::Refused;
+        net.ingest(&mut sess, &mut RecvBatch::new(RECV_BATCH), 1, 0, &Cookies::new());
+        assert!(sess[0].st == St::Closing && net.by_addr.is_empty());
         assert_bye(&peer);
     }
 
