@@ -313,7 +313,7 @@ test('Hud.think: every 10 ticks; the badge names your team; the lift-off label s
   assert.equal(h.line.cond, 5, 'not due until 1510');
   h.think(me({ tick: 1510, out: true, outAt: 1505 }));
   assert.equal(h.line.cond, 1);
-  assert.equal(h.badge.text, 'You: ELF (Candy Cane, frozen), beats YETI, fears enemy QUEENs');
+  assert.equal(h.badge.text, 'You: ELF (Candy Cane, frozen), beats YETI, fears enemy QUEENS');
   assert.equal(h.lift.text, 'Santa lifts off 0:45');
   assert.deepEqual([h.goal, h.arrows.ring.text, h.arrows.next.text, h.arrows.queen.text, h.arrows.pass.text],
     ['next', "Santa's ring: 45 s", "Santa's next rooftop: 75 s (lands 0:45)", 'Your Queen: 46 s', 'Yeti Pass: 32 s'], '45 s away with 44.5 s left: the next ring');
@@ -346,8 +346,9 @@ test('liftLoads: no sleigh in a truce or in the first 600 ticks of a round', () 
 });
 
 test('badgeText and first-orders text: Elf, conscripted Queen, unreachable ring', () => {
-  assert.equal(badgeText(ROLE.ELF, 0, false), 'You: ELF (Candy Cane), beats YETI, fears enemy QUEENs');
-  assert.equal(badgeText(ROLE.QUEEN, 1, true), 'You: QUEEN (Evergreens, melted), beats ELF, fears enemy YETIs');
+  assert.equal(badgeText(ROLE.ELF, 0, false), 'You: ELF (Candy Cane), beats YETI, fears enemy QUEENS');
+  assert.equal(badgeText(ROLE.QUEEN, 1, true), 'You: QUEEN (Evergreens, melted), beats ELF, fears enemy YETIS');
+  assert.equal(badgeText(ROLE.YETI, 2, false), 'You: YETI (Yellow Snow), beats QUEEN, fears enemy ELVES');
   assert.deepEqual(ordersText(ROLE.ELF, 0), ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's ring and grab a present"]);
   assert.deepEqual(ordersText(ROLE.QUEEN, 1), ["You're a QUEEN on the Evergreens", "Santa crowned you Queen! Stay near Santa's ring to meet your carriers"]);
   assert.deepEqual(ordersText(ROLE.ELF, 0, true), ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's next rooftop"], 'the arrow points at the next ring');

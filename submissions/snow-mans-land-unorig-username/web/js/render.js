@@ -202,6 +202,7 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   const cx = w / 2, cy = h / 2, dx = tx - cx, dy = ty - cy, d = Math.hypot(dx, dy) || 1, u = Math.max(0.8, h / 1080); // font scale as in hud.js
   const rad = Math.min(w, h) * 0.42, x = cx + (dx / d) * rad, y = cy + (dy / d) * rad;
   const sc = goal ? 1.6 * (1.05 - 0.05 * Math.cos((time / 1000) * 2 * Math.PI)) : 0.7, px = Math.round((goal ? 16 : 13) * u);
+  const box = 16 * (goal ? 1.76 : 0.7); // the triangle's half-size at the pulse's peak, so its label never moves with the pulse
   g.save();
   g.globalAlpha = goal ? 1 : 0.55;
   g.save(); g.translate(x, y); g.rotate(Math.atan2(dy, dx)); g.scale(sc, sc);
@@ -210,9 +211,9 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   g.restore();
   g.font = `${goal ? 800 : 600} ${px}px system-ui, sans-serif`; g.textAlign = 'center';
   if (lab.k !== px) { lab.k = px; lab.w = g.measureText(lab.text).width; }
-  const off = 30 * u + (lab.w / 2) * Math.abs(dx / d) + 12 * u * Math.abs(dy / d); // inward past the triangle by half the label's width or height
+  const off = Math.max(30 * u, box + 2 * u) + (lab.w / 2) * Math.abs(dx / d) + 12 * u * Math.abs(dy / d); // inward past the triangle by half the label's width or height
   const lx = x - (dx / d) * off, step = (y > cy ? -17 : 17) * u; // stack toward the centre; clear by 15 so sub-pixel offsets cost no extra row
-  placed.push({ x, y: y + 16 * sc, w: 32 * sc, h: 32 * sc }); // the triangle
+  placed.push({ x, y: y + box, w: 2 * box, h: 2 * box }); // the triangle
   const ly = placeLabel(placed, lx, y - (dy / d) * off + 4 * u, lab.w, (goal ? 21 : 16) * u, step); // its font and halo
   if (goal) { g.lineJoin = 'round'; g.lineWidth = 3 * u; g.strokeStyle = '#fff'; g.strokeText(lab.text, lx, ly); }
   g.fillStyle = '#12202b'; g.fillText(lab.text, lx, ly);

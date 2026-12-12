@@ -190,6 +190,8 @@ test("draw: one arrow per place: a faint arrow within 300 units of the goal's ta
   assert.deepEqual([labels.ring, labels.next, labels.queen, labels.pass].map((l) => count(ring, l.text)), [1, 0, 0, 1], 'the ring and the next drop on one pad, the Queen at the ring: one arrow there; the pass is elsewhere');
   const queen = arrows({ drop, queen: { x: 5000, y: 3000 }, pass, goal: 'queen', labels: { ...labels, ring: lab("Santa's ring: 10 s") } }).texts;
   assert.deepEqual([count(queen, "Santa's ring: 10 s"), count(queen, 'Your Queen: 11 s')], [1, 1], 'a goal elsewhere keeps the faint ring arrow');
+  const near = arrows({ drop, queen: { x: 6100, y: 5000 }, goal: 'queen', labels }).texts;
+  assert.deepEqual([count(near, labels.ring.text), count(near, 'Your Queen: 11 s')], [0, 1], 'the Queen goal at the ring hides the ring arrow');
 });
 
 test('draw: an arrow label sits clear of its own triangle, whichever way it points', () => {
@@ -202,12 +204,26 @@ test('draw: an arrow label sits clear of its own triangle, whichever way it poin
   }
 });
 
+test('draw: at 1280x800 the goal label holds still through the pulse and clears its triangle at the peak', () => {
+  const rad = 800 * 0.42, hw = 16 * 1.76; // the arrow circle; the goal triangle at the pulse's peak (time 1500)
+  for (let deg = 0; deg < 360; deg += 2) {
+    const dx = Math.cos((deg * Math.PI) / 180), dy = Math.sin((deg * Math.PI) / 180), tx = 640 + dx * rad, ty = 400 + dy * rad;
+    const [lo, hi] = [1000, 1500].map((time) => arrows({ w: 1280, h: 800, time, drop: { x: 5000 + 1000 * dx, y: 5000 + 1000 * dy, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 88 s (lands again 0:08)") } }).placed.at(-1));
+    assert.equal(hi.y, lo.y, `${deg} deg: the label moves with the pulse`);
+    const over = lo.x - lo.w / 2 < tx + hw && tx - hw < lo.x + lo.w / 2 && lo.y - lo.h < ty + hw && ty - hw < lo.y;
+    assert.ok(!over, `${deg} deg: label ${JSON.stringify(lo)}, tip (${tx}, ${ty})`);
+    if (deg % 180 === 0) assert.ok(Math.abs(lo.y - ty) < 10, `${deg} deg: beside its arrow, not under it`);
+  }
+});
+
 test('draw: the lift-off label stays below the team panel', () => {
-  const at = (dx, dy) => { // 1280x800: font scale 0.8; Santa's ring 200 units across, on screen
+  const at = (dx, dy, text = 'Santa lifts off 0:42') => { // 1280x800: font scale 0.8; Santa's ring 200 units across, on screen
     const g = stubContext(), me = p(1, 5000, 5000, 0);
-    draw(g, { w: 1280, h: 800, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000 + dx, y: 5000 + dy, r: 200 }, next: null, overlays: [], ring: { share: [1, 1, 1, 1], label: lab('Santa lifts off 0:42') } });
-    return g.rec.at[g.rec.texts.indexOf('Santa lifts off 0:42')];
+    draw(g, { w: 1280, h: 800, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000 + dx, y: 5000 + dy, r: 200 }, next: null, overlays: [], ring: { share: [1, 1, 1, 1], label: lab(text) } });
+    return g.rec.at[g.rec.texts.indexOf(text)];
   };
   assert.deepEqual(at(-200, -120).slice(0, 2), [320, 184 * 0.8], 'upper left: under the panel (16 + 144 + margin)');
   assert.deepEqual(at(200, -120).slice(0, 2), [960, 40 * 0.8], 'upper right: clear of the panel, held at the top');
+  // at x 569 the bar (90 units each side) clears the panel's 572-unit edge, but this label's half width (147 px) does not
+  assert.deepEqual([at(-30, -120)[1], at(-30, -120, 'Santa lifts off 0:20 (no sleigh this time)')[1]], [40 * 0.8, 184 * 0.8], 'a wide label goes under the panel');
 });

@@ -152,8 +152,9 @@ export function director(st) {
   }
 }
 const up = (r) => roleName(r).toUpperCase();
+const UPS = { [ROLE.ELF]: 'ELVES', [ROLE.YETI]: 'YETIS', [ROLE.QUEEN]: 'QUEENS' };
 export const badgeText = (r, team, out) =>
-  `You: ${up(r)} (${short(team)}${out ? (r === ROLE.QUEEN ? ', melted' : ', frozen') : ''}), beats ${up(ROLES.find((x) => beats(r, x)))}, fears enemy ${up(ROLES.find((x) => beats(x, r)))}s`;
+  `You: ${up(r)} (${short(team)}${out ? (r === ROLE.QUEEN ? ', melted' : ', frozen') : ''}), beats ${up(ROLES.find((x) => beats(r, x)))}, fears enemy ${UPS[ROLES.find((x) => beats(x, r))]}`;
 const ORDERS_LINE = { [ROLE.ELF]: "Follow the big arrow to Santa's ring and grab a present", [ROLE.QUEEN]: "Santa crowned you Queen! Stay near Santa's ring to meet your carriers", [ROLE.YETI]: 'Hunt enemy Queens (gold halos)' };
 // The first-orders card's two lines; next: the goal arrow points at Santa's next rooftop.
 export const ordersText = (r, team, next = false) =>
