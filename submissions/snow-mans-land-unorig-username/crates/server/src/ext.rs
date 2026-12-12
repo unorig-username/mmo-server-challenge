@@ -37,8 +37,8 @@
 //!     x and y = the departing ring's centre.
 //!   - TOPPLE (8): id = the Yeti's player id, team = the Yeti's team in bits 0-1 and the toppled
 //!     Queen's team in bits 4-5, x and y = the Queen's position.
-//!   - WIN (9): id = the player whose action won (0 for a sleigh or Snow Day win), team = the winning
-//!     team, x = the path (0 Snowdown, 1 Stocking, 2 Sleigh, 3 Snow Day, sent on the wipe tick), y = the
+//!   - WIN (9): id = the player whose action won (0 for a sleigh or Snow Day win), team =
+//!     the winning team, x = the path (0 Snowdown, 1 Stocking, 2 Sleigh, 3 Snow Day, sent on the wipe tick), y = the
 //!     wipe tick's low 16 bits: win + 200 for an instant win, the wipe tick itself for Snow Day.
 //!
 //!   Positions are whole world units (fraction dropped, clamped to 0..=65535; the world is 0..=10000).
@@ -51,6 +51,16 @@
 //!   stands); otherwise the team with the most territory in the last SCORES before the wipe (Snow Day;
 //!   a tie gives nobody). The truce freezes everything for 200 ticks, so every player gets those
 //!   SCORES at least 5 times. There is no ROUND_END frame: the wipe tick comes from GAME_HELLO and WIN.y.
+//! - **RESUME_TOKEN** `u64 token, u8 restored`: in the join bundle after HOTSPOT with `restored` 0, and
+//!   again with 1 and the same token after a RESUME (client 0xB5, `u64 token`) that worked. The token
+//!   keeps a leaver's team, merit and name for 120 s (`game::resume`). RESUME counts only inside the
+//!   TEAM_PICK window (100 ticks from WELCOME), in arrival order with TEAM_PICK: the later one sets the
+//!   team. The merit comes back only in the round it was earned in; role, crown and Fresh Tracks never do.
+//! - **PINGED** `u32 id, u8 kind, u16 x, u16 y`: a quick-ping (client PING 0xB6, `u8 kind`) from player `id`, sent
+//!   on the tick it is accepted to every player within 150 units of the pinger, the pinger too, on any team
+//!   (`game::pings`). `kind` is the ping in bits 0-2 (1 Queen here!, 2 Yeti incoming!, 3 Got a present!, 4 Help!)
+//!   and the pinger's team in bits 4-5; x and y are her position in whole units. One PING per sender per 2 s
+//!   counts, and at most 2,000 PINGED go out per tick in all.
 
 use crate::game::{paint_cell, Paint, CROWNS_TO_WIN, LOADS_TO_WIN, PASS_SUITS, PAINT, STOCKING_MIN, TEAMS};
 use tide::proto::{begin, end, Put};
@@ -60,6 +70,8 @@ pub const SCORES: u8 = 0xA1;
 pub const PAINT_WINDOW: u8 = 0xA2;
 pub const MINIMAP: u8 = 0xA3;
 pub const ROUND_BOARD: u8 = 0xA4;
+pub const RESUME_TOKEN: u8 = 0xA5;
+pub const PINGED: u8 = 0xA6;
 pub const VERSION: u8 = 2;
 /// SCORES event kinds; a throw's kind is its USE outcome + 1 (5 Avalanche, 6 Snowmageddon).
 pub const SLEIGH: u8 = 7;
@@ -173,6 +185,19 @@ pub fn round_board(out: &mut Vec<u8>, round: u32, top: &[(&str, u8, u32)]) {
     end(out, at);
 }
 
+pub fn resume_token(out: &mut Vec<u8>, token: u64, restored: bool) {
+    let at = begin(out, RESUME_TOKEN);
+    out.u64(token).u8(restored as u8);
+    end(out, at);
+}
+
+/// A ping of `kind` (1..=4) from player `id` of `team` at (x, y); see the module doc.
+pub fn pinged(out: &mut Vec<u8>, id: u32, kind: u8, team: u8, x: f32, y: f32) {
+    let at = begin(out, PINGED);
+    out.u32(id).u8(kind & 7 | (team & 3) << 4).u16(x as u16).u16(y as u16);
+    end(out, at);
+}
+
 /// Whether the push `kind` is due for player `id` at `tick`; each kind is phased by id.
 pub fn due(kind: u8, tick: u32, id: u32) -> bool {
     let every = match kind {
@@ -230,6 +255,14 @@ mod tests {
         let mut r = Rd::new(payload(&o, GAME_HELLO));
         assert_eq!((r.u8(), r.u64(), r.u32(), r.u32(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8()), (Some(2), Some(42), Some(2600), Some(70_000), Some(30), Some(3), Some(3), Some(12), Some(4), Some(3)));
         assert!(r.done());
+
+        o.clear();
+        resume_token(&mut o, 0x0102_0304_0506_0708, true);
+        assert_eq!(o, [10, 0, 0xA5, 8, 7, 6, 5, 4, 3, 2, 1, 1]);
+
+        o.clear();
+        pinged(&mut o, 0x0102_0304, 2, 3, 5000.7, 10_000.0);
+        assert_eq!(o, [10, 0, 0xA6, 4, 3, 2, 1, 0x32, 0x88, 0x13, 0x10, 0x27], "kind 2, team 3 in bits 4-5, (5000, 10000)");
 
         o.clear();
         paint_window(&mut o, 7, &Paint::new(), 3, 4);

@@ -35,6 +35,6 @@ export function connect(onFrame, onClose = () => {}) {
       queue.push(...frames);
       if (ws.readyState === WebSocket.OPEN) flush();
     },
-    close: () => ws.close(),
+    close() { ws.onclose = ws.onmessage = null; ws.close(); }, // silently: the caller handles the drop
   };
 }

@@ -1,6 +1,6 @@
 // Canvas2D renderer: snow ground, the nine rooftops, players by role, drop rings, the Yeti Pass, blizzard fog. Reads state, owns none.
 import { TEAMS } from './ui.js';
-import { ROLE, RULES, markFor, namedIds, sameRoof } from './roles.js';
+import { ROLE, RULES, CROWD, markFor, namedIds, nearest, carryLook, sameRoof } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
 
 const PX_PER_UNIT = 3.2; // at 1080p (spec 7.4): the 150-unit fog circle fills the screen height
@@ -12,6 +12,72 @@ const FLASH_MS = 80; // a victim of your hit fills white this long (main.js sets
 const PASS_COLOR = '#7b4fc9'; // purple: no team, ring or threat colour is near it
 const SHAG = Array.from({ length: 18 }, (_, i) => { const a = (i / 18) * 2 * Math.PI, m = i % 2 ? 0.8 : 1; return [Math.cos(a) * m, Math.sin(a) * m]; });
 const size = (e) => R * (e.role === ROLE.YETI ? 1.6 : 1);
+const overYou = (e, me) => Math.abs(e.x - me.x) < size(e) + size(me) && e.y - me.y < 2 * size(e) + size(me); // e in front: its hat reaches your feet
+export const CELL = 16, CAP = 3; // units, one Elf across: a cell with over CAP sprites folds its plain ones into '+N'
+const FADE = 0.35, MARGIN = 40; // alpha of a sprite drawn over you; units past the screen edge still drawn (gift box, name)
+const CALM = 50; // a crowd (over CROWD on screen) lasts until under CALM, so a count near CROWD doesn't flicker names and pips
+const INK = '#12202b';
+export const NAME_GAP = 40; // px at 1080p: no other name comes this close to your label
+
+// Text on a solid plate, so it reads on any crowd and paint (pop-ups, throw tiers, YOU, the ping wait): a rounded pill
+// in fill under a short ink shadow, with text in color, centred at x on baseline y, px tall (weight 800); edge: an
+// outline colour or null. u: the font scale. Returns the pill's width.
+export function plateText(g, text, x, y, px, u, fill = INK, color = '#fff', edge = null) {
+  g.font = `800 ${Math.round(px)}px system-ui, sans-serif`; g.textAlign = 'center';
+  const w = g.measureText(text).width + px * 1.2, h = px * 1.45, top = y - px * 1.05;
+  g.fillStyle = 'rgba(18,32,43,0.35)'; pill(g, x - w / 2, top + 3 * u, w, h); g.fill();
+  g.fillStyle = fill; pill(g, x - w / 2, top, w, h); g.fill();
+  if (edge) { g.strokeStyle = edge; g.lineWidth = 2.5 * u; g.stroke(); }
+  g.fillStyle = color; g.fillText(text, x, y);
+  return w;
+}
+const pill = (g, x, y, w, h) => { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, h / 2); else g.rect(x, y, w, h); };
+// A pop-up's or tier label's alpha t ms after it shows: full for HOLD_MS, then gone over OUT_MS.
+export const HOLD_MS = 1200, OUT_MS = 400;
+export const popAlpha = (t) => (t < HOLD_MS ? 1 : Math.max(0, 1 - (t - HOLD_MS) / OUT_MS));
+// Whether box (x0, y0)-(x1, y1) comes within gap of box a {x0, y0, x1, y1}.
+export const nearBox = (a, x0, y0, x1, y1, gap) => x0 < a.x1 + gap && a.x0 - gap < x1 && y0 < a.y1 + gap && a.y0 - gap < y1;
+
+// Per-frame buffers, reused so draw's own code allocates nothing per player (sort's work array aside).
+const order = [], marks = [], looks = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
+const nameT = [], nameX = [], nameY = []; // this frame's names (text, x, baseline), drawn over everyone after the sprites
+let crowd = false;
+let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, sumX = new Float64Array(0), sumY = sumX;
+const F = { hide: new Uint8Array(0), nb: 0, bx: sumX, by: sumX, bn: ci };
+
+// Heavy overlap: es in depth order (y ascending), keep[i] set for one that always draws (you, named, a threat outside a
+// crowd or a Yeti one in it, a Queen, a fresh hit). In each world-aligned CELL x CELL cell over [x0, x1] x [y0, y1]
+// with more than CAP sprites, the plain ones at the back fold until CAP show (keepers count, and never fold), unless
+// that folds just one (a '+1' hides nothing). Returns F (buffers reused by the next call): hide[i] for a folded
+// sprite, and nb badges, badge j at (bx[j], by[j]), the mean of its bn[j] folded sprites.
+// shortcut: a pile on a cell edge splits across cells and folds late (16 on a corner never fold), upgrade to overlap
+// clustering if ring screenshots show it.
+export function fold(es, keep, x0, y0, x1, y1) {
+  const c0 = Math.floor(x0 / CELL), r0 = Math.floor(y0 / CELL), cols = Math.floor(x1 / CELL) - c0 + 1;
+  const rows = Math.floor(y1 / CELL) - r0 + 1, cells = cols * rows, n = es.length;
+  if (cn.length < cells) {
+    [cn, ck, cs] = [0, 0, 0].map(() => new Int32Array(cells));
+    [sumX, sumY, F.bx, F.by] = [0, 0, 0, 0].map(() => new Float64Array(cells)); F.bn = new Int32Array(cells);
+  }
+  if (ci.length < n) { ci = new Int32Array(n * 2); F.hide = new Uint8Array(n * 2); }
+  cn.fill(0, 0, cells); ck.fill(0, 0, cells); cs.fill(0, 0, cells); sumX.fill(0, 0, cells); sumY.fill(0, 0, cells);
+  for (let i = 0; i < n; i++) {
+    const c = Math.floor(es[i].x / CELL) - c0, r = Math.floor(es[i].y / CELL) - r0;
+    ci[i] = c >= 0 && c < cols && r >= 0 && r < rows ? r * cols + c : -1;
+    if (ci[i] >= 0) { cn[ci[i]]++; ck[ci[i]] += keep[i] ? 1 : 0; }
+  }
+  F.nb = 0;
+  for (let i = 0; i < n; i++) {
+    const c = ci[i];
+    F.hide[i] = 0;
+    if (c < 0 || keep[i]) continue;
+    const folds = cn[c] - Math.max(CAP, ck[c]); // plain ones beyond what CAP leaves after the keepers
+    if (folds < 2 || cs[c] >= folds) continue;
+    F.hide[i] = 1; sumX[c] += es[i].x; sumY[c] += es[i].y;
+    if (++cs[c] === folds) { F.bx[F.nb] = sumX[c] / folds; F.by[F.nb] = sumY[c] / folds; F.bn[F.nb++] = folds; }
+  }
+  return F;
+}
 
 // The rooftops Santa lands on: a snowy slab under the paint (under = true), then over it the eaves, a dashed landing
 // square and four amber landing lights, so a roof reads through any paint.
@@ -47,18 +113,20 @@ function crown(g, x, y, r) {
 
 // One player at screen (x, y), k px per unit. Looks (spec 14.7): Elf hat, Queen crown, Yeti 1.6x shaggy with a team
 // scarf, gift box over a carrier, ice block over a frozen Elf, a puddle for a melted Queen, a snow cap on an idle player.
-// Up on the roof (layer 1), a fainter shadow falls further below. The name shows only when named; flash: your hit just
-// landed on them, so the team colour turns white. Returns the top of what it drew.
-function person(g, x, y, k, e, named, flash = false) {
+// named: its name goes in nameT/X/Y, for draw() to place; flash: your hit just landed on them, so the team colour turns
+// white; look: carryLook's, for the gift box. Up on the roof (layer 1), a fainter shadow falls further below. Returns
+// the top of what it drew.
+function person(g, x, y, k, e, named, flash = false, look = null) {
   const team = flash ? '#fff' : TEAMS[e.team & 3].color, r = size(e) * k, lw = Math.max(1.5, k * 0.6);
   g.fillStyle = e.roof ? 'rgba(0,0,0,0.09)' : 'rgba(0,0,0,0.15)';
   g.beginPath(); g.ellipse(x, y + r * (e.roof ? 1.7 : 0.8), r * (e.roof ? 1.2 : 1), r * 0.45, 0, 0, 7); g.fill();
   let top = y - r; // top of the look so far: headgear, then the gift box and the name go above it
   g.lineWidth = lw;
   if (e.out && e.role === ROLE.QUEEN) { // melted
-    g.globalAlpha = 0.6; g.fillStyle = team;
+    const a = g.globalAlpha; // FADE when drawn over you
+    g.globalAlpha = a * 0.6; g.fillStyle = team;
     g.beginPath(); g.ellipse(x, y + r * 0.5, r * 1.5, r * 0.5, 0, 0, 7); g.fill();
-    g.globalAlpha = 1; g.strokeStyle = '#fff'; g.stroke();
+    g.globalAlpha = a; g.strokeStyle = '#fff'; g.stroke();
     top = crown(g, x, y, r * 0.55);
   } else {
     if (e.role === ROLE.YETI) {
@@ -82,28 +150,32 @@ function person(g, x, y, k, e, named, flash = false) {
       g.fillRect(x - r * 1.2, top, r * 2.4, y + r - top); g.strokeRect(x - r * 1.2, top, r * 2.4, y + r - top);
     }
   }
-  if (e.gift) { // white box, team ribbon
-    const b = r * 0.9, gx = x - b / 2, gy = top - b - r * 0.15;
+  if (e.gift) { // white box, team ribbon; to a Queen her carriers' boxes are big, glowing in her colour, and enemies' dim
+    const mine = look === 'mine', b = r * (mine ? 1.3 : 0.9), gx = x - b / 2, gy = top - b - r * 0.15, a = g.globalAlpha;
+    if (mine) { g.globalAlpha = a * 0.45; g.fillStyle = team; g.beginPath(); g.arc(x, gy + b / 2, b, 0, 7); g.fill(); g.globalAlpha = a; }
+    else if (look === 'dim') g.globalAlpha = a * 0.35;
     g.fillStyle = '#fff'; g.fillRect(gx, gy, b, b);
     g.fillStyle = team; g.fillRect(x - b * 0.12, gy, b * 0.24, b); g.fillRect(gx, gy + b * 0.38, b, b * 0.24);
+    if (mine) { g.strokeStyle = team; g.lineWidth = 2 * lw; g.strokeRect(gx - lw, gy - lw, b + 2 * lw, b + 2 * lw); }
     g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.strokeRect(gx, gy, b, b);
+    g.globalAlpha = a;
     top = gy;
   }
-  if (named && e.name) {
-    const fs = Math.round(Math.max(11, 4 * k));
-    g.font = `${fs}px system-ui, sans-serif`;
-    g.textAlign = 'center'; g.fillStyle = '#12202b';
-    g.fillText(e.name, x, top - r * 0.3);
-    top -= r * 0.3 + fs;
-  }
+  if (named && e.name) { nameT.push(e.name); nameX.push(x); nameY.push(top - r * 0.3); }
   return top;
 }
 
-// Prey: a white pip on the body. Threat: a red rim with a dark outline, so both read on any team colour or snow.
-function mark(g, x, y, r, m) {
+// Prey: a white ring. Threat: a heavier red ring. In a crowd only your nearest prey and threat keep the ring, the rest
+// get a pip in the same colour (as a Queen most of the crowd is prey, as a Yeti most of it is a threat). Each sits on a
+// dark band and is drawn over everyone, so the matchup reads before the team colour, on any team or on snow (no team is
+// white or this red). u: px scale.
+function mark(g, x, y, r, m, u, pip) {
+  const t = m === 'threat';
   g.beginPath();
-  if (m === 'prey') { g.arc(x, y, Math.max(3, r * 0.28), 0, 7); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.stroke(); return; }
-  g.arc(x, y, r + 4, 0, 7); g.strokeStyle = '#12202b'; g.lineWidth = 6; g.stroke(); g.strokeStyle = '#d11'; g.lineWidth = 3; g.stroke();
+  if (pip) { g.arc(x, y, Math.max(3, r * 0.28), 0, 7); g.fillStyle = t ? '#ff2a2a' : '#fff'; g.fill(); g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.stroke(); return; }
+  g.arc(x, y, r + (t ? 5 : 4) * u, 0, 7);
+  g.strokeStyle = '#12202b'; g.lineWidth = (t ? 9 : 7) * u; g.stroke();
+  g.strokeStyle = t ? '#ff2a2a' : '#fff'; g.lineWidth = (t ? 5 : 3.5) * u; g.stroke();
 }
 
 function ring(g, x, y, r, color, dash) {
@@ -113,11 +185,11 @@ function ring(g, x, y, r, color, dash) {
   g.restore();
 }
 
-// A label (centre x, baseline y, width w) moves by step until it is clear of every placed one (lh: row height); it is
-// then placed. Returns its y.
+// A label (centre x, baseline y, width w, lh tall above its baseline) moves by step until it is clear of every placed
+// one {x, y, w, h}; it is then placed. Returns its y. Arrow labels, your label and ping labels share one list a frame.
 export function placeLabel(placed, x, y, w, lh, step) {
-  while (placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 && Math.abs(p.y - y) < lh)) y += step;
-  placed.push({ x, y, w });
+  while (placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 && y - lh < p.y && p.y - p.h < y)) y += step;
+  placed.push({ x, y, w, h: lh });
   return y;
 }
 
@@ -138,7 +210,7 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   g.font = `${goal ? 800 : 600} ${px}px system-ui, sans-serif`; g.textAlign = 'center';
   if (lab.k !== px) { lab.k = px; lab.w = g.measureText(lab.text).width; }
   const lx = x - (dx / d) * 40 * u, step = (y > cy ? -17 : 17) * u; // stack toward the centre; clear by 15 so sub-pixel offsets cost no extra row
-  const ly = placeLabel(placed, lx, y - (dy / d) * 40 * u + 4 * u, lab.w, 15 * u, step);
+  const ly = placeLabel(placed, lx, y - (dy / d) * 40 * u + 4 * u, lab.w, (goal ? 21 : 16) * u, step); // its font and halo
   if (goal) { g.lineJoin = 'round'; g.lineWidth = 3 * u; g.strokeStyle = '#fff'; g.strokeText(lab.text, lx, ly); }
   g.fillStyle = '#12202b'; g.fillText(lab.text, lx, ly);
   g.restore();
@@ -184,9 +256,11 @@ export function draw(g, s) {
   g.stroke();
   rooftops(g, sx, sy, k, false);
 
-  if (s.drop) {
-    ring(g, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, '#e0a800', false);
-    g.fillStyle = 'rgba(224,168,0,0.10)'; g.beginPath(); g.arc(sx(s.drop.x), sy(s.drop.y), s.drop.r * k, 0, 7); g.fill();
+  if (s.drop) { // white dashes on an ink band over a faint ink wash: no hue, so it reads on every team's paint (amber hid on Yellow Snow's)
+    const X = sx(s.drop.x), Y = sy(s.drop.y), Rp = s.drop.r * k;
+    g.fillStyle = 'rgba(18,32,43,0.06)'; g.beginPath(); g.arc(X, Y, Rp, 0, 7); g.fill();
+    g.setLineDash([]); g.lineWidth = 8; g.strokeStyle = '#12202b'; g.stroke();
+    ring(g, X, Y, Rp, '#fff', true);
   }
   if (s.next) ring(g, sx(s.next.x), sy(s.next.y), s.next.r * k, '#7a8fa0', true);
   if (s.pass) { // the stampede lane from the old drop to the new one (none on a repeat rooftop), and the gate on its 50-unit zone
@@ -203,19 +277,81 @@ export function draw(g, s) {
     g.fillText(`Yeti Pass: ${p.suits} suit${p.suits === 1 ? '' : 's'}`, X, Y + 2 * u + 16 * fu);
   }
 
-  const all = [...s.ents, s.self].filter(Boolean).sort((a, b) => a.y - b.y), me = s.self, named = me ? namedIds(me, s.ents) : new Set();
-  for (const e of all) if (e !== me) person(g, sx(e.x), sy(e.y), k, e, named.has(e.id), s.time - e.flashAt < FLASH_MS);
-  if (me) { // you after the crowd, so it can't hide you: a white ring at your feet and YOU over your name
-    const X = sx(me.x), Y = sy(me.y), r = size(me) * k;
-    g.beginPath(); g.ellipse(X, Y + r * 0.8, r * 1.6, r * 0.75, 0, 0, 7);
-    g.strokeStyle = '#12202b'; g.lineWidth = 9 * fu; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = 5 * fu; g.stroke();
-    const top = person(g, X, Y, k, me, true) - 4 * fu;
-    g.font = `800 ${Math.round(15 * fu)}px system-ui, sans-serif`; g.textAlign = 'center';
-    g.strokeStyle = '#fff'; g.lineWidth = 4 * fu; g.strokeText('YOU', X, top); g.fillStyle = '#12202b'; g.fillText('YOU', X, top);
+  // players on screen in depth order, you among them. In a crowd: fewer names (namedIds), and pips for all but your
+  // nearest prey and threat. Heavy overlap folds into '+N' badges (fold), and a sprite in front of you that overlaps you
+  // is drawn at FADE (its prey mark too, never a threat; a badge on you too), so the crowd can't hide you.
+  const me = s.self, vx0 = cx - w / 2 / k - MARGIN, vx1 = cx + w / 2 / k + MARGIN; // the view in units
+  const vy0 = cy - h / 2 / k - MARGIN, vy1 = cy + h / 2 / k + MARGIN;
+  order.length = 0;
+  for (const e of s.ents) if (e.x > vx0 && e.x < vx1 && e.y > vy0 && e.y < vy1) order.push(e);
+  crowd = crowd ? order.length >= CALM : order.length > CROWD;
+  if (me) { namedIds(me, order, 6, crowd, named); order.push(me); } else named.clear();
+  order.sort(byY);
+  if (kept.length < order.length) kept = new Uint8Array(order.length * 2);
+  let mi = Infinity; // your place in depth order
+  for (let i = 0; i < order.length; i++) { // the mark, then whether the sprite may fold
+    const e = order[i], m = me && e !== me ? markFor(me, e, Math.hypot(e.x - me.x, e.y - me.y)) : null;
+    if (e === me) mi = i;
+    marks[i] = m;
+    looks[i] = me && e !== me ? carryLook(me, e) : null;
+    // threats never fold, but in a crowd a Yeti's threats are most Elves around: those fold all but the nearest (named);
+    // nor do a Queen's own carriers
+    kept[i] = e === me || (m === 'threat' && (!crowd || e.role === ROLE.YETI)) || e.role === ROLE.QUEEN || named.has(e.id) || looks[i] === 'mine' || s.time - e.flashAt < FLASH_MS ? 1 : 0;
   }
-  if (me) for (const e of all) { // after everyone, so the crowd can't cover a mark
-    const m = markFor(me, e, Math.hypot(e.x - me.x, e.y - me.y));
-    if (m) mark(g, sx(e.x), sy(e.y), size(e) * k, m);
+  const f = fold(order, kept, vx0, vy0, vx1, vy1);
+  let youTop = 0;
+  nameT.length = nameX.length = nameY.length = 0;
+  for (let i = 0; i < order.length; i++) {
+    const e = order[i];
+    if (f.hide[i]) continue;
+    if (e === me) { // a white ring at your feet
+      const X = sx(me.x), Y = sy(me.y), r = size(me) * k;
+      g.beginPath(); g.ellipse(X, Y + r * 0.8, r * 1.6, r * 0.75, 0, 0, 7);
+      g.strokeStyle = '#12202b'; g.lineWidth = 9 * fu; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = 5 * fu; g.stroke();
+      youTop = person(g, X, Y, k, me, false);
+      continue;
+    }
+    const over = i > mi && overYou(e, me);
+    if (over) g.globalAlpha = FADE;
+    person(g, sx(e.x), sy(e.y), k, e, named.has(e.id), s.time - e.flashAt < FLASH_MS, looks[i]);
+    if (over) g.globalAlpha = 1;
+  }
+  if (f.nb) { // ink pills, over the crowd and under the marks
+    g.font = `700 ${Math.round(12 * fu)}px system-ui, sans-serif`; g.textAlign = 'center';
+    for (let j = 0; j < f.nb; j++) {
+      const X = sx(f.bx[j]), Y = sy(f.by[j]), t = (plus[f.bn[j]] ??= `+${f.bn[j]}`), bw = (7 * t.length + 6) * fu;
+      const on = me && Math.abs(f.bx[j] - me.x) < 2 * size(me) && Math.abs(f.by[j] - me.y) < 2 * size(me); // on your body
+      if (on) g.globalAlpha = FADE;
+      g.fillStyle = '#12202b'; g.fillRect(X - bw / 2, Y - 8 * fu, bw, 16 * fu);
+      g.fillStyle = '#fff'; g.fillText(t, X, Y + 4 * fu);
+      if (on) g.globalAlpha = 1;
+    }
+  }
+  for (let i = 0; i < order.length; i++) { // after everyone, so the crowd can't cover a mark
+    const e = order[i], m = marks[i];
+    if (!m || f.hide[i]) continue;
+    const fade = m === 'prey' && i > mi && overYou(e, me);
+    if (fade) g.globalAlpha = FADE;
+    mark(g, sx(e.x), sy(e.y), size(e) * k, m, fu, crowd && e.id !== nearest.prey && e.id !== nearest.threat);
+    if (fade) g.globalAlpha = 1;
+  }
+  // names over every sprite and mark, but none within NAME_GAP px of your label (your name under a YOU plate), which
+  // goes on top of them all
+  const fs = Math.round(Math.max(11, 4 * k));
+  g.font = `${fs}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = INK;
+  let you = null, yx = 0, ny = 0, yy = 0;
+  if (me) {
+    yx = sx(me.x); ny = youTop - size(me) * k * 0.3; yy = ny - fs - 8 * fu;
+    const hw = Math.max(g.measureText(me.name || '').width, 52 * fu) / 2; // 52: the YOU plate
+    you = { x0: yx - hw, y0: yy - 16 * fu, x1: yx + hw, y1: ny + 0.3 * fs };
+  }
+  for (let j = 0; j < nameT.length; j++) {
+    const hw = g.measureText(nameT[j]).width / 2;
+    if (!you || !nearBox(you, nameX[j] - hw, nameY[j] - fs, nameX[j] + hw, nameY[j] + 0.3 * fs, NAME_GAP * fu)) g.fillText(nameT[j], nameX[j], nameY[j]);
+  }
+  if (me) {
+    if (me.name) { g.lineJoin = 'round'; g.strokeStyle = '#fff'; g.lineWidth = 3 * fu; g.strokeText(me.name, yx, ny); g.fillText(me.name, yx, ny); }
+    plateText(g, 'YOU', yx, yy, 15 * fu, fu);
   }
 
   // blizzard: fog from FOG_NEAR to FOG_FAR units around the player, drifting flakes inside it
@@ -231,14 +367,21 @@ export function draw(g, s) {
   }
 
   // markers on top of the fog: Queen halos out to the fog's edge, arrows to what is off screen, the ring countdown
-  const placed = [], px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = 0.5 + 0.5 * Math.sin(s.time / 160);
-  for (const e of all) {
+  // your label first in this frame's placed labels, so arrow and ping labels keep clear of it
+  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }] : [];
+  const px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = 0.5 + 0.5 * Math.sin(s.time / 160);
+  for (const e of order) {
     if (e.role !== ROLE.QUEEN || e.out || Math.hypot(e.x - px, e.y - py) > FOG_FAR) continue;
+    const X = sx(e.x), Y = sy(e.y);
+    if (me && carryLook(me, e) === 'queen') { // carrying: your own Queen in a heavy ring of your colour on an ink band
+      g.beginPath(); g.arc(X, Y, R * k * (2.6 + 0.3 * pulse), 0, 7);
+      g.strokeStyle = INK; g.lineWidth = R * k * 0.6; g.stroke(); g.strokeStyle = TEAMS[e.team & 3].color; g.lineWidth = R * k * 0.35; g.stroke();
+    }
     g.strokeStyle = `rgba(255,200,40,${0.45 + 0.4 * pulse})`; g.lineWidth = Math.max(3, R * k * 0.35);
-    g.beginPath(); g.arc(sx(e.x), sy(e.y), R * k * (1.8 + 0.35 * pulse), 0, 7); g.stroke();
+    g.beginPath(); g.arc(X, Y, R * k * (1.8 + 0.35 * pulse), 0, 7); g.stroke();
   }
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
-  if (s.drop && lab.ring && far(s.drop, view)) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#e0a800', lab.ring, placed, s.goal === 'ring', s.time);
+  if (s.drop && lab.ring && far(s.drop, view)) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time);
   if (s.next) { // its arrow only when it is the goal
     if (!far(s.next, view)) { g.font = `600 ${Math.round(14 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#4b6070'; g.fillText(nextLabel(s.drop, s.next), sx(s.next.x), sy(s.next.y)); }
     else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time);
@@ -248,5 +391,5 @@ export function draw(g, s) {
   // her halo shows over the fog out to FOG_FAR, the arrow takes over past it
   if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR)) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
   if (s.drop && s.ring?.label) ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, fu, s.ring);
-  for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next });
+  for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next, placed, you });
 }

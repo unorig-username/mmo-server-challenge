@@ -1,11 +1,13 @@
 // Throws: aimed USE, cooldown, and the rising edge of the flag byte's tier bits (throws.rs: bits 2-4 tier = USE
-// outcome + 1, bits 5-7 octant, held 4 ticks). Plus the arc/splat effects drawn over the fog.
+// outcome + 1, bits 5-7 octant, held 4 ticks). Plus the arc/splat effects drawn over the fog, your own from the key press.
 import { enc } from './proto.js';
+import { plateText, popAlpha, HOLD_MS, OUT_MS } from './render.js';
 
 export const TIER_NAMES = ['Flurry', 'Snowball', 'Packed Snowball', 'Boulder', 'Avalanche', 'Snowmageddon'];
 export const SPLAT_R = [1, 2, 3, 5, 8, 16]; // cells, by outcome
 export const COOLDOWN = 20; // ticks after the RESULT tick
-const FLIGHT_MS = 350, FADE_MS = 1400;
+export const FLIGHT_MS = 350, GUESS_MS = 1000; // a ball's flight; how long your own arc waits for the server to show the throw
+const FADE_MS = HOLD_MS + OUT_MS; // a splat's ring fades over it; its tier label holds, then fades
 
 // Octant 0 = +x, counting toward +y in world coordinates (y grows down on screen too, so draw it as is).
 export const octantDir = (o) => [Math.cos((o * Math.PI) / 4), Math.sin((o * Math.PI) / 4)];
@@ -29,6 +31,7 @@ export class Throws {
     this.held = new Set(); // ids whose tier bits are currently non-zero
     this.lastAim = null; // {x, y, t}
     this.fx = [];
+    this.pending = null; // your guessed arc, until the server shows the throw
   }
   // 0 when a throw is allowed, else the fraction of the cooldown left.
   cooldown() { return Math.max(0, Math.min(1, (this.readyAt - this.now()) / COOLDOWN)); }
@@ -41,7 +44,24 @@ export class Throws {
     this.lastAim = { x: wx, y: wy, t: this.now() };
     return true;
   }
-  onResult(tick = this.now()) { this.readyAt = tick + COOLDOWN; }
+  // RESULT: the cooldown runs from its tick, and its outcome sizes your guess.
+  onResult(tick = this.now(), outcome) {
+    this.readyAt = tick + COOLDOWN;
+    if (this.pending && outcome !== undefined) this.pending.tier = outcome + 1;
+  }
+  // Your throw's arc from the key press (e: {from, to, team}; tier 0 until RESULT), before the server shows it. A newer
+  // guess replaces it. It goes on a REJECT (reject()), or after GUESS_MS unconfirmed: a throw that lands while you are
+  // out shows nothing.
+  guess(e, t) { this.reject(); this.pending = this.addFx({ ...e, tier: 0, guessed: true }, t); }
+  reject() { this.fx = this.fx.filter((f) => f !== this.pending); this.pending = null; }
+  // Your throw as the server showed it: the guess, adopted with the real landing and tier (its ball keeps its start so it
+  // never jumps, and its splat starts now if the ball already landed), else a new arc. Returns the arc.
+  confirm(e, t) {
+    const f = this.pending;
+    if (f && t - f.t < GUESS_MS) { this.pending = null; return Object.assign(f, e, { from: f.from, t: Math.max(f.t, t - FLIGHT_MS) }); }
+    this.reject();
+    return this.addFx(e, t);
+  }
   onFlags(id, flags, tick) {
     const tier = (flags >> 2) & 7;
     if (!tier || tier === 7) { this.held.delete(id); return; } // 7 = out, not a throw
@@ -51,12 +71,17 @@ export class Throws {
   }
   onLeave(ids) { for (const id of ids) this.held.delete(id); }
   // t: performance.now() ms. e: {from, to, team, tier, name}
-  addFx(e, t) { this.fx.push({ ...e, t }); if (this.fx.length > 60) this.fx.shift(); }
+  addFx(e, t) {
+    const f = { ...e, t };
+    this.fx.push(f);
+    if (this.fx.length > 60) this.fx.splice(this.fx[0] === this.pending ? 1 : 0, 1); // a crowd's throws never push out your guess
+    return f;
+  }
   draw(g, v, time, colors) {
-    this.fx = this.fx.filter((e) => time - e.t < FLIGHT_MS + FADE_MS);
+    this.fx = this.fx.filter((e) => time - e.t < (e === this.pending ? GUESS_MS : FLIGHT_MS + FADE_MS));
     for (const e of this.fx) {
-      const u = (time - e.t) / FLIGHT_MS, col = colors[e.team & 3];
-      if (u < 1) { // the ball on a parabola
+      const wait = e === this.pending, u = Math.min((time - e.t) / FLIGHT_MS, wait ? 1 : Infinity), col = colors[e.team & 3];
+      if (u < 1 || wait) { // the ball on a parabola; a guess waits at its landing
         const x = v.sx(e.from[0] + (e.to[0] - e.from[0]) * u), y = v.sy(e.from[1] + (e.to[1] - e.from[1]) * u) - Math.sin(u * Math.PI) * 30 * v.k;
         g.fillStyle = '#fff'; g.strokeStyle = col; g.lineWidth = 3;
         g.beginPath(); g.arc(x, y, (3 + e.tier) * v.k * 0.6, 0, 7); g.fill(); g.stroke();
@@ -64,7 +89,11 @@ export class Throws {
         const a = 1 - (time - e.t - FLIGHT_MS) / FADE_MS, r = SPLAT_R[e.tier - 1] * 25 * v.k;
         g.globalAlpha = Math.max(0, a); g.strokeStyle = col; g.lineWidth = 3;
         g.beginPath(); g.arc(v.sx(e.to[0]), v.sy(e.to[1]), r, 0, 7); g.stroke();
-        if (e.tier >= 3) { g.font = `700 ${Math.round(20 * Math.max(0.8, v.h / 1080))}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = col; g.fillText(`${TIER_NAMES[e.tier - 1]}!`, v.sx(e.to[0]), v.sy(e.to[1]) - r - 6); }
+        if (e.tier >= 3) { // on an ink plate edged in the team colour, so it reads on any crowd
+          const u = Math.max(0.8, v.h / 1080);
+          g.globalAlpha = popAlpha(time - e.t - FLIGHT_MS);
+          plateText(g, `${TIER_NAMES[e.tier - 1]}!`, v.sx(e.to[0]), v.sy(e.to[1]) - r - 8 * u, 20 * u, u, '#12202b', '#fff', col);
+        }
         g.globalAlpha = 1;
       }
     }

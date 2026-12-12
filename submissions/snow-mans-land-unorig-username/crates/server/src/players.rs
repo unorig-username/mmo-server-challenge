@@ -38,6 +38,8 @@ pub struct Players {
     pub picked: Vec<u32>,
     /// This round's merit points.
     pub merit: Vec<u32>,
+    /// Tick of the last accepted PING; NEVER before any.
+    pub ping_at: Vec<u32>,
 }
 
 impl Players {
@@ -66,6 +68,7 @@ impl Players {
             out_until: vec![0; n],
             picked: vec![NEVER; n],
             merit: vec![0; n],
+            ping_at: vec![NEVER; n],
         }
     }
 
@@ -100,6 +103,7 @@ impl Players {
         self.out_until[slot] = 0;
         self.picked[slot] = NEVER;
         self.merit[slot] = 0;
+        self.ping_at[slot] = NEVER;
         Some(slot)
     }
 
@@ -180,6 +184,7 @@ mod tests {
         p.out_until[s] = 99;
         p.picked[s] = 3;
         p.merit[s] = 7;
+        p.ping_at[s] = 9;
         p.free(s, 5);
         while p.alloc(0, 4, 13).map_or(false, |t| t != s) {}
         assert!(p.alive[s]);
@@ -190,6 +195,7 @@ mod tests {
         assert_eq!((p.balance[s], p.team[s], p.throw_flags[s], p.throw_until[s]), (0, 0, 0, 0));
         assert_eq!((p.aim[s], p.fresh[s], p.joined[s], p.freed_at[s]), ((0, 0, NEVER), 0, 13, NEVER));
         assert_eq!((p.role[s], p.gift[s], p.out_until[s], p.picked[s], p.merit[s]), (ELF, false, 0, NEVER, 0));
+        assert_eq!(p.ping_at[s], NEVER);
         assert_eq!(p.flags(s, 0), 0);
     }
 

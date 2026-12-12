@@ -2,8 +2,9 @@ import { decodeFlags, beats, ROLE } from './roles.js';
 // Other players on the server tick timeline (20 ticks/s). Pure logic, no canvas: world.test.mjs runs it in Node.
 export const IDLE_TICKS = 100; // 5 s without moving makes a snowman (spec 7.4)
 export const THAW_TICKS = 40; // a snowman thaws only after 2 s of continuous motion
-const NEAR_DELAY = 2; // ticks behind for players updated every tick
-const FAR_DELAY = 5; // 250 ms behind for far players (one record every ~4 ticks)
+const CAD_TAU = 5; // ticks: the delay follows a cadence change over ~250 ms, so a player crossing 50 units slows or hurries for a moment instead of jumping
+const CAD_MAX = 4; // CORE: a player in view gets a record at least every 4 ticks; a longer gap is lost records or a re-sighting, not cadence
+const SNAP = 120; // units: a longer step between two records is drawn as a jump, not a slide
 const EXTRAP_MAX = 4;
 const KEEP_SAMPLES = 16;
 const MOVED = 0.01; // units
@@ -41,6 +42,14 @@ export function observe(e, tick, x, y, self = false) {
   if (e.runStart !== null && tick - e.runStart >= THAW_TICKS) e.snow = false;
   e.s.push({ t: tick, x, y });
   if (e.s.length > KEEP_SAMPLES) e.s.shift();
+}
+
+// e's interpolation delay at render tick t: max(1.6, cadence EMA + 0.6) ticks. The EMA follows e.gap (the latest
+// record gap, 1 near, 4 far) in time rather than per record, so the delay never steps and the drawn player never jumps.
+export function interpDelay(e, t) {
+  e.cad += (e.gap - e.cad) * (1 - Math.exp(-Math.max(0, t - e.cadAt) / CAD_TAU));
+  e.cadAt = t;
+  return Math.max(1.6, e.cad + 0.6);
 }
 
 function position(e, t) {
@@ -83,28 +92,40 @@ export class World {
     // {id, tick, team, x, y, role, gift (before), out (went out), after (role), hit}: a fixed ring, oldest tick overwritten first
     this.transitions = Array.from({ length: RING }, () => ({ id: 0, tick: -Infinity, team: 0, x: 0, y: 0, role: 0, gift: false, out: false, after: 0, hit: true }));
     this.ringAt = 0;
+    this.drops = []; // {team, x, y}: carriers who lost the present as Elves, not out, in the last onState (delivered, or melted)
+    this.names = new Map(); // id -> name from an INFO still waiting for its first STATE (reliable frames come first in a tick)
   }
   // track: false on the round's wipe, where every Queen and Yeti changes role. A change seen after a gap of more than
-  // SIGHT_GAP ticks happened out of sight, so it is never recorded (it must not count as your hit).
+  // SIGHT_GAP ticks happened out of sight, so it is never recorded (it must not count as your hit), nor is a drop.
   onState(tick, recs, track = true) {
+    this.drops.length = 0;
     for (const r of recs) {
       let e = this.players.get(r.id);
-      if (!e) this.players.set(r.id, (e = { id: r.id, name: '', team: 0, flags: 0, role: ROLE.ELF, gift: false, out: false, roof: false, flashAt: -Infinity }));
+      // a newcomer starts at the far cadence (most enter at the view's edge); one met near catches up over ~0.75 s
+      if (!e) {
+        this.players.set(r.id, (e = { id: r.id, name: this.names.get(r.id) ?? '', team: 0, flags: 0, role: ROLE.ELF, gift: false, out: false, roof: false, flashAt: -Infinity, gap: CAD_MAX, cad: CAD_MAX, cadAt: tick }));
+        this.names.delete(r.id);
+      }
       const d = decodeFlags(r.flags, e.role, e.roof);
-      const gap = e.s ? tick - e.s[e.s.length - 1].t : 0;
-      if (track && gap > 0 && gap <= SIGHT_GAP && ((d.out && !e.out) || d.role !== e.role)) {
+      const last = e.s?.[e.s.length - 1], gap = last ? tick - last.t : 0, seen = track && gap > 0 && gap <= SIGHT_GAP;
+      if (seen && ((d.out && !e.out) || d.role !== e.role)) {
         const t = this.transitions[this.ringAt++ % RING];
         Object.assign(t, { id: e.id, tick, team: d.team, x: r.x, y: r.y, role: e.role, gift: e.gift, out: d.out && !e.out, after: d.role, hit: false });
       }
+      if (seen && e.gift && !d.gift && !d.throwing && !d.out && d.role === ROLE.ELF) this.drops.push({ team: d.team, x: r.x, y: r.y });
       Object.assign(e, { team: d.team, flags: r.flags, role: d.role, out: d.out, gift: d.throwing ? e.gift : d.gift, roof: d.roof });
       observe(e, tick, r.x, r.y);
+      if (gap <= 0) continue;
+      e.gap = Math.min(gap, CAD_MAX);
+      if (Math.hypot(r.x - last.x, r.y - last.y) > SNAP) e.s.splice(0, e.s.length - 1); // drop the samples before the jump
     }
   }
-  onLeave(ids) { for (const id of ids) this.players.delete(id); }
+  // The server sends INFO again when a player comes back into view, so no name outlives its player.
+  onLeave(ids) { for (const id of ids) { this.players.delete(id); this.names.delete(id); } }
   onInfo(id, name) {
     const e = this.players.get(id);
     if (e) e.name = name;
-    else this.names = { ...(this.names || {}), [id]: name }; // INFO can beat the first STATE
+    else this.names.set(id, name);
   }
   onTickEnd(te) { this.tick = te.tick; }
   // Everyone drawable at (fractional) server tick renderTick: {id, name, team, flags, role, gift, out, roof, x, y, snowman, flashAt}.
@@ -112,9 +133,7 @@ export class World {
     const out = [];
     for (const e of this.players.values()) {
       if (!e.s || !e.s.length) continue;
-      const n = e.s.length, far = n > 1 && e.s[n - 1].t - e.s[n - 2].t >= 2;
-      const [x, y] = position(e, renderTick - (far ? FAR_DELAY : NEAR_DELAY));
-      if (!e.name && this.names && this.names[e.id]) e.name = this.names[e.id];
+      const [x, y] = position(e, renderTick - interpDelay(e, renderTick));
       out.push({ id: e.id, name: e.name, team: e.team, flags: e.flags, role: e.role, gift: e.gift, out: e.out, roof: e.roof, x, y, snowman: isSnowman(e, renderTick), flashAt: e.flashAt });
     }
     return out;

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { HotspotForecast } from '../js/forecast.js';
-import { ROLE, RULES, THREAT, decodeFlags, beats, passAt, markFor, roleName, unpackMeters, unpackWin, namedIds, inEffectRange } from '../js/roles.js';
+import { ROLE, RULES, THREAT, decodeFlags, beats, passAt, markFor, roleName, unpackMeters, unpackWin, namedIds, nearest, inEffectRange, carryLook, CROWD, NEAR } from '../js/roles.js';
 
 const f = (team, tier, hi) => team | (tier << 2) | (hi << 5);
 
@@ -42,7 +42,7 @@ test('beats: Queen > Elf > Yeti > Queen', () => {
 });
 
 test('constants and names', () => {
-  assert.deepEqual(RULES, { freeze: 60, melt: 200, effect: 80, deliver: 30, pass: 50 });
+  assert.deepEqual(RULES, { freeze: 60, melt: 200, effect: 80, deliver: 30, pass: 50, stray: 400 });
   assert.deepEqual([0, 2, 3].map(roleName), ['Elf', 'Yeti', 'Queen']);
 });
 
@@ -104,6 +104,27 @@ test('namedIds: you, every Queen and Yeti, and the k nearest others', () => {
   assert.deepEqual(ids(6), [1, 11, 12, 13, 14, 15, 16, 20, 21], 'a near Yeti does not take a nearest slot');
   assert.deepEqual(ids(0), [1, 20, 21]);
   assert.deepEqual(ids(), ids(6), 'k defaults to 6');
+  assert.deepEqual([...namedIds(me, [elf(11, 5), elf(12, -5)], 1)], [1, 11], 'a tie keeps the earlier one');
+  const set = new Set([99]);
+  assert.equal(namedIds(me, ents, 6, false, set), set, 'fills the given set');
+  assert.equal(set.has(99), false, 'after clearing it');
+});
+
+test('namedIds in a crowd: you, your Queen, nearest prey and threat, and the k nearest within 70', () => {
+  assert.deepEqual([CROWD, NEAR], [60, 70]);
+  const me = { id: 1, x: 0, y: 0, role: ROLE.ELF, team: 0, out: false };
+  const p = (id, role, team, x) => ({ id, role, team, out: false, x, y: 0 });
+  const ents = [p(10, ROLE.ELF, 1, 100), p(11, ROLE.ELF, 1, 5), p(12, ROLE.ELF, 1, 68), p(13, ROLE.ELF, 1, 20), p(15, ROLE.ELF, 1, 10),
+    p(20, ROLE.QUEEN, 0, 250), p(30, ROLE.QUEEN, 1, 40), p(31, ROLE.QUEEN, 2, 50), p(32, ROLE.QUEEN, 3, 900),
+    p(40, ROLE.YETI, 1, 200), p(41, ROLE.YETI, 2, -150), p(50, ROLE.YETI, 0, 3)];
+  const ids = (k, who = me) => [...namedIds(who, ents, k, true)].sort((a, b) => a - b);
+  assert.deepEqual(ids(3), [1, 11, 15, 20, 30, 41, 50], 'own Yeti takes a nearest slot; Queen 30 is the nearest threat, Yeti 41 the nearest prey');
+  assert.deepEqual(nearest, { prey: 41, threat: 30 }, 'reported for render.js');
+  assert.deepEqual(ids(20), [1, 11, 12, 13, 15, 20, 30, 31, 41, 50], 'nobody past 70 but your Queen and the marks');
+  assert.deepEqual(ids(0, { ...me, out: true }), [1, 20], 'out: no prey, no threats');
+  assert.deepEqual(nearest, { prey: null, threat: null });
+  ids(3); namedIds(me, ents);
+  assert.deepEqual(nearest, { prey: null, threat: null }, 'outside a crowd: none');
 });
 
 test('inEffectRange: an aim point within RULES.effect (80) of you, edge included', () => {
@@ -112,4 +133,13 @@ test('inEffectRange: an aim point within RULES.effect (80) of you, edge included
   assert.equal(inEffectRange(me, [1048, 1064]), true, 'exactly 80');
   assert.equal(inEffectRange(me, [1048, 1064.5]), false, 'just past 80');
   assert.equal(inEffectRange(me, [880, 1000]), false, '120, the throw clamp');
+});
+
+test("carryLook: a Queen's carriers stand out and enemy carriers dim; a carrier's own Queen stands out", () => {
+  const who = (role, team, gift = false) => ({ role, team, gift });
+  const queen = who(ROLE.QUEEN, 0), carrier = who(ROLE.ELF, 0, true);
+  assert.deepEqual([who(ROLE.ELF, 0, true), who(ROLE.ELF, 2, true), who(ROLE.ELF, 0), who(ROLE.QUEEN, 0)].map((e) => carryLook(queen, e)), ['mine', 'dim', null, null]);
+  assert.deepEqual([who(ROLE.QUEEN, 0), who(ROLE.QUEEN, 1), who(ROLE.ELF, 0, true)].map((e) => carryLook(carrier, e)), ['queen', null, null]);
+  assert.equal(carryLook(who(ROLE.ELF, 0), who(ROLE.QUEEN, 0)), null, 'no present: no highlight');
+  assert.equal(carryLook(who(ROLE.YETI, 0), who(ROLE.ELF, 0, true)), null);
 });

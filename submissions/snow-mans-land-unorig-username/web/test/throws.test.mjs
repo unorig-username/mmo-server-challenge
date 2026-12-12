@@ -57,3 +57,73 @@ test('tier_7_out_is_never_a_throw', () => {
   t.onFlags(7, flags(2, 3, 1), 20);
   assert.equal(fired.length, 1);
 });
+
+import { FLIGHT_MS, GUESS_MS } from '../js/throws.js';
+import { stubContext } from './canvas-stub.mjs';
+
+const arc = (x, tier) => ({ from: [x, 0], to: [x + 100, 0], team: 1, ...(tier ? { tier } : {}) });
+
+test('guess: your arc shows at key press, RESULT sizes it, and the server\'s throw adopts it', () => {
+  const t = new Throws({ send() {}, now: () => 0 });
+  t.guess(arc(0), 1000);
+  assert.deepEqual([t.fx.length, t.fx[0].tier, t.fx[0].t], [1, 0, 1000], 'its size is not known yet');
+  t.onResult(5, 2);
+  assert.equal(t.fx[0].tier, 3, 'RESULT: outcome 2 is tier 3');
+  const f = t.confirm(arc(5, 3), 1200);
+  assert.equal(t.fx.length, 1, 'adopted, not a second arc');
+  assert.deepEqual([f === t.fx[0], f.from, f.to, f.t, f.guessed], [true, [0, 0], [105, 0], 1000, true], 'the server\'s landing; the ball keeps its start');
+  const g = t.confirm(arc(9, 1), 1300);
+  assert.deepEqual([t.fx.length, g.guessed, g.t], [2, undefined, 1300], 'nothing pending: a new arc');
+  t.onResult(30, 4);
+  assert.equal(f.tier, 3, 'a RESULT with nothing pending sizes nothing');
+  const late = new Throws({ send() {}, now: () => 0 });
+  late.guess(arc(0), 1000);
+  assert.equal(late.confirm(arc(0, 2), 1000 + FLIGHT_MS + 200).t, 1200, 'shown after the ball landed: its splat starts now');
+});
+
+test('guess: a REJECT drops it, a newer guess replaces it, and an unconfirmed one goes after GUESS_MS', () => {
+  const t = new Throws({ send() {}, now: () => 0 });
+  t.guess(arc(0), 0);
+  t.reject();
+  assert.equal(t.fx.length, 0);
+  t.guess(arc(0), 0);
+  t.guess(arc(50), 100);
+  assert.deepEqual(t.fx.map((e) => e.from[0]), [50]);
+  const n = t.confirm(arc(50, 2), 100 + GUESS_MS);
+  assert.deepEqual([t.fx.length, n.guessed], [1, undefined], 'too late to adopt: the stale guess goes, a new arc shows');
+  t.guess(arc(0), 0);
+  for (let i = 0; i < 70; i++) t.addFx(arc(i, 1), 1);
+  assert.ok(t.fx.some((e) => e.guessed), 'a crowd\'s throws never push out your guess');
+  assert.equal(t.fx.length, 60);
+});
+
+test('draw: a guess waits at its landing with no splat until the server shows it, and is gone after GUESS_MS', () => {
+  const colors = ['#a', '#b', '#c', '#d'], v = { h: 1080, k: 3.2, sx: (x) => x, sy: (y) => y };
+  const t = new Throws({ send() {}, now: () => 0 });
+  t.guess(arc(0), 0);
+  const g = stubContext();
+  t.draw(g, v, FLIGHT_MS + 100, colors);
+  assert.deepEqual(g.rec.ops, ['fill #fff', 'stroke #b 3'], 'the ball, parked');
+  t.confirm(arc(0, 1), FLIGHT_MS + 100);
+  const h = stubContext();
+  t.draw(h, v, FLIGHT_MS + 200, colors);
+  assert.deepEqual(h.rec.ops, ['stroke #b 3'], 'its splat');
+  t.guess(arc(0), 0);
+  const gx = t.pending;
+  t.draw(stubContext(), v, GUESS_MS, colors);
+  assert.deepEqual([t.fx.includes(gx), t.fx.length], [false, 1]);
+});
+
+test('draw: a tier label sits on a plate edged in the team colour, full for 1.2 s after landing, then fades', () => {
+  const colors = ['#a', '#b', '#c', '#d'], v = { h: 1080, k: 3.2, sx: (x) => x, sy: (y) => y };
+  const t = new Throws({ send() {}, now: () => 0 });
+  t.addFx({ from: [0, 0], to: [100, 100], team: 1, tier: 4 }, 0);
+  const g = stubContext();
+  t.draw(g, v, FLIGHT_MS + 1100, colors);
+  assert.deepEqual([g.rec.texts, g.rec.ops.includes('stroke #b 2.5'), g.rec.alphas.at(-2)], [['Boulder!'], true, 1], 'the label at full opacity');
+  const h = stubContext();
+  t.draw(h, v, FLIGHT_MS + 1400, colors);
+  assert.ok(h.rec.alphas.includes(0.5), 'half way through its fade');
+  t.draw(stubContext(), v, FLIGHT_MS + 1600, colors);
+  assert.equal(t.fx.length, 0, 'gone');
+});

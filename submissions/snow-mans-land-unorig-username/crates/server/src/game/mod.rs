@@ -2,6 +2,8 @@
 //! rules. Phase 2 (`tick.rs`) applies them.
 
 pub mod paint;
+pub mod pings;
+pub mod resume;
 pub mod royal;
 pub mod rounds;
 pub mod scores;
@@ -10,6 +12,8 @@ pub mod tele;
 pub mod throws;
 
 pub use paint::*;
+pub use pings::*;
+pub use resume::*;
 pub use royal::*;
 pub use rounds::*;
 pub use scores::*;
