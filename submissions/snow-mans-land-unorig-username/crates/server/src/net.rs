@@ -1,6 +1,10 @@
 //! Linux socket plumbing: port binding, CPU pinning, `recvmmsg` batches and `sendmmsg` with UDP GSO.
 
 use crate::packer::Packed;
+#[cfg(not(test))]
+use libc::sendmmsg;
+#[cfg(test)]
+use tests::sendmmsg;
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket};
@@ -222,7 +226,7 @@ impl SendBatch {
         let mut done = 0;
         while done < self.q.len() {
             // SAFETY: `hdrs[done..]` are valid headers pointing into `q`, `iov`, `cmsg` and `buf`.
-            let r = unsafe { libc::sendmmsg(s.as_raw_fd(), self.hdrs[done..].as_mut_ptr(), (self.q.len() - done) as _, 0) };
+            let r = unsafe { sendmmsg(s.as_raw_fd(), self.hdrs[done..].as_mut_ptr(), (self.q.len() - done) as _, 0) };
             if r > 0 {
                 st.sent_msgs += r as u32;
                 done += r as usize;
@@ -299,6 +303,29 @@ impl SendBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many more messages this thread's sends take before they fail with EAGAIN, as from a full
+        /// socket buffer; None for no limit.
+        static ROOM: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    /// `libc::sendmmsg` for `SendBatch::flush` in tests, with `ROOM` applied.
+    pub(super) unsafe fn sendmmsg(fd: libc::c_int, hdrs: *mut libc::mmsghdr, vlen: libc::c_uint, flags: libc::c_int) -> libc::c_int {
+        let room = ROOM.get();
+        if room == Some(0) {
+            // SAFETY: errno is this thread's own int.
+            unsafe { *libc::__errno_location() = libc::EAGAIN };
+            return -1;
+        }
+        // SAFETY: the caller's contract, with at most `vlen` headers passed on.
+        let r = unsafe { libc::sendmmsg(fd, hdrs, room.map_or(vlen, |n| vlen.min(n)), flags) };
+        if r > 0 {
+            ROOM.set(room.map(|n| n - r as u32));
+        }
+        r
+    }
 
     /// Up to `n` datagrams that reach `rx`, each checked to come from `from`.
     fn drain(rb: &mut RecvBatch, rx: &UdpSocket, from: SocketAddr, n: usize) -> Vec<Vec<u8>> {
@@ -391,6 +418,59 @@ mod tests {
         assert!(want.msgs().count() >= 2 && pk.msgs().map(|m| m.0 - 42).eq(want.msgs().map(|m| m.0)));
         assert_eq!(b.buf[42..], fresh[..]);
         assert!(b.q[1..].iter().map(|m| (from_storage(&m.0 .0), m.0 .1, m.1 - 42, m.2, m.3)).eq(want.msgs().map(|m| (addr, to.1, m.0, m.1, m.2))));
+    }
+
+    /// The socket fills after `k` sends (EAGAIN), anywhere in the queue: the rest stays queued at its new
+    /// offsets, another client's tick packs in behind it, and the next flush sends both, so every datagram
+    /// arrives once, in order and cut where packing cut it. With GSO refused (SO_NO_CHECK) every send is one
+    /// datagram and the fallback splices the leftover queue.
+    #[test]
+    fn partial_send_keeps_the_rest_queued_in_order() {
+        use crate::packer::{pack_tick, Hdr, GSO_MAX_SEGS};
+        let table: Vec<[u8; 13]> = (0..4400).map(|i| crate::wire::record(i, i as f32, 0.5, 1)).collect();
+        let recs: Vec<u32> = (0..4400).collect();
+        let (table, recs) = (&table, &recs);
+        let pack = |n: usize| move |out: &mut Vec<u8>| pack_tick(out, &Hdr { session: n as u32, ack: 1, tick: 1, rel_next: 1 }, &[], &[], table, &recs[..n], &[1, 0, 0x87]);
+        // the GSO messages of a tick of `n` records, each as the datagrams it arrives as
+        let msgs = |n: usize| -> Vec<Vec<Vec<u8>>> {
+            let mut out = Vec::new();
+            let pk = pack(n)(&mut out);
+            pk.msgs().map(|(at, len, _)| out[at..at + len].chunks(DGRAM_MAX).map(<[u8]>::to_vec).collect()).collect()
+        };
+        let (a, b2) = ([vec![vec![9; 42]]].into_iter().chain(msgs(4400)).chain(msgs(300)).collect::<Vec<_>>(), msgs(150));
+        assert!(a.len() == 4 && a[1].len() == GSO_MAX_SEGS && a[2..].iter().chain(&b2).all(|m| m.len() > 1) && b2.len() == 1);
+        for refuse in [false, true] {
+            // what one send carries: a message, or a datagram once the kernel refuses GSO
+            let unit = |m: &[Vec<Vec<u8>>]| -> Vec<Vec<Vec<u8>>> { if refuse { m.concat().into_iter().map(|d| vec![d]).collect() } else { m.to_vec() } };
+            let (a, b2) = (unit(&a), unit(&b2));
+            for k in 0..=a.len() {
+                let rx = [(); 2].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+                rx.iter().for_each(|r| set_opt(r, libc::SOL_SOCKET, libc::SO_RCVBUF, 4 << 20));
+                let tx = bind_ports("127.0.0.1".parse().unwrap(), 0, 1).unwrap().remove(0);
+                set_opt(&tx, libc::SOL_SOCKET, libc::SO_NO_CHECK, refuse as libc::c_int);
+                let (from, to) = (tx.local_addr().unwrap(), [0, 1].map(|i| to_storage(rx[i].local_addr().unwrap())));
+                let (mut b, mut rb) = (SendBatch::new(), RecvBatch::new(64));
+                b.push(&to[0], &[9; 42], 1);
+                b.push_packed(&to[0], pack(4400));
+                b.push_packed(&to[0], pack(300));
+                ROOM.set(Some(k as u32));
+                let st = b.flush(&tx);
+                ROOM.set(None);
+                assert_eq!((st.sent_msgs, st.eagain, st.other_err), (k as u32, (k < a.len()) as u32, 0), "refuse {refuse}, k {k}");
+                let (sent, rest) = (a[..k].concat(), a[k..].concat());
+                if k > 0 {
+                    assert_eq!(drain(&mut rb, &rx[0], from, sent.len()), sent, "refuse {refuse}, k {k}");
+                }
+                b.push_packed(&to[1], pack(150));
+                let st = b.flush(&tx);
+                assert_eq!((st.sent_msgs, st.eagain, st.other_err), ((a.len() - k + b2.len()) as u32, 0, 0), "refuse {refuse}, k {k}");
+                if k < a.len() {
+                    assert_eq!(drain(&mut rb, &rx[0], from, rest.len()), rest, "refuse {refuse}, k {k}");
+                }
+                assert_eq!(drain(&mut rb, &rx[1], from, b2.concat().len()), b2.concat(), "refuse {refuse}, k {k}");
+                assert!(b.q.is_empty() && b.buf.is_empty());
+            }
+        }
     }
 
     #[test]
