@@ -10,6 +10,8 @@ pub const EFFECT_RANGE: f32 = 80.0;
 pub const DELIVER_RANGE: f32 = 30.0;
 pub const PASS_RANGE: f32 = 50.0;
 pub const PASS_SUITS: u8 = 12;
+/// Consecutive drops closer than this are on the same rooftop (`Royal::on_jump`).
+pub const SAME_ROOF: f64 = 1000.0;
 pub const STOCKING_MIN: u32 = 30;
 pub const STOCKING_PER: u32 = 4;
 pub const CROWNS_TO_WIN: u32 = 3;
@@ -81,8 +83,12 @@ impl Royal {
         *self = Royal { pass: self.pass, suits: self.suits, target: self.target, ..Royal::new() };
     }
 
-    /// The pass sits at the midpoint of the drops and is refilled.
+    /// The pass sits at the midpoint of the drops and is refilled. Drops under 1,000 units apart are on the
+    /// same rooftop (rooftops are 175 wide and 3,000 apart), with no lane between them: then the pass sits
+    /// halfway from the new drop to the middle of the world (web/js/roles.js passAt does the same).
     pub fn on_jump(&mut self, from: (f64, f64), to: (f64, f64)) {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let from = if dx * dx + dy * dy < SAME_ROOF * SAME_ROOF { (5000.0, 5000.0) } else { from };
         self.pass = Some((((from.0 + to.0) / 2.0) as f32, ((from.1 + to.1) / 2.0) as f32));
         self.suits = PASS_SUITS;
     }
@@ -185,5 +191,13 @@ mod tests {
         assert_eq!((r.pass, r.suits), (Some((2500.0, 3000.0)), 12));
         r.reset_round();
         assert_eq!((r.pass, r.suits), (Some((2500.0, 3000.0)), 12));
+        // the same rooftop again: halfway from the new drop to the middle of the world
+        r.on_jump((2000.0, 2050.0), (2100.0, 1990.0));
+        assert_eq!(r.pass, Some((3550.0, 3495.0)));
+        // 999 units apart is still the same rooftop, 1,000 is not
+        r.on_jump((2000.0, 2000.0), (2999.0, 2000.0));
+        assert_eq!(r.pass, Some((3999.5, 3500.0)));
+        r.on_jump((2000.0, 2000.0), (3000.0, 2000.0));
+        assert_eq!(r.pass, Some((2500.0, 2000.0)));
     }
 }

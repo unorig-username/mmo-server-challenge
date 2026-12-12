@@ -17,6 +17,8 @@ pub struct Players {
     pub ux: Vec<f32>,
     pub uy: Vec<f32>,
     pub move_seq: Vec<u32>,
+    /// Terrain layer (CORE.md -> Terrain); 0 on join.
+    pub layer: Vec<u8>,
     pub last_use: Vec<u32>,
     pub balance: Vec<u64>,
     pub team: Vec<u8>,
@@ -49,6 +51,7 @@ impl Players {
             ux: vec![0.0; n],
             uy: vec![0.0; n],
             move_seq: vec![0; n],
+            layer: vec![0; n],
             last_use: vec![NEVER; n],
             balance: vec![0; n],
             team: vec![0; n],
@@ -82,6 +85,7 @@ impl Players {
         self.ux[slot] = 0.0;
         self.uy[slot] = 0.0;
         self.move_seq[slot] = 0;
+        self.layer[slot] = 0;
         self.last_use[slot] = NEVER;
         self.balance[slot] = 0;
         self.team[slot] = 0;
@@ -119,15 +123,15 @@ impl Players {
     }
 
     /// Out (tier 7 + role code) wins over a showing throw (the current team, not the one stored with
-    /// the throw); otherwise team + role code.
+    /// the throw); otherwise team + role code. With a role code, bit 7 is set on the rooftop (layer 1).
     pub fn flags(&self, slot: usize, tick: u32) -> u8 {
-        let team = self.team[slot];
+        let (team, code) = (self.team[slot], self.role_code(slot) | ((self.layer[slot] == 1) as u8) << 2);
         if self.is_out(slot, tick) {
-            team | OUT_TIER << 2 | self.role_code(slot) << 5
+            team | OUT_TIER << 2 | code << 5
         } else if tick < self.throw_until[slot] {
             team | self.throw_flags[slot] & !3
         } else {
-            team | self.role_code(slot) << 5
+            team | code << 5
         }
     }
 }
@@ -163,6 +167,7 @@ mod tests {
         p.ux[s] = 0.5;
         p.uy[s] = 0.5;
         p.move_seq[s] = 9;
+        p.layer[s] = 1;
         p.last_use[s] = 3;
         p.balance[s] = 77;
         p.team[s] = 3;
@@ -180,7 +185,7 @@ mod tests {
         assert!(p.alive[s]);
         assert_eq!(p.id[s], 4);
         assert_eq!((p.x[s], p.y[s], p.ux[s], p.uy[s]), (0.0, 0.0, 0.0, 0.0));
-        assert_eq!(p.move_seq[s], 0);
+        assert_eq!((p.move_seq[s], p.layer[s]), (0, 0));
         assert_eq!(p.last_use[s], NEVER);
         assert_eq!((p.balance[s], p.team[s], p.throw_flags[s], p.throw_until[s]), (0, 0, 0, 0));
         assert_eq!((p.aim[s], p.fresh[s], p.joined[s], p.freed_at[s]), ((0, 0, NEVER), 0, 13, NEVER));
@@ -210,6 +215,24 @@ mod tests {
         assert_eq!(p.flags(s, 10), 2 | 3 << 5);
         assert!(p.is_out(s, 9));
         assert!(!p.is_out(s, 10));
+    }
+
+    /// On the rooftop (layer 1) bit 7 is set with tier 0 or 7; a showing throw's octant is unchanged.
+    #[test]
+    fn flags_roof_bit() {
+        use crate::game::throw_flags;
+        let mut p = Players::new(1);
+        let s = p.alloc(0, 0, 0).unwrap();
+        (p.team[s], p.layer[s], p.role[s]) = (2, 1, YETI);
+        assert_eq!(p.flags(s, 0), 2 | 6 << 5);
+        p.role[s] = ELF;
+        assert_eq!(p.flags(s, 0), 2 | 4 << 5);
+        (p.throw_flags[s], p.throw_until[s]) = (throw_flags(2, 3, 5), 10);
+        assert_eq!(p.flags(s, 9), 2 | 3 << 2 | 5 << 5);
+        p.out_until[s] = 10;
+        assert_eq!(p.flags(s, 9), 2 | 7 << 2 | 4 << 5);
+        p.layer[s] = 0;
+        assert_eq!(p.flags(s, 9), 2 | 7 << 2);
     }
 
     #[test]

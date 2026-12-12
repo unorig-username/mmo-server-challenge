@@ -221,7 +221,7 @@ function dispatch(op, view) {
         const n = ctx.predictor.reconcile(m); // ticks the clock was behind; see predict.js
         lastTickAt = creditTicks(lastTickAt, n, performance.now()); localTick += n;
         const d = decodeFlags(m.flags, s.role); // a throw showing keeps the role and the present, as in world.js
-        Object.assign(s, { team: d.team, role: d.role, out: d.out, gift: d.throwing ? s.gift : d.gift });
+        Object.assign(s, { team: d.team, role: d.role, out: d.out, gift: d.throwing ? s.gift : d.gift, roof: m.layer === 1 });
       }
       break;
   }
