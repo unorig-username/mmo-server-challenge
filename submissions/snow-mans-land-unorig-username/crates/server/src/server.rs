@@ -33,8 +33,8 @@ const RECV_BATCH: usize = 64;
 /// at the barrier. shortcut: a fixed count, not a time budget; switch if a capped flood still overruns.
 /// Unit tests use 2, which a default-size kernel buffer can hold more than.
 const RECV_BATCHES: usize = if cfg!(test) { 2 } else { 64 };
-/// The reference server's per-tick limit: a session that sends more DATA datagrams, or more messages, in
-/// one tick gets BYE. Browsers and bots send a few of each per tick.
+/// The reference server's per-tick limit: a session that sends more DATA datagrams, or more frames (ignored
+/// extension frames too), in one tick gets BYE. Browsers and bots send a few of each per tick.
 const IN_MAX: u32 = 256;
 /// 5 s of silence.
 const TIMEOUT_TICKS: u32 = 100;
@@ -102,6 +102,8 @@ pub(crate) struct Session {
     last_rx: u32,
     /// DATA datagrams received on tick `last_rx`.
     rx_n: u32,
+    /// Frames parsed on tick `last_rx`, ignored extension frames included.
+    rx_frames: u32,
     pub slot: Option<usize>,
     pub out: RelOut,
     pub inp: RelIn,
@@ -112,7 +114,7 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn new(st: St, sid: u32, addr: SocketAddr, sock: usize, nonce: u64, tick: u32) -> Self {
-        Session { st, sid, addr, name: net::to_storage(addr), sock, nonce, last_rx: tick, rx_n: 0, slot: None, out: RelOut::new(), inp: RelIn::new(), inbox: Vec::new(), max_sent: 0 }
+        Session { st, sid, addr, name: net::to_storage(addr), sock, nonce, last_rx: tick, rx_n: 0, rx_frames: 0, slot: None, out: RelOut::new(), inp: RelIn::new(), inbox: Vec::new(), max_sent: 0 }
     }
 }
 
@@ -215,7 +217,10 @@ impl Net {
                 if s.st != St::Open || s.sid != data.session || s.addr != addr || s.sock != k {
                     return;
                 }
-                s.rx_n = if s.last_rx == tick { s.rx_n + 1 } else { 1 };
+                if s.last_rx != tick {
+                    (s.rx_n, s.rx_frames) = (0, 0);
+                }
+                s.rx_n += 1;
                 s.last_rx = tick;
                 if s.rx_n > IN_MAX {
                     self.close(sess, i, true);
@@ -226,21 +231,24 @@ impl Net {
                 for (seq, body) in data.rel {
                     s.inp.accept(seq, body, |b| {
                         bad = bad
-                            || wire::parse_frames(b, |m| match m {
-                                ClientMsg::Hello(name) => s.inbox.push(Msg::Hello(name.to_vec())),
-                                ClientMsg::Move { seq, dx, dy } => s.inbox.push(Msg::Move(seq, dx, dy)),
-                                ClientMsg::Use { seq } => s.inbox.push(Msg::Use(seq)),
-                                ClientMsg::Layer { layer, .. } => s.inbox.push(Msg::Layer(layer)),
-                                ClientMsg::Aim { dx, dy } => s.inbox.push(Msg::Aim(dx, dy)),
-                                ClientMsg::TeamPick(team) => s.inbox.push(Msg::TeamPick(team)),
-                                ClientMsg::Crown => s.inbox.push(Msg::Crown),
-                                ClientMsg::IgnoredExt => {}
+                            || wire::parse_frames(b, |m| {
+                                s.rx_frames += 1;
+                                match m {
+                                    ClientMsg::Hello(name) => s.inbox.push(Msg::Hello(name.to_vec())),
+                                    ClientMsg::Move { seq, dx, dy } => s.inbox.push(Msg::Move(seq, dx, dy)),
+                                    ClientMsg::Use { seq } => s.inbox.push(Msg::Use(seq)),
+                                    ClientMsg::Layer { layer, .. } => s.inbox.push(Msg::Layer(layer)),
+                                    ClientMsg::Aim { dx, dy } => s.inbox.push(Msg::Aim(dx, dy)),
+                                    ClientMsg::TeamPick(team) => s.inbox.push(Msg::TeamPick(team)),
+                                    ClientMsg::Crown => s.inbox.push(Msg::Crown),
+                                    ClientMsg::IgnoredExt => {}
+                                }
                             })
                             .is_err();
                     });
                 }
                 // a malformed core frame or a flood drops the client; close clears the inbox before phase 2
-                if bad || s.inbox.len() > IN_MAX as usize {
+                if bad || s.rx_frames > IN_MAX {
                     self.close(sess, i, true);
                 }
             }
@@ -395,6 +403,22 @@ mod tests {
         net.on_dgram(&mut sess, 0, addr, &data(2, &crowns(IN_MAX / 2)), 2, 0, &c);
         net.on_dgram(&mut sess, 0, addr, &data(3, &crowns(IN_MAX / 2 + 1)), 2, 0, &c);
         assert!(sess[0].st == St::Closing && sess[0].inbox.is_empty(), "257 in one tick, across two datagrams");
+        assert_bye(&peer);
+    }
+
+    #[test]
+    fn ignored_extension_frames_count_toward_the_flood_limit() {
+        let (mut net, mut sess, peer) = worker();
+        let (addr, c) = (peer.local_addr().unwrap(), Cookies::new());
+        let unknown = |n: u32| [1u8, 0, 0xA9].repeat(n as usize);
+        for tick in 1..=3 {
+            net.on_dgram(&mut sess, 0, addr, &data(tick, &unknown(IN_MAX)), tick, 0, &c);
+        }
+        assert!(sess[0].st == St::Open && sess[0].inbox.is_empty(), "256 a tick is allowed, every tick");
+        for seq in 4..7 {
+            net.on_dgram(&mut sess, 0, addr, &data(seq, &unknown(IN_MAX / 3 + 1)), 4, 0, &c);
+        }
+        assert!(sess[0].st == St::Closing, "258 in one tick, across three datagrams");
         assert_bye(&peer);
     }
 
