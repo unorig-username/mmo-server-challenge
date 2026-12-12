@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, meltedBy, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, labelAlpha, Hud,
-  goalFor, director, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, isVolunteer, Announcer, scoreBeats } from '../js/hud.js';
+  goalFor, director, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone, Announcer, scoreBeats } from '../js/hud.js';
 import { decodeFlags, ROLE } from '../js/roles.js';
 import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
@@ -362,6 +362,43 @@ test('Hud.offerCrown: the crown offer after your first delivery, 6 s, with the C
   const g = stubContext();
   h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 2000, time: 0, paint: null, self: null, next: null });
   assert.deepEqual(g.rec.texts.filter((t) => t === 'C' || t.includes('Queen')), ["Be your team's Queen: press C", 'C'], 'drawn with its keycap');
+  // think() drops the first-orders card once it ends: the offer is its own kind and stays
+  const w = new Hud(names);
+  w.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
+  w.arm(1500, true);
+  w.think(me({ tick: 1500, x: 4000 }));
+  w.offerCrown(1700, 0);
+  w.think(me({ tick: 1700, x: 4000 }));
+  assert.equal(slotTop(w.slot, 1700).kind, 'offer', 'the card ended at 1660');
+});
+
+test('Hud.draw: the C keycap on a director line that starts with "Press C", not on the waiting line that offers the crown', () => {
+  const keycaps = (o) => {
+    const h = new Hud(names), g = stubContext();
+    h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
+    h.think(me(o));
+    h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
+    return [h.line.text, g.rec.texts.filter((t) => t === 'C').length];
+  };
+  assert.deepEqual(keycaps({ x: 4600 }), ["Press C: be your team's Queen", 1]);
+  assert.deepEqual(keycaps({ lastPick: 1440, x: 5000 }), ['Next present in 0:07 · or press C to be Queen', 0]);
+});
+
+test('the crown across a drop: a volunteer Queen, not melted, presses C again on a restore into the same round, then waits to see it work', () => {
+  assert.equal(crownBackAt(ROLE.QUEEN, true, false, 600), 600);
+  assert.equal(crownBackAt(ROLE.QUEEN, false, false, 600), null, 'a conscript');
+  assert.equal(crownBackAt(ROLE.QUEEN, true, true, 600), null, 'melted: an automatic C must not end the melt');
+  assert.equal(crownBackAt(ROLE.ELF, true, false, 600), null, "a teammate's crown");
+  assert.equal(recrown(600, 600), true, 'the same round');
+  assert.equal(recrown(600, 6600), false, 'the round changed while she was away');
+  assert.equal(recrown(null, 600), false, 'not a volunteer Queen at the drop');
+  // the C went at tick 1000
+  assert.equal(crownWaitDone(ROLE.ELF, false, true, 980, 1000), null, 'the SCORES from before the drop still has her bit: no alarm');
+  assert.equal(crownWaitDone(ROLE.ELF, false, false, undefined, 1000), null, 'no SCORES yet');
+  assert.equal(crownWaitDone(ROLE.ELF, false, false, 1020, 1000), null, 'a newer SCORES, nobody crowned yet: wait on');
+  assert.equal(crownWaitDone(ROLE.QUEEN, false, false, 980, 1000), 'ok', 'Queen again');
+  assert.equal(crownWaitDone(ROLE.ELF, false, true, 1020, 1000), 'taken', "a newer SCORES with the bit, and she is not Queen: a teammate's crown");
+  assert.equal(crownWaitDone(ROLE.ELF, true, true, 1020, 1000), null, 'a throw showing keeps the old role: her own crown may be that bit');
 });
 
 test('slotTop: one item at a time, the highest priority still live', () => {

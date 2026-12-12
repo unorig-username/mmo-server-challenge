@@ -11,7 +11,7 @@ import { draw, pxPerUnit } from './render.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
-import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, meltedBy, crownRefusal, isVolunteer } from './hud.js';
+import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, meltedBy, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone } from './hud.js';
 import { sound, sting, jingle, mute, unlock } from './audio.js';
 import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, SPIRIT_MS, SLEIGH_MS } from './juice.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
@@ -142,7 +142,11 @@ function think(tick) {
   });
 }
 Object.assign(ctx.handlers, {
-  0xa0: (m) => hud.hello(m),
+  0xa0: (m) => { // a rejoin into a newer round moves the start without a wipe: its first delivery offers the crown again
+    const was = hud.start;
+    hud.hello(m);
+    if (hud.start !== was) deliveredYet = crownWait = false;
+  },
   0x82: (m) => { // dispatch already rolled the round, before the World update
     for (const r of m.recs) {
       const prev = last.get(r.id);
@@ -181,11 +185,8 @@ Object.assign(ctx.handlers, {
     s.outAt = cur.out ? (selfWas?.out ? s.outAt : m.tick) : null;
     if (!s.meltWarned && meltWarnDue(s.pickedAt, m.tick, hud.end)) { s.meltWarned = true; hud.popup('Present melts 0:15', performance.now()); }
     if (selfWas && selfWas.role !== cur.role) hud.thinkAt = -Infinity; // a new role: its badge and director line at once
-    // the C a restore sent: worked once you are Queen, else a SCORES after it showing a volunteer means a teammate's crown
-    if (crownWait && (cur.role === ROLE.QUEEN || (ctx.scores?.volunteer && ctx.scores.tick > crownAt))) {
-      if (cur.role !== ROLE.QUEEN) toast('A teammate took the crown while you were away');
-      crownWait = false;
-    }
+    const done = crownWait && crownWaitDone(cur.role, decodeFlags(m.flags).throwing, !!ctx.scores?.volunteer, ctx.scores?.tick, crownAt);
+    if (done) { if (done === 'taken') toast('A teammate took the crown while you were away'); crownWait = false; }
     selfWas = cur; curStart = hud.start;
     think(m.tick);
   },
@@ -324,7 +325,7 @@ function dispatch(op, view) {
       token = m.token;
       if (m.restored) { // Fresh Tracks are not kept
         // a volunteer Queen back in the round she dropped in (GAME_HELLO has set it) presses C again, as she did before
-        crownWait = crownBack === hud.start;
+        crownWait = recrown(crownBack, hud.start);
         if (crownWait) { ctx.net.send(enc.crown()); crownAt = estTick(); }
         crownBack = null;
         toast(`Welcome back! ${crownWait ? 'Crown, team' : 'Team'} and merit kept; paint points restart.`);
@@ -415,7 +416,7 @@ function join() {
   ctx.net.send(...f);
 }
 function dropped() {
-  crownBack = ctx.self.role === ROLE.QUEEN && volunteer() ? hud.start : null;
+  crownBack = crownBackAt(ctx.self.role, volunteer(), ctx.self.out, hud.start);
   ctx.predictor = null; // no input and no local movement until the next WELCOME
   const wait = rc.closed(performance.now());
   if (wait !== null) setTimeout(join, wait);

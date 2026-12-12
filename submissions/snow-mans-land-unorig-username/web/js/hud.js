@@ -167,6 +167,15 @@ export const crownRefusal = (role, volunteer, out, gift = false, armed = false) 
 // Whether a volunteer holds your team's crown: the SCORES bit (scVol, from SCORES tick scTick), or you, a Queen whose C
 // went at tick crownAt, after that SCORES (the next one shows the bit up to 40 ticks later).
 export const isVolunteer = (scVol, role, crownAt, scTick) => scVol || (role === ROLE.QUEEN && crownAt > scTick);
+// The crown across a drop: the round start `start` when you drop as your team's volunteer Queen and not melted (an
+// automatic C must not end a melt), else null. A restore presses C again only in that round: the wipe resets roles (14.8).
+export const crownBackAt = (role, volunteer, out, start) => (role === ROLE.QUEEN && volunteer && !out ? start : null);
+export const recrown = (back, start) => back !== null && back === start;
+// Each TICK_END after the C a restore sent at tick crownAt: 'ok' once you are Queen, 'taken' when a SCORES newer than that
+// C (bit scVol, tick scTick) shows a volunteer and you are not, else null (wait on). A throw showing keeps the last role
+// (decodeFlags), so that TICK_END decides nothing; a SCORES from before the drop has the bit but is not news.
+export const crownWaitDone = (role, throwing, scVol, scTick, crownAt) =>
+  throwing ? null : role === ROLE.QUEEN ? 'ok' : scVol && scTick > crownAt ? 'taken' : null;
 // The shared top-centre slot shows one item {kind, pri, end (tick)} at a time: the highest priority still live.
 export function slotTop(items, tick) {
   let top = null;
