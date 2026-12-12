@@ -16,6 +16,8 @@ pub mod net;
 mod server;
 mod stats;
 mod tick;
+#[cfg(test)]
+mod fuzz;
 use std::net::IpAddr;
 use tide::map::TerrainMap;
 

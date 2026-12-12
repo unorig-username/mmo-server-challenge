@@ -99,16 +99,17 @@ impl RelIn {
         RelIn { expect: 1, held: BTreeMap::new() }
     }
 
-    /// Deliver `body` and any held successors in order; drop duplicates.
+    /// Deliver `body` and any held successors in order; drop duplicates. Seqs wrap past u32::MAX.
     pub fn accept(&mut self, seq: u32, body: &[u8], mut deliver: impl FnMut(&[u8])) {
-        if seq == self.expect {
+        let ahead = seq.wrapping_sub(self.expect);
+        if ahead == 0 {
             deliver(body);
-            self.expect += 1;
+            self.expect = self.expect.wrapping_add(1);
             while let Some(b) = self.held.remove(&self.expect) {
                 deliver(&b);
-                self.expect += 1;
+                self.expect = self.expect.wrapping_add(1);
             }
-        } else if seq > self.expect && seq - self.expect <= HOLD_MAX {
+        } else if ahead <= HOLD_MAX {
             self.held.entry(seq).or_insert_with(|| body.to_vec());
         }
     }
@@ -222,5 +223,16 @@ mod tests {
         }
         assert_eq!(got, vec![1, 2, 3, 4]);
         assert_eq!(i.ack(), 5);
+    }
+
+    #[test]
+    fn relin_holds_and_delivers_across_the_u32_wrap() {
+        let mut i = RelIn { expect: u32::MAX - 1, held: BTreeMap::new() };
+        let mut got = Vec::new();
+        for s in [u32::MAX, 1, u32::MAX - 1, 0, u32::MAX] {
+            i.accept(s, &[s as u8], |b| got.push(b[0]));
+        }
+        assert_eq!(got, vec![254, 255, 0, 1]);
+        assert_eq!(i.ack(), 2);
     }
 }

@@ -107,7 +107,7 @@ fn small_pages(m: &mut Membership, workers: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
@@ -115,25 +115,33 @@ mod tests {
     thread_local! {
         /// Heap allocations and reallocations on this thread while counting; `None` when not counting.
         static ALLOCS: Cell<Option<u64>> = const { Cell::new(None) };
+        /// Bytes asked for on this thread, always counted (the fuzz tests bound them).
+        static BYTES: Cell<usize> = const { Cell::new(0) };
     }
 
     struct Counting;
 
-    fn count() {
+    fn count(bytes: usize) {
         let _ = ALLOCS.try_with(|c| c.set(c.get().map(|n| n + 1)));
+        let _ = BYTES.try_with(|c| c.set(c.get() + bytes));
+    }
+
+    /// Bytes this thread has asked the allocator for so far.
+    pub(crate) fn allocated() -> usize {
+        BYTES.with(Cell::get)
     }
 
     // SAFETY: forwards every call to the system allocator unchanged; counting only touches a thread-local Cell.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-            count();
+            count(l.size());
             System.alloc(l)
         }
         unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
             System.dealloc(p, l)
         }
         unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
-            count();
+            count(size);
             System.realloc(p, l, size)
         }
     }

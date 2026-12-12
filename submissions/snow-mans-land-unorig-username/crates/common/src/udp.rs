@@ -113,7 +113,8 @@ pub fn parse_data(d: &[u8]) -> Option<Data<'_>> {
     let (seg, nseg) = (d[17], d[18]);
     let nrel = u16::from_le_bytes([d[19], d[20]]) as usize;
     let mut p = DATA_HDR;
-    let mut rel = Vec::with_capacity(nrel);
+    // nrel is the sender's claim: a 21-byte datagram saying 65,535 must not reserve 1.5 MB
+    let mut rel = Vec::with_capacity(nrel.min((d.len() - DATA_HDR) / REL_HDR));
     for _ in 0..nrel {
         if d.len() < p + REL_HDR {
             return None;

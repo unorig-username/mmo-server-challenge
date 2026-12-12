@@ -35,7 +35,7 @@ const RECV_BATCH: usize = 64;
 const RECV_BATCHES: usize = if cfg!(test) { 2 } else { 64 };
 /// The reference server's per-tick limit: a session that sends more DATA datagrams, or more frames (ignored
 /// extension frames too), in one tick gets BYE. Browsers and bots send a few of each per tick.
-const IN_MAX: u32 = 256;
+pub(crate) const IN_MAX: u32 = 256;
 /// 5 s of silence.
 const TIMEOUT_TICKS: u32 = 100;
 /// Cookie epochs of 10 s.
@@ -178,7 +178,7 @@ impl Net {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn on_dgram(&mut self, sess: &mut Vec<Session>, k: usize, addr: SocketAddr, d: &[u8], tick: u32, epoch: u64, cookies: &Cookies) {
+    pub(crate) fn on_dgram(&mut self, sess: &mut Vec<Session>, k: usize, addr: SocketAddr, d: &[u8], tick: u32, epoch: u64, cookies: &Cookies) {
         let u64at = |i: usize| u64::from_le_bytes(d[i..i + 8].try_into().unwrap());
         match d.first() {
             // stateless: the reply is shorter than the HELLO and nothing is stored
@@ -235,6 +235,9 @@ impl Net {
                         bad = bad
                             || wire::parse_frames(b, |m| {
                                 s.rx_frames += 1;
+                                if s.rx_frames > IN_MAX {
+                                    return; // dropped below: buffer no more of a flood than one tick allows
+                                }
                                 match m {
                                     ClientMsg::Hello(name) => s.inbox.push(Msg::Hello(name.to_vec())),
                                     ClientMsg::Move { seq, dx, dy } => s.inbox.push(Msg::Move(seq, dx, dy)),
@@ -423,6 +426,21 @@ mod tests {
             net.on_dgram(&mut sess, 0, addr, &data(seq, &unknown(IN_MAX / 3 + 1)), 4, 0, &c);
         }
         assert!(sess[0].st == St::Closing, "258 in one tick, across three datagrams");
+        assert_bye(&peer);
+    }
+
+    #[test]
+    fn a_flood_released_from_held_messages_buffers_no_more_than_a_tick_allows() {
+        let (mut net, mut sess, peer) = worker();
+        let (addr, c) = (peer.local_addr().unwrap(), Cookies::new());
+        let crowns = [1u8, 0, 0xB4].repeat(400);
+        for seq in 2..=65 {
+            net.on_dgram(&mut sess, 0, addr, &data(seq, &crowns), 1, 0, &c); // held: 1 is missing
+        }
+        assert!(sess[0].st == St::Open && sess[0].inbox.is_empty());
+        net.on_dgram(&mut sess, 0, addr, &data(1, &[]), 1, 0, &c); // releases 64 x 400 frames
+        assert!(sess[0].st == St::Closing);
+        assert!(sess[0].inbox.capacity() <= IN_MAX as usize, "inbox grew to {}", sess[0].inbox.capacity());
         assert_bye(&peer);
     }
 
