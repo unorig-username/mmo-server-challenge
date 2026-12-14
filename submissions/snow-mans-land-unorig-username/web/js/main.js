@@ -240,25 +240,26 @@ ctx.onTick.push((t) => {
   if (leavesTracks(ctx.self.out, t, hud.end)) paint.footprint(x, y, ctx.self.team, t, prevSelf);
   prevSelf = [x, y];
 });
-// overlays inside the pixel buffer: throw arcs and splats, pings, the wait plate, spirits, the blizzard
+// overlays inside the pixel buffer: throw arcs and splats, pings, spirits, the blizzard
 let bufView = null; // this frame's buffer view, scaled up for the full-resolution cursor and HUD
+const top = []; // this frame's full-resolution text from render.js (s.top)
 ctx.overlays.push((g, v) => {
   bufView = v;
   const now = performance.now();
   throws.draw(g, v, now, TEAMS.map((t) => t.color));
   drawPings(g, v, pings, now);
+  drawSpirits(g, v, spirits, now);
+  drawBlizzard(g, v, blizzardAt, now, still.matches);
+});
+// at full resolution over the presented buffer: the wait plate, the cursor with its cooldown ring, then the HUD
+function drawTop(g, v) {
+  const now = performance.now();
   if (now - waitAt < WAIT_MS && ctx.predictor) { // "wait" on an ink plate under your feet: a ping pressed inside its cooldown
     const u = Math.max(0.8, v.h / 1080);
     g.globalAlpha = popAlpha(now - waitAt);
     plateText(g, 'wait', v.sx(ctx.self.x), v.sy(ctx.self.y) + 13 * v.k + 16 * u, 14 * u, u);
     g.globalAlpha = 1;
   }
-  drawSpirits(g, v, spirits, now);
-  drawBlizzard(g, v, blizzardAt, now, still.matches);
-});
-// at full resolution over the presented buffer: the cursor with its cooldown ring, then the HUD
-function drawTop(g, v) {
-  const now = performance.now();
   if (mouse && ctx.predictor) {
     // every throw is aimed, and an aimed throw only hits within RULES.effect of you: a faint ring there, and a dashed cursor past it
     const cd = throws.cooldown(), near = !aimWorld || inEffectRange(ctx.self, aimWorld);
@@ -425,14 +426,16 @@ function frame(now) {
   const next = ctx.forecast && ctx.drop ? { ...ctx.forecast.at(period + 1), r: ctx.drop.r } : null;
   const pass = ctx.forecast && ctx.scores ? passAt(ctx.forecast, period) : null;
   const px = screen.size(canvas.width, canvas.height), S = px.S;
+  top.length = 0;
   draw(screen.buf, {
     w: px.W, h: px.H, cam: [s.x + (Math.random() - 0.5) * shake, s.y + (Math.random() - 0.5) * shake], time: now, paint: paintCv,
     self: ctx.predictor ? { ...s, name: s.name } : null,
-    ents: ctx.world.entities(renderTick), drop: ctx.drop, next, overlays: ctx.overlays,
+    ents: ctx.world.entities(renderTick), drop: ctx.drop, next, overlays: ctx.overlays, top,
     ring: ctx.drop ? { share, label: hud.lift } : null,
     pass: pass && { ...pass, suits: ctx.scores.suits, refill: fmtClock(refillIn(renderTick)) }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
   });
   screen.present(g, canvas.width, canvas.height);
+  for (const fn of top) fn(g, S); // shortcut: the ring's lift-off label is drawn at full resolution until it gets the pixel font
   const b = bufView, you = b.you && { x0: b.you.x0 * S, y0: b.you.y0 * S, x1: b.you.x1 * S, y1: b.you.y1 * S };
   drawTop(g, { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you });
 }

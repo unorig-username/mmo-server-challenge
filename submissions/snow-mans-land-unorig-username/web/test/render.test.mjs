@@ -245,6 +245,17 @@ test('draw: the lift-off label stays below the team panel', () => {
   assert.deepEqual([at(-30, -120)[1], at(-30, -120, 'Santa lifts off 0:20 (no sleigh this time)')[1]], [40 * 0.8, 184 * 0.8], 'a wide label goes under the panel');
 });
 
+test('draw: with s.top the lift-off label waits for the full-resolution pass, at the size it has there', () => {
+  const me = p(1, 5000, 5000, 0), buf = stubContext(), top = [], ring = { share: [1, 1, 1, 1], label: lab('Santa lifts off 0:42') };
+  draw(buf, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 4800, y: 4880, r: 200 }, next: null, overlays: [], ring, top });
+  assert.ok(!buf.rec.texts.includes('Santa lifts off 0:42') && top.length === 1, 'nothing drawn into the buffer');
+  const full = stubContext();
+  top[0](full, 3); // 1281 x 801 device px
+  const at = full.rec.at[full.rec.texts.indexOf('Santa lifts off 0:42')];
+  assert.equal(at[2], '700 14px system-ui, sans-serif', 'the font of an 801-px-tall window, not of the 267-px buffer');
+  assert.deepEqual(at.slice(0, 2), [1281 * 0.25, 184 * 0.8], 'placed in device px, under the team panel');
+});
+
 test("draw: your team's share of the painted ring, in your colour, right of the share bar", () => {
   const share = (team, counts) => {
     const g = stubContext(), me = p(1, 5000, 5000, team), ops = [];

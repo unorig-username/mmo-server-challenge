@@ -251,7 +251,7 @@ export const nextLabel = (drop, next) => (sameRoof(drop, next) ? 'Santa lands he
 
 // s: {w, h, cam: [x, y], self (with role, out), ents, drop: {x, y, r} | null, next: {x, y, r} | null, time (ms),
 //     ring: {share: [4], label: {text}} | null, pass: {x, y, suits, refill ('m:ss' to its next refill), from (null: no lane), to} | null,
-//     queen: {x, y} | null, overlays: [fn(g, view)],
+//     queen: {x, y} | null, overlays: [fn(g, view)], top: [] to collect fn(g, S) drawn over the scaled-up picture (optional),
 //     goal: 'ring' | 'next' | 'queen' | null, labels: {ring, next, pass, queen} (arrow labels {text, k, w} or null)}
 export function draw(g, s) {
   const { w, h } = s, k = PX_PER_UNIT * (h / 1080), [cx, cy] = s.cam, fu = Math.max(0.8, h / 1080); // fu: font scale as in hud.js
@@ -412,6 +412,10 @@ export function draw(g, s) {
   if (s.pass && lab.pass && far(s.pass, FOG_NEAR) && shows(s.pass, 'pass')) arrow(g, w, h, sx(s.pass.x), sy(s.pass.y), PASS_COLOR, lab.pass, placed, false, s.time);
   // her halo shows over the fog out to FOG_FAR, the arrow takes over past it
   if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR) && shows(s.queen, 'queen')) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
-  if (s.drop && s.ring?.label) ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, fu, s.ring, s.self?.team);
+  if (s.drop && s.ring?.label) { // with s.top it waits for the full-resolution pass (S: device px per buffer px), so its text stays readable
+    const X = sx(s.drop.x), Y = sy(s.drop.y), Rp = s.drop.r * k;
+    const lab = (G, S) => ringLabel(G, w * S, h * S, X * S, Y * S, Rp * S, Math.max(0.8, (h * S) / 1080), s.ring, s.self?.team);
+    if (s.top) s.top.push(lab); else lab(g, 1);
+  }
   for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next, placed, you });
 }
