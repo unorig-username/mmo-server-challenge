@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { nextLabel, placeLabel, fold, draw, nearBox, popAlpha, plateText, CELL, CAP, NAME_GAP, HOLD_MS, OUT_MS } from '../js/render.js';
 import { ROLE, namedIds } from '../js/roles.js';
+import { propsIn } from '../js/pixel/scenery.js';
 import { stubContext } from './canvas-stub.mjs';
 import { TEAMS } from '../js/ui.js';
 
@@ -123,11 +124,11 @@ test('draw: only what is in front of you fades over you: a sprite, its prey mark
   assert.deepEqual([count(texts, '+6'), count(texts, '+9'), count(alphas, 0.35)], [1, 1, 1], 'the 6 unnamed fold into a badge on you; the pile behind into one off you');
 });
 
-test("draw: Santa's ring is white dashes on an ink band, no amber, so it reads on every team's paint", () => {
+test("draw: Santa's ring is chasing red, green and lit bulbs on an ink band, no amber, so it reads on every team's paint", () => {
   const g = stubContext(), me = p(1, 5000, 5000, 0);
   draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5100, y: 5000, r: 200 }, next: null, overlays: [] });
-  const { ops } = g.rec, at = ops.indexOf('stroke #12202b 8');
-  assert.ok(at >= 0 && ops[at + 1] === 'stroke #fff 4', ops.join(' | '));
+  const { ops } = g.rec, at = ops.findIndex((o) => o.startsWith('stroke #12202b'));
+  assert.ok(at >= 0 && ops.slice(at + 1, at + 4).sort().join() === ['fill #2fa84f', 'fill #d7303f', 'fill #fff4b0'].join(), ops.join(' | '));
   assert.ok(!ops.some((o) => /e0a800|224,168,0/i.test(o)), 'no amber left on the ring');
   const far = stubContext(); // off screen, not the goal: its faint arrow is ink like the ring's band
   draw(far, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 6000, y: 5000, r: 200 }, next: null, overlays: [], labels: { ring: { text: "Santa's ring: 10 s", k: 0, w: 0 } } });
@@ -269,4 +270,13 @@ test("draw: your team's share of the painted ring, in your colour, right of the 
   const g = stubContext();
   draw(g, { w: 1280, h: 800, cam: [5000, 5000], time: 1000, self: null, ents: [], drop: { x: 5200, y: 5000, r: 200 }, next: null, overlays: [], ring: { share: [1, 0, 0, 0], label: lab('Santa lifts off 0:08') } });
   assert.ok(!g.rec.texts.some((t) => t.endsWith('%')), 'no team, no share');
+});
+
+test('draw: a tall prop over a visible player draws see-through, and none fades with no one near', () => {
+  const pine = propsIn(0, 0, 10000, 10000).find((q) => q.kind === 'pine');
+  const me = p(1, pine.x, pine.y - 4, 0), near = stubContext(), alone = stubContext();
+  draw(near, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: null, next: null, overlays: [] });
+  assert.ok(near.rec.alphas.includes(0.4), 'the pine over you fades');
+  draw(alone, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: null, ents: [], drop: null, next: null, overlays: [] });
+  assert.ok(!alone.rec.alphas.includes(0.4));
 });

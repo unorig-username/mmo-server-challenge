@@ -35,7 +35,8 @@ export const ctx = {
 
 const canvas = document.getElementById('game');
 const g = canvas.getContext('2d');
-const screen = new PixelScreen(() => document.createElement('canvas')); // the world in art pixels, scaled up by a whole number
+const newCanvas = () => document.createElement('canvas');
+const screen = new PixelScreen(newCanvas); // the world in art pixels, scaled up by a whole number
 const keys = new Set();
 const KEYMAP = { w: 'u', arrowup: 'u', s: 'd', arrowdown: 'd', a: 'l', arrowleft: 'l', d: 'r', arrowright: 'r' };
 const typing = (e) => !ctx.predictor || /^(INPUT|TEXTAREA)$/.test(e.target?.tagName) || e.ctrlKey || e.metaKey;
@@ -431,6 +432,7 @@ function frame(now) {
     w: px.W, h: px.H, cam: [s.x + (Math.random() - 0.5) * shake, s.y + (Math.random() - 0.5) * shake], time: now, paint: paintCv,
     self: ctx.predictor ? { ...s, name: s.name } : null,
     ents: ctx.world.entities(renderTick), drop: ctx.drop, next, overlays: ctx.overlays, top,
+    lift: (HOTSPOT_EVERY - (renderTick % HOTSPOT_EVERY)) * TICK_MS, makeCanvas: newCanvas,
     ring: ctx.drop ? { share, label: hud.lift } : null,
     pass: pass && { ...pass, suits: ctx.scores.suits, refill: fmtClock(refillIn(renderTick)) }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
   });

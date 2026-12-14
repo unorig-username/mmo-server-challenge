@@ -2,6 +2,8 @@
 import { TEAMS } from './ui.js';
 import { ROLE, RULES, CROWD, markFor, namedIds, nearest, carryLook, sameRoof } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
+import { propsIn, propSize, drawProp, drawGate, drawSleigh, sleighLift, snowTile, TALL } from './pixel/scenery.js';
+import { SNOW } from './pixel/palette.js';
 
 const PX_PER_UNIT = 3.2; // at 1080p (spec 7.4): the 150-unit fog circle fills the screen height
 export const pxPerUnit = (h) => PX_PER_UNIT * (h / 1080);
@@ -14,7 +16,7 @@ const SHAG = Array.from({ length: 18 }, (_, i) => { const a = (i / 18) * 2 * Mat
 const size = (e) => R * (e.role === ROLE.YETI ? 1.6 : 1);
 const overYou = (e, me) => Math.abs(e.x - me.x) < size(e) + size(me) && e.y - me.y < 2 * size(e) + size(me); // e in front: its hat reaches your feet
 export const CELL = 16, CAP = 3; // units, one Elf across: a cell with over CAP sprites folds its plain ones into '+N'
-const FADE = 0.35, MARGIN = 40; // alpha of a sprite drawn over you; units past the screen edge still drawn (gift box, name)
+const FADE = 0.35, PROP_FADE = 0.4, MARGIN = 40; // alpha of a sprite drawn over you; units past the screen edge still drawn (gift box, name)
 const CALM = 50; // a crowd (over CROWD on screen) lasts until under CALM, so a count near CROWD doesn't flicker names and pips
 const INK = '#12202b';
 export const NAME_GAP = 40; // px at 1080p: no other name comes this close to your label
@@ -41,6 +43,7 @@ export const nearBox = (a, x0, y0, x1, y1, gap) => x0 < a.x1 + gap && a.x0 - gap
 // Per-frame buffers, reused so draw's own code allocates nothing per player (sort's work array aside).
 const order = [], marks = [], looks = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
 const nameT = [], nameX = [], nameY = []; // this frame's names (text, x, baseline), drawn over everyone after the sprites
+let tile = null, pat = null, patFor = null; // the snow tile and its pattern for the context it was made on
 let crowd = false, meRef = null; // meRef: this frame's you, for person()
 let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, sumX = new Float64Array(0), sumY = sumX;
 const F = { hide: new Uint8Array(0), nb: 0, bx: sumX, by: sumX, bn: ci };
@@ -79,19 +82,42 @@ export function fold(es, keep, x0, y0, x1, y1) {
   return F;
 }
 
-// The rooftops Santa lands on: a snowy slab under the paint (under = true), then over it the eaves, a dashed landing
-// square and four amber landing lights, so a roof reads through any paint.
-function rooftops(g, sx, sy, k, under) {
-  g.save();
+// The rooftops Santa lands on, as snowy landing pads: a snow slab under the paint (under = true), then over it a dark
+// eave with a snow lip, a dashed landing square and a ring of lights chasing round it, so a roof reads through any
+// paint. z: px per art pixel; now (ms) drives the chase.
+function rooftops(g, sx, sy, k, under, now, z) {
   for (const r of ROOFTOPS) {
-    const X = sx(r.x), Y = sy(r.y), W = r.w * k, i = 25 * k, l = 12 * k;
+    const X = Math.round(sx(r.x)), Y = Math.round(sy(r.y)), W = Math.round(r.w * k), i = Math.round(25 * k), e = 2 * z;
     if (under) { g.fillStyle = '#d8e2ea'; g.fillRect(X, Y, W, W); continue; }
-    g.setLineDash([]); g.lineWidth = 3 * k; g.strokeStyle = '#7f95a5'; g.strokeRect(X, Y, W, W);
-    g.setLineDash([10 * k, 8 * k]); g.lineWidth = 1.5 * k; g.strokeStyle = 'rgba(127,149,165,0.6)'; g.strokeRect(X + i, Y + i, W - 2 * i, W - 2 * i);
-    g.fillStyle = '#f2b632';
-    for (const [cx, cy] of [[X + l, Y + l], [X + W - l, Y + l], [X + l, Y + W - l], [X + W - l, Y + W - l]]) { g.beginPath(); g.arc(cx, cy, 2.5 * k, 0, 7); g.fill(); }
+    g.fillStyle = '#7f95a5'; g.fillRect(X, Y, W, e); g.fillRect(X, Y + W - e, W, e); g.fillRect(X, Y, e, W); g.fillRect(X + W - e, Y, e, W);
+    g.fillStyle = SNOW[0]; g.fillRect(X + e, Y + e, W - 2 * e, z); // the snow lip under the top eave
+    g.fillStyle = '#9fb2c0';
+    const a = X + i, b = Y + i, s = W - 2 * i, step = 6 * z;
+    for (let d = 0; d < s; d += step) { const l = Math.min(3 * z, s - d); g.fillRect(a + d, b, l, z); g.fillRect(a + d, b + s - z, l, z); g.fillRect(a, b + d, z, l); g.fillRect(a + s - z, b + d, z, l); }
+    const n = 16, chase = Math.floor(now / 140); // lights evenly round the square, one in four lit, moving clockwise
+    for (let j = 0; j < n; j++) {
+      const t = (j / n) * 4, side = Math.floor(t), f = t - side, q = Math.round(f * s);
+      const [lx, ly] = side === 0 ? [a + q, b] : side === 1 ? [a + s, b + q] : side === 2 ? [a + s - q, b + s] : [a, b + s - q];
+      g.fillStyle = (j + n - (chase % n)) % 4 === 0 ? '#fff4b0' : '#f2b632';
+      g.fillRect(lx - z, ly - z, 2 * z, 2 * z);
+    }
   }
-  g.restore();
+}
+
+// Bulbs round a ring at (X, Y), Rp px across, z px each side of an art pixel. chase: Santa's ring, red and green with one
+// in four lit and moving; otherwise all unlit grey (his next rooftop). One path per colour, so a few fills a frame.
+function bulbs(g, X, Y, Rp, z, now, chase) {
+  const n = Math.max(12, Math.round((2 * Math.PI * Rp) / (6 * z))), lit = Math.floor(now / 110);
+  const colours = chase ? ['#d7303f', '#2fa84f', '#fff4b0'] : ['#7a8fa0'];
+  colours.forEach((col, c) => {
+    g.beginPath();
+    for (let i = 0; i < n; i++) {
+      if (chase && ((i + lit) % 4 === 0 ? 2 : i % 2) !== c) continue;
+      const a = (i / n) * 2 * Math.PI;
+      g.rect(Math.round(X + Math.cos(a) * Rp) - z, Math.round(Y + Math.sin(a) * Rp) - z, 2 * z, 2 * z);
+    }
+    g.fillStyle = col; g.fill();
+  });
 }
 
 const flakes = Array.from({ length: 90 }, (_, i) => ({ a: (i * 97) % 360, d: 20 + ((i * 53) % 140), s: 0.5 + (i % 5) * 0.25 }));
@@ -178,13 +204,6 @@ function mark(g, x, y, r, m, u, pip) {
   g.strokeStyle = t ? '#ff2a2a' : '#fff'; g.lineWidth = (t ? 5 : 3.5) * u; g.stroke();
 }
 
-function ring(g, x, y, r, color, dash) {
-  g.save();
-  g.setLineDash(dash ? [14, 10] : []); g.lineWidth = 4; g.strokeStyle = color;
-  g.beginPath(); g.arc(x, y, r, 0, 7); g.stroke();
-  g.restore();
-}
-
 // A label (centre x, baseline y, width w, lh tall above its baseline) moves by step until it is clear of every placed
 // one {x, y, w, h}; it is then placed. Returns its y. Arrow labels, your label and ping labels share one list a frame.
 export function placeLabel(placed, x, y, w, lh, step) {
@@ -252,45 +271,50 @@ export const nextLabel = (drop, next) => (sameRoof(drop, next) ? 'Santa lands he
 // s: {w, h, cam: [x, y], self (with role, out), ents, drop: {x, y, r} | null, next: {x, y, r} | null, time (ms),
 //     ring: {share: [4], label: {text}} | null, pass: {x, y, suits, refill ('m:ss' to its next refill), from (null: no lane), to} | null,
 //     queen: {x, y} | null, overlays: [fn(g, view)], top: [] to collect fn(g, S) drawn over the scaled-up picture (optional),
+//     lift: ms to Santa's next jump (optional; the sleigh lifts off in the last 2 s), makeCanvas: () => a canvas (optional; the snow tile),
 //     goal: 'ring' | 'next' | 'queen' | null, labels: {ring, next, pass, queen} (arrow labels {text, k, w} or null)}
 export function draw(g, s) {
   const { w, h } = s, k = PX_PER_UNIT * (h / 1080), [cx, cy] = s.cam, fu = Math.max(0.8, h / 1080); // fu: font scale as in hud.js
   meRef = s.self;
   const sx = (x) => w / 2 + (x - cx) * k, sy = (y) => h / 2 + (y - cy) * k;
+  const z = Math.max(1, Math.round(k / 0.8)); // px per art pixel: 1 in the pixel buffer (about 0.8 px per unit)
   g.fillStyle = '#58626b'; g.fillRect(0, 0, w, h); // beyond the world edge
-  g.fillStyle = '#eef4f8';
   const x0 = sx(0), y0 = sy(0), x1 = sx(SIZE), y1 = sy(SIZE);
-  g.fillRect(x0, y0, x1 - x0, y1 - y0);
-  rooftops(g, sx, sy, k, true);
-  if (s.paint) { // only the visible part of the 400 x 400 canvas (a 32000 px destination is slow to clip)
+  const gx0 = Math.max(0, x0), gy0 = Math.max(0, y0), gx1 = Math.min(w, x1), gy1 = Math.min(h, y1);
+  if (s.makeCanvas && (tile ??= snowTile(s.makeCanvas)) && patFor !== g) { pat = g.createPattern(tile, 'repeat'); patFor = g; }
+  if (pat && patFor === g) { // the snow tile pinned to the world, so the ground moves with it
+    const ox = Math.round(x0), oy = Math.round(y0);
+    g.save(); g.translate(ox, oy); g.scale(z, z); g.fillStyle = pat;
+    g.fillRect((gx0 - ox) / z, (gy0 - oy) / z, (gx1 - gx0) / z, (gy1 - gy0) / z); g.restore();
+  } else { g.fillStyle = SNOW[0]; g.fillRect(gx0, gy0, gx1 - gx0, gy1 - gy0); }
+  rooftops(g, sx, sy, k, true, s.time, z);
+  if (s.paint) { // only the visible part of the 400 x 400 canvas (a 32000 px destination is slow to clip), cells as hard blocks
     const u = 25 * k, c0 = Math.max(0, Math.floor((-x0) / u)), r0 = Math.max(0, Math.floor((-y0) / u));
     const c1 = Math.min(400, Math.ceil((w - x0) / u)), r1 = Math.min(400, Math.ceil((h - y0) / u));
     if (c1 > c0 && r1 > r0) { g.imageSmoothingEnabled = false; g.drawImage(s.paint, c0, r0, c1 - c0, r1 - r0, x0 + c0 * u, y0 + r0 * u, (c1 - c0) * u, (r1 - r0) * u); }
   }
-  g.strokeStyle = 'rgba(120,150,170,0.22)'; g.lineWidth = 1; g.beginPath(); // faint grid so motion reads
-  const half = Math.max(w, h) / 2 / k + 50;
-  for (let gx = Math.max(0, Math.floor((cx - half) / 50) * 50); gx <= Math.min(SIZE, cx + half); gx += 50) { g.moveTo(sx(gx), 0); g.lineTo(sx(gx), h); }
-  for (let gy = Math.max(0, Math.floor((cy - half) / 50) * 50); gy <= Math.min(SIZE, cy + half); gy += 50) { g.moveTo(0, sy(gy)); g.lineTo(w, sy(gy)); }
-  g.stroke();
-  rooftops(g, sx, sy, k, false);
+  const vx0 = cx - w / 2 / k - MARGIN, vx1 = cx + w / 2 / k + MARGIN, vy0 = cy - h / 2 / k - MARGIN, vy1 = cy + h / 2 / k + MARGIN; // the view in units
+  const props = propsIn(vx0 - 40, vy0, vx1 + 40, vy1 + 60); // a cabin's half width past the sides, a pine's height below
+  for (const p of props) if (!TALL.has(p.kind)) drawProp(g, p, sx(p.x), sy(p.y), s.time, z); // drifts lie on the paint
+  rooftops(g, sx, sy, k, false, s.time, z);
 
-  if (s.drop) { // white dashes on an ink band over a faint ink wash: no hue, so it reads on every team's paint (amber hid on Yellow Snow's)
+  if (s.drop) { // Santa's ring: chasing bulbs on an ink band over a faint ink wash, the bulbs' red and green read on every team's paint
     const X = sx(s.drop.x), Y = sy(s.drop.y), Rp = s.drop.r * k;
     g.fillStyle = 'rgba(18,32,43,0.06)'; g.beginPath(); g.arc(X, Y, Rp, 0, 7); g.fill();
-    g.setLineDash([]); g.lineWidth = 8; g.strokeStyle = '#12202b'; g.stroke();
-    ring(g, X, Y, Rp, '#fff', true);
+    g.lineWidth = 4 * z; g.strokeStyle = '#12202b'; g.stroke();
+    bulbs(g, X, Y, Rp, z, s.time, true);
+    drawSleigh(g, X, Y - Rp - 4 * z, s.time, sleighLift(s.lift), z); // parked at the ring's top edge
   }
-  if (s.next) ring(g, sx(s.next.x), sy(s.next.y), s.next.r * k, '#7a8fa0', true);
+  if (s.next) bulbs(g, sx(s.next.x), sy(s.next.y), s.next.r * k, z, s.time, false);
   if (s.pass) { // the stampede lane from the old drop to the new one (none on a repeat rooftop), and the gate on its 50-unit zone
     const p = s.pass, X = sx(p.x), Y = sy(p.y), u = 6 * k;
     if (p.from) {
-      g.save(); g.setLineDash([18, 14]); g.lineWidth = 3; g.strokeStyle = 'rgba(123,79,201,0.55)';
+      g.save(); g.setLineDash([6 * z, 4 * z]); g.lineWidth = z; g.strokeStyle = 'rgba(123,79,201,0.55)';
       g.beginPath(); g.moveTo(sx(p.from.x), sy(p.from.y)); g.lineTo(sx(p.to.x), sy(p.to.y)); g.stroke(); g.restore();
     }
-    g.fillStyle = 'rgba(123,79,201,0.12)'; g.strokeStyle = PASS_COLOR; g.lineWidth = 2;
+    g.fillStyle = 'rgba(123,79,201,0.12)'; g.strokeStyle = PASS_COLOR; g.lineWidth = z;
     g.beginPath(); g.arc(X, Y, RULES.pass * k, 0, 7); g.fill(); g.stroke();
-    g.fillStyle = PASS_COLOR; g.strokeStyle = '#fff';
-    for (const [rx, ry, rw, rh] of [[-3, -4, 1, 5], [2, -4, 1, 5], [-3.6, -4.8, 7.2, 1.2]]) { g.fillRect(X + rx * u, Y + ry * u, rw * u, rh * u); g.strokeRect(X + rx * u, Y + ry * u, rw * u, rh * u); }
+    drawGate(g, X, Y + u, z);
     g.font = `700 ${Math.round(15 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#4a2a8a';
     g.fillText(`Yeti Pass: ${p.suits} suit${p.suits === 1 ? '' : 's'}${p.suits === 0 ? ` · refills ${p.refill}` : ''}`, X, Y + 2 * u + 16 * fu);
   }
@@ -298,8 +322,7 @@ export function draw(g, s) {
   // players on screen in depth order, you among them. In a crowd: fewer names (namedIds), and pips for all but your
   // nearest prey and threat. Heavy overlap folds into '+N' badges (fold), and a sprite in front of you that overlaps you
   // is drawn at FADE (its prey mark too, never a threat; a badge on you too), so the crowd can't hide you.
-  const me = s.self, vx0 = cx - w / 2 / k - MARGIN, vx1 = cx + w / 2 / k + MARGIN; // the view in units
-  const vy0 = cy - h / 2 / k - MARGIN, vy1 = cy + h / 2 / k + MARGIN;
+  const me = s.self;
   order.length = 0;
   for (const e of s.ents) if (e.x > vx0 && e.x < vx1 && e.y > vy0 && e.y < vy1) order.push(e);
   crowd = crowd ? order.length >= CALM : order.length > CROWD;
@@ -317,6 +340,14 @@ export function draw(g, s) {
     kept[i] = e === me || (m === 'threat' && (!crowd || e.role === ROLE.YETI)) || e.role === ROLE.QUEEN || named.has(e.id) || looks[i] === 'mine' || s.time - e.flashAt < FLASH_MS ? 1 : 0;
   }
   const f = fold(order, kept, vx0, vy0, vx1, vy1);
+  for (const p of props) { // tall props behind everyone, see-through over any player on screen so none can hide one
+    if (!TALL.has(p.kind)) continue;
+    const X = sx(p.x), Y = sy(p.y), { w: pw, h: ph } = propSize(p.kind), hw = (pw * z) / 2;
+    const over = order.some((e) => { const ex = sx(e.x), ey = sy(e.y), r = size(e) * k; return ex + r > X - hw && ex - r < X + hw && ey + r > Y - ph * z && ey - 2 * r < Y; });
+    if (over) g.globalAlpha = PROP_FADE;
+    drawProp(g, p, X, Y, s.time, z);
+    if (over) g.globalAlpha = 1;
+  }
   let youTop = 0;
   nameT.length = nameX.length = nameY.length = 0;
   for (let i = 0; i < order.length; i++) {
@@ -377,11 +408,11 @@ export function draw(g, s) {
   const fog = g.createRadialGradient(fx, fy, FOG_NEAR * k, fx, fy, FOG_FAR * k);
   fog.addColorStop(0, 'rgba(236,243,248,0)'); fog.addColorStop(1, 'rgba(236,243,248,1)');
   g.fillStyle = fog; g.fillRect(0, 0, w, h);
-  g.fillStyle = 'rgba(255,255,255,0.8)';
+  g.fillStyle = '#ffffff';
   const t = s.time / 1000;
-  for (const f of flakes) {
-    const a = ((f.a + t * 12 * f.s) * Math.PI) / 180, d = (f.d + ((t * 30 * f.s) % 40)) * k;
-    g.fillRect(fx + Math.cos(a) * d, fy + Math.sin(a) * d - ((t * 60 * f.s) % 30), 2 * f.s + 1, 2 * f.s + 1);
+  for (const f of flakes) { // whole art pixels: big flakes 2 x 2, the rest 1
+    const a = ((f.a + t * 12 * f.s) * Math.PI) / 180, d = (f.d + ((t * 30 * f.s) % 40)) * k, fz = (f.s > 1 ? 2 : 1) * z;
+    g.fillRect(Math.round(fx + Math.cos(a) * d), Math.round(fy + Math.sin(a) * d - ((t * 60 * f.s) % 30)), fz, fz);
   }
 
   // markers on top of the fog: Queen halos out to the fog's edge, arrows to what is off screen, the ring countdown
