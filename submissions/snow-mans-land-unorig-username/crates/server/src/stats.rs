@@ -7,7 +7,8 @@ use std::time::Duration;
 
 const EVERY: Duration = Duration::from_secs(5);
 /// Sample rows: microseconds per tick for ingest and apply, then per worker tick for the send phase, its
-/// view, pack and flush steps and the wake lateness; `SPREAD` is per tick.
+/// view, pack and flush steps, the wake lateness and the wait for other workers' chunks of its table
+/// before ingest; `SPREAD` is per tick.
 const INGEST: usize = 0;
 const APPLY: usize = 1;
 const SEND: usize = 2;
@@ -16,25 +17,29 @@ const PACK: usize = 4;
 const FLUSH: usize = 5;
 const LATE: usize = 6;
 const SPREAD: usize = 7;
+const WAIT: usize = 8;
 
 /// One worker's send phase, summed over its clients: nanoseconds in visibility (`vis::view`, with the
 /// per-client setup before it), in packing (frames, extension pushes, reliable lane, `pack_tick`,
-/// queueing) and in `sendmmsg`, and the STATE records built.
+/// queueing) and in `sendmmsg`, the STATE records built, and the chunks it sent from other workers' tables.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct SendSplit {
     pub view: u64,
     pub pack: u64,
     pub flush: u64,
     pub records: u64,
+    pub stolen: u64,
 }
 
 #[derive(Default)]
 struct Samples {
-    us: [Vec<u32>; 8],
+    us: [Vec<u32>; 9],
     /// The tick whose send phases are coming in, with the shortest and longest so far (microseconds).
     open: Option<(u32, u32, u32)>,
     /// Each worker's slowest send phase this interval (microseconds), by worker index.
     wmax: Vec<u32>,
+    /// Chunks sent by a worker other than their owner this interval.
+    stolen: u64,
 }
 
 #[derive(Default)]
@@ -66,14 +71,15 @@ impl Stats {
         self.samples.lock().unwrap().us[i].push(us);
     }
 
-    /// Worker `w`'s send phase of `tick` (`total` ns, split as `sp`) and how late it woke for the tick
-    /// (`late` ns), in one lock. A tick's spread (longest minus shortest send phase) is recorded when the
+    /// Worker `w`'s send phase of `tick` (`total` ns, split as `sp`), how late it woke for the tick (`late`
+    /// ns) and how long it then waited for its table's chunks (`wait` ns), in one lock. A tick's spread (longest minus shortest send phase) is recorded when the
     /// first send phase of a later tick arrives: the phase barriers keep every worker within one tick.
-    pub fn send_phase(&self, w: usize, tick: u32, total: u64, late: u64, sp: &SendSplit) {
+    pub fn send_phase(&self, w: usize, tick: u32, total: u64, late: u64, wait: u64, sp: &SendSplit) {
         let mut s = self.samples.lock().unwrap();
-        for (i, ns) in [(SEND, total), (VIEW, sp.view), (PACK, sp.pack), (FLUSH, sp.flush), (LATE, late)] {
+        for (i, ns) in [(SEND, total), (VIEW, sp.view), (PACK, sp.pack), (FLUSH, sp.flush), (LATE, late), (WAIT, wait)] {
             s.us[i].push(us(ns));
         }
+        s.stolen += sp.stolen;
         let t = us(total);
         if s.wmax.len() <= w {
             s.wmax.resize(w + 1, 0);
@@ -144,11 +150,11 @@ impl Stats {
     /// One report covering the last `secs`, then the `[game]` lines pushed since the last one; interval
     /// counters restart.
     fn line(&self, secs: f64) -> String {
-        let (mut ph, wmax) = {
+        let (mut ph, wmax, stolen) = {
             let mut s = self.samples.lock().unwrap();
             // the values restart, the vector stays: workers allocate nothing after the first report
             let wmax: Vec<String> = s.wmax.iter_mut().map(|v| format!("{:.0}", std::mem::take(v) as f64 / 1000.0)).collect();
-            (std::mem::take(&mut s.us), if wmax.is_empty() { "-".to_string() } else { wmax.join(",") })
+            (std::mem::take(&mut s.us), if wmax.is_empty() { "-".to_string() } else { wmax.join(",") }, std::mem::take(&mut s.stolen))
         };
         let game = std::mem::take(&mut *self.game_line.lock().unwrap());
         let q = |v: &mut Vec<u32>, qs: &[f64]| {
@@ -163,7 +169,7 @@ impl Stats {
         let tx = self.tx_bytes.swap(0, Relaxed);
         let ext = self.ext_bytes.swap(0, Relaxed);
         format!(
-            "players {} | ms p50/p99/max ingest {} apply {} send {} | tx {:.2} MB/s {:.0} pkt/s | eagain {} other_err {} gso_fallback {} | resends {} | ext {:.1}% | wmax {wmax} | send ms p50/p99 view {} pack {} flush {} spread {} late {}{game}",
+            "players {} | ms p50/p99/max ingest {} apply {} send {} | tx {:.2} MB/s {:.0} pkt/s | eagain {} other_err {} gso_fallback {} | resends {} | ext {:.1}% | wmax {wmax} | send ms p50/p99 view {} pack {} flush {} spread {} late {} wait {} | stolen {stolen}{game}",
             self.players.load(Relaxed),
             ms(&mut ph[INGEST]),
             ms(&mut ph[APPLY]),
@@ -180,6 +186,7 @@ impl Stats {
             p(&mut ph[FLUSH]),
             p(&mut ph[SPREAD]),
             p(&mut ph[LATE]),
+            p(&mut ph[WAIT]),
         )
     }
 }
@@ -203,7 +210,7 @@ mod tests {
         assert!(l.starts_with("players 7 |"), "{l}");
         assert!(l.contains("ingest - apply 0.50/0.99/1.00 send -"), "{l}");
         assert!(l.contains("tx 2.00 MB/s 100 pkt/s") && l.contains("other_err 0 gso_fallback 2 | resends 3") && l.contains("ext 0.0% | wmax - |"), "{l}");
-        assert!(l.ends_with("| send ms p50/p99 view - pack - flush - spread - late -"), "{l}");
+        assert!(l.ends_with("| send ms p50/p99 view - pack - flush - spread - late - wait - | stolen 0"), "{l}");
         assert!(s.line(5.0).contains("apply - "), "samples restart each report");
     }
 
@@ -212,16 +219,16 @@ mod tests {
         let s = Stats::default();
         let ms = |v: u64| v * 1_000_000;
         // tick 5: workers 0 and 1 take 10 and 13 ms; tick 6 closes it and stays open (one worker so far)
-        s.send_phase(0, 5, ms(10), 40_000, &SendSplit { view: ms(4), pack: ms(2), flush: ms(3), records: 9 });
-        s.send_phase(1, 5, ms(13), 60_000, &SendSplit { view: ms(6), pack: ms(2), flush: ms(5), records: 9 });
-        s.send_phase(0, 6, ms(11), 50_000, &SendSplit { view: ms(5), pack: ms(2), flush: ms(4), records: 9 });
+        s.send_phase(0, 5, ms(10), 40_000, 0, &SendSplit { view: ms(4), pack: ms(2), flush: ms(3), records: 9, stolen: 0 });
+        s.send_phase(1, 5, ms(13), 60_000, ms(2), &SendSplit { view: ms(6), pack: ms(2), flush: ms(5), records: 9, stolen: 3 });
+        s.send_phase(0, 6, ms(11), 50_000, ms(2), &SendSplit { view: ms(5), pack: ms(2), flush: ms(4), records: 9, stolen: 1 });
         let l = s.line(5.0);
         assert!(l.contains("send 11.00/11.00/13.00 |") && l.contains("| wmax 11,13 |"), "{l}");
-        assert!(l.ends_with("| send ms p50/p99 view 5.00/5.00 pack 2.00/2.00 flush 4.00/4.00 spread 3.00/3.00 late 0.05/0.05"), "{l}");
+        assert!(l.ends_with("| send ms p50/p99 view 5.00/5.00 pack 2.00/2.00 flush 4.00/4.00 spread 3.00/3.00 late 0.05/0.05 wait 2.00/2.00 | stolen 4"), "{l}");
         // the open tick survives the report: tick 7 closes tick 6 with one worker, spread 0; maxima restart
-        s.send_phase(0, 7, ms(11), 0, &SendSplit::default());
+        s.send_phase(0, 7, ms(11), 0, 0, &SendSplit::default());
         let l = s.line(5.0);
-        assert!(l.contains("spread 0.00/0.00") && l.contains("| wmax 11,0 |"), "{l}");
+        assert!(l.contains("spread 0.00/0.00") && l.contains("| wmax 11,0 |") && l.ends_with("| stolen 0"), "{l}");
     }
 
     #[test]

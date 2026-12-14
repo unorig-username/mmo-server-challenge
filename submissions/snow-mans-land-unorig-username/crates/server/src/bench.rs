@@ -81,7 +81,8 @@ impl Bench {
             for s in &mut self.sess[w] {
                 s.out.on_ack(s.max_sent + 1);
             }
-            let split = tick::send(&mut self.nets[w], &self.g, &mut self.sess[w], rows, wpr, w, tick, &mut self.scratch[w], &self.stats);
+            // SAFETY: `rows` is worker w's own chunk, borrowed for the call.
+            let split = unsafe { tick::send(&mut self.nets[w], &self.g, &mut self.sess[w], rows.as_mut_ptr(), wpr, w, tick, &mut self.scratch[w], &self.stats) };
             let st = &self.stats;
             let errs = st.eagain.swap(0, Relaxed) + st.other_err.swap(0, Relaxed);
             out.push(WorkerTick { split, dgrams: st.tx_pkts.swap(0, Relaxed), bytes: st.tx_bytes.swap(0, Relaxed), errs });
@@ -167,7 +168,8 @@ pub(crate) mod tests {
             for (w, rows) in b.members.worker_rows(2).into_iter().enumerate() {
                 b.sess[w].iter_mut().for_each(|s| s.out.on_ack(s.max_sent + 1));
                 ALLOCS.set(Some(0));
-                tick::send(&mut b.nets[w], &b.g, &mut b.sess[w], rows, wpr, w, t, &mut b.scratch[w], &b.stats);
+                // SAFETY: `rows` is worker w's own chunk, borrowed for the call.
+                unsafe { tick::send(&mut b.nets[w], &b.g, &mut b.sess[w], rows.as_mut_ptr(), wpr, w, t, &mut b.scratch[w], &b.stats) };
                 n += ALLOCS.take().unwrap();
             }
         }
@@ -193,6 +195,103 @@ pub(crate) mod tests {
         assert!(sink[7].iter().all(|w| w.1 > 0 && w.2 > 0 && w.3 == 0));
     }
 
+    /// Resume tokens are keyed from OS randomness: hashes and comparisons zero each one's 8 bytes first.
+    fn tokens(b: &Bench) -> Vec<[u8; 8]> {
+        (0..b.g.players.alive.len()).map(|s| b.g.tokens.of(s)).filter(|&t| t != 0).map(u64::to_le_bytes).collect()
+    }
+
+    fn zero_tokens(toks: &[[u8; 8]], m: &mut [u8]) {
+        for i in 0..m.len().saturating_sub(7) {
+            if toks.iter().any(|t| m[i..i + 8] == *t) {
+                m[i..i + 8].fill(0);
+            }
+        }
+    }
+
+    /// Tail work-stealing (`server::send_phase`) with 4 workers on threads, worker 0 holding its first
+    /// chunk until the others have claimed the rest of its table. Over 6 ticks every client gets the
+    /// same messages a one-thread send gives it, each tick from one sender; each sender's queue on a
+    /// socket comes in table order; and a client over its backlog limit in a stolen chunk is marked
+    /// Refused and sent nothing, not closed (no sender but its owner's ingest may close).
+    #[test]
+    fn forced_steal_sends_each_client_once_in_table_order() {
+        use crate::server::{send_phase, tests::SLOW, Table, CHUNK};
+        let workers = 4;
+        let mut bs = [0, 1].map(|_| Bench::new(300, workers, false, 13).unwrap());
+        let last = bs[1].sess[0].len() - 1;
+        assert!(last >= 2 * CHUNK, "worker 0 has chunks to steal");
+        for b in &mut bs {
+            let p = b.players();
+            for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
+                (p.x[s], p.y[s]) = (5000.0 + (s % 20) as f32 * 7.0, 5000.0 + (s / 20 % 20) as f32 * 7.0);
+            }
+            let out = &mut b.sess[0][last].out;
+            while !out.over_limit() {
+                out.push(&[1, 0, 0xB4].repeat(1000));
+            }
+            b.nets.iter_mut().flat_map(|n| &mut n.batches).for_each(|t| t.tap = Some(Vec::new()));
+        }
+        let [mut want, mut got] = bs;
+        let sid = |m: &[u8]| u32::from_le_bytes(m[1..5].try_into().unwrap());
+        let wpr = got.members.words_per_row();
+        for t in 0..6 {
+            want.tick(t);
+            let toks = tokens(&want);
+            let mut by_sid = std::collections::BTreeMap::<u32, Vec<Vec<u8>>>::new();
+            for (_, mut m, _) in want.nets.iter_mut().flat_map(|n| &mut n.batches).flat_map(|b| b.tap.replace(Vec::new()).unwrap()) {
+                zero_tokens(&toks, &mut m);
+                by_sid.entry(sid(&m)).or_default().push(m);
+            }
+            // Bench::tick, with the send phase on one thread per worker
+            got.g.grid.build(&got.g.players, t);
+            got.sess.iter_mut().flatten().for_each(|s| s.out.on_ack(s.max_sent + 1));
+            let tables: Vec<Table> = got.members.worker_rows(workers).into_iter().map(Table::new).collect();
+            tables.iter().zip(&mut got.sess).for_each(|(tb, s)| tb.open(s));
+            let socks: Vec<Vec<Vec<UdpSocket>>> = (0..workers).map(|_| got.nets.iter().map(|n| n.socks.iter().map(|s| s.try_clone().unwrap()).collect()).collect()).collect();
+            let (g, stats, tables) = (&got.g, &got.stats, &tables);
+            // per sender: ((table, socket), its messages in order)
+            let sent: Vec<Vec<((usize, usize), Vec<u8>)>> = std::thread::scope(|sc| {
+                let hs: Vec<_> = socks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(me, socks)| {
+                        sc.spawn(move || {
+                            let mut nets: Vec<Net> = socks.into_iter().map(Net::new).collect();
+                            nets.iter_mut().flat_map(|n| &mut n.batches).for_each(|b| (b.dry, b.tap) = (true, Some(Vec::new())));
+                            SLOW.set(me == 0);
+                            // SAFETY: phase 3 as in the server: the game is read-only and every table was opened above.
+                            unsafe { send_phase(me, tables, &mut nets, g, wpr, t, &mut SendScratch::default(), stats) };
+                            nets.into_iter().enumerate().flat_map(|(v, n)| n.batches.into_iter().enumerate().flat_map(move |(k, b)| b.tap.unwrap().into_iter().map(move |m| ((v, k), m.1)))).collect()
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            assert!(tables.iter().all(|tb| tb.done.load(Relaxed) == tb.n.load(Relaxed)));
+            let toks = tokens(&got);
+            let mut got_sid = std::collections::BTreeMap::<u32, (usize, Vec<Vec<u8>>)>::new();
+            for (me, msgs) in sent.into_iter().enumerate() {
+                let mut prev = std::collections::HashMap::new();
+                for ((v, q), mut m) in msgs {
+                    zero_tokens(&toks, &mut m);
+                    let k = sid(&m);
+                    assert!(prev.insert((v, q), k).is_none_or(|p| p <= k), "tick {t}: sender {me} sent table {v} out of order");
+                    if v == 0 && me == 0 {
+                        assert!(got.sess[0][..CHUNK].iter().any(|s| s.sid == k), "tick {t}: slow worker 0 sent only its first chunk");
+                    }
+                    let e = got_sid.entry(k).or_insert((me, Vec::new()));
+                    assert_eq!(e.0, me, "tick {t}: client {k} from two senders");
+                    e.1.push(m);
+                }
+            }
+            let stolen = got_sid.iter().filter(|(&k, e)| e.0 != 0 && got.sess[0].iter().any(|s| s.sid == k)).count();
+            assert!(stolen > CHUNK, "tick {t}: the others sent worker 0's tail ({stolen} clients)");
+            assert_eq!(got_sid.into_iter().map(|(k, e)| (k, e.1)).collect::<Vec<_>>(), by_sid.into_iter().collect::<Vec<_>>(), "tick {t}");
+            let s = &got.sess[0][last];
+            assert!(s.st == St::Refused && s.slot.is_some(), "tick {t}: over its backlog, left for its owner's ingest");
+        }
+    }
+
     /// Every message `send` queues for a fixed scene, in queue order per socket, against the GSO message
     /// count, byte count and FNV-1a hash captured from the build that copied each record three times
     /// (cda107e), then recaptured when view began leaving at 150 instead of 155 (more LEAVE and INFO
@@ -216,14 +315,9 @@ pub(crate) mod tests {
             }
         }
         let (mut msgs, mut dgrams, mut bytes, mut multi, mut h) = (0, 0, 0, 0, 0xcbf2_9ce4_8422_2325u64);
-        // resume tokens are keyed from OS randomness: zero each one's 8 bytes before hashing
-        let toks: Vec<[u8; 8]> = (0..b.g.players.alive.len()).map(|s| b.g.tokens.of(s)).filter(|&t| t != 0).map(u64::to_le_bytes).collect();
+        let toks = tokens(&b);
         for (_, mut m, segs) in b.nets.iter_mut().flat_map(|n| &mut n.batches).flat_map(|t| t.tap.take().unwrap()) {
-            for i in 0..m.len().saturating_sub(7) {
-                if toks.iter().any(|t| m[i..i + 8] == *t) {
-                    m[i..i + 8].fill(0);
-                }
-            }
+            zero_tokens(&toks, &mut m);
             (msgs, dgrams, bytes, multi) = (msgs + 1, dgrams + segs as u64, bytes + m.len(), multi + (segs > 1) as usize);
             for &x in segs.to_le_bytes().iter().chain(&(m.len() as u32).to_le_bytes()).chain(&m) {
                 h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);

@@ -9,7 +9,7 @@ use crate::game::{
 };
 use crate::grid::Grid;
 use crate::names;
-use crate::net::SendStats;
+use crate::net::{SendBatch, SendStats};
 use crate::packer::{pack_tick, Hdr};
 use crate::players::{Players, ELF, NEVER, QUEEN, SLOTS_PER_WORKER, YETI};
 use crate::server::{Msg, Net, Session, St};
@@ -746,11 +746,18 @@ pub(crate) struct SendScratch {
 
 /// Phase 3 (each worker, its own sessions): HOTSPOT on a period's first tick, LEAVE and INFO from the
 /// visibility pass, the extension pushes due for this player (`ext::due`) and PINGEDs, then due reliable messages,
-/// STATE records and TICK_END, sent as soon as each client is built (`sendmmsg` every 32 clients).
+/// STATE records and TICK_END, sent as soon as each client is built (`sendmmsg` every 32 clients). `sess`
+/// is worker `w`'s whole table or one chunk of it (`server::send_phase`); a client whose reliable backlog
+/// is over the limit is marked Refused for its worker's next ingest to close, so `send` never touches the
+/// address map. Whatever an EAGAIN leaves queued is dropped at the end, so no message outlives the call.
 /// Returns the phase's time split: the clock is read at the same points for every client every tick, so
 /// it adds a constant cost, not jitter.
+///
+/// # Safety
+/// `rows` is worker `w`'s membership rows (`Membership::worker_rows`), and no other thread touches the
+/// rows of the slots in `sess` until the call returns.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u64], wpr: usize, w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) -> SendSplit {
+pub(crate) unsafe fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: *mut u64, wpr: usize, w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) -> SendSplit {
     let p = &g.players;
     let mut built = 0;
     let mut sp = SendSplit::default();
@@ -759,10 +766,11 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
     let (mut bytes, mut pkts, mut resends, mut ext, mut errs) = (0, 0, 0, 0, SendStats::default());
     // skipped sessions and a closed client's frames count toward the next client's view
     let mut t = now_ns();
-    for i in 0..sess.len() {
-        let Some(slot) = sess[i].slot.filter(|_| sess[i].st == St::Open) else { continue };
-        let s = &mut sess[i];
-        let row = &mut rows[(slot - w * SLOTS_PER_WORKER) * wpr..][..wpr];
+    for s in sess.iter_mut() {
+        let Some(slot) = s.slot.filter(|_| s.st == St::Open) else { continue };
+        debug_assert!(slot - w * SLOTS_PER_WORKER < SLOTS_PER_WORKER);
+        // SAFETY: the caller's contract; the slot is one of worker w's, so its row lies in `rows`.
+        let row = unsafe { std::slice::from_raw_parts_mut(rows.add((slot - w * SLOTS_PER_WORKER) * wpr), wpr) };
         let joined_now = p.joined[slot] == tick;
         if joined_now {
             row.fill(0); // a new occupant of the slot starts seeing nobody
@@ -822,7 +830,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
             s.out.push(&x.frames);
         }
         if s.out.over_limit() {
-            net.close(sess, i, true); // the client stopped acking
+            s.st = St::Refused; // the client stopped acking
             continue;
         }
         s.out.due(tick, DUE_BUDGET, &mut x.due);
@@ -845,6 +853,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: &mut [u6
         }
     }
     flush(net, &mut errs);
+    net.batches.iter_mut().for_each(SendBatch::clear);
     sp.flush += now_ns() - t;
     for (c, n) in [(&stats.tx_bytes, bytes), (&stats.tx_pkts, pkts), (&stats.resends, resends), (&stats.ext_bytes, ext), (&stats.eagain, errs.eagain as u64), (&stats.other_err, errs.other_err as u64), (&stats.gso_fallback, errs.gso_fallback as u64)] {
         if n > 0 {

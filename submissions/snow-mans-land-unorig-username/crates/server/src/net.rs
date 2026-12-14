@@ -238,7 +238,7 @@ impl SendBatch {
             match io::Error::last_os_error().raw_os_error() {
                 Some(libc::EINTR) => {}
                 Some(libc::EAGAIN | libc::ENOBUFS) => {
-                    // shortcut: the deferred rest has no cap and may go out a tick late; bound it if eagain shows in stats
+                    // the rest goes with the next flush; `tick::send` drops what its last flush leaves
                     st.eagain += 1;
                     break;
                 }
@@ -265,6 +265,12 @@ impl SendBatch {
             self.buf.drain(..cut);
         }
         st
+    }
+
+    /// Drops whatever an EAGAIN left queued.
+    pub fn clear(&mut self) {
+        self.q.clear();
+        self.buf.clear();
     }
 
     /// The `sendmmsg` arguments for everything queued.
