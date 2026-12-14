@@ -6,6 +6,7 @@ import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue
 import { decodeFlags, ROLE } from '../js/roles.js';
 import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
+import { teamRamp } from '../js/pixel/palette.js';
 
 const names = (id) => ({ 7: 'Kai' })[id] || '';
 // The SCORES fields a test leaves out: every team on 0 (the announcer reads them all).
@@ -954,4 +955,47 @@ test('Hud.draw: boxes holds the panels it drew, for world labels and arrows to k
     assert.ok(h.boxes.some(([bx, by, bw, bh]) => bx <= x && x < bx + bw && by <= y && y < by + bh), `${t} at ${x}, ${y} in ${JSON.stringify(h.boxes)}`);
   }
   assert.equal(h.boxes.length, 4, 'team panel, badge, role card, minimap (no board, no director line yet)');
+});
+
+test('Hud: the warm-up announces no win: its Snow Day WIN skips the ticker and its truce keeps the minimap small', () => {
+  const win = (tick, y) => ({ ...S0, tick, territory: [9, 2, 0, 1], events: [{ id: 0, kind: 9, team: 0, x: 3, y }] });
+  const w = new Hud(names);
+  w.hello({ roundLen: 600, roundOffset: 0, targets: T3 }); // the warm-up: round 0
+  w.onScores({ ...S0, tick: 420, territory: [9, 2, 0, 1] }, 0, 3, new Set());
+  const maps = [], g = pixelStub();
+  g.drawImage = (img, x, y, s) => maps.push(s);
+  w.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 460, time: 0, paint: null, self: null, next: null });
+  assert.deepEqual(maps, [150], 'no territory reveal in the warm-up truce');
+  w.onScores(win(620, 600), 0, 3, new Set()); // the WIN for the warm-up comes on its wipe tick, after the roll to round 1
+  assert.deepEqual([w.n, w.ticker.map((e) => e.text)], [1, []]);
+  const r = new Hud(names); // round 1 ends by Snow Day: the ticker says so
+  r.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  r.n = 1;
+  r.onScores(win(6620, 6600), 0, 3, new Set());
+  assert.deepEqual(r.ticker.map((e) => e.text), ['Team Candy Cane win by Snow Day!']);
+});
+
+test('Hud.draw: ticker lines sit on thin ink plates in the light team shade', () => {
+  const h = new Hud(names), g = pixelStub();
+  h.ticker = [{ text: 'Kai (Evergreens) triggered SNOWMAGEDDON!', team: 1, at: 0 }];
+  h.draw(g, { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: null, next: null });
+  const i = g.rec.texts.indexOf('Kai (Evergreens) triggered SNOWMAGEDDON!'), [x, y, q, color] = g.rec.at[i];
+  assert.equal(color, teamRamp(1).light);
+  assert.ok(g.rec.rects.some((r) => r[4] === '#12202b' && r[0] < x && r[1] < y && r[0] + r[2] > x + 30 * q && r[1] + r[3] > y + 7 * q), 'an ink plate under the line');
+});
+
+test('Hud.draw: at 2560x1600 the role banner keeps clear of the director line, the team panel and the round board', () => {
+  const h = new Hud(names), g = pixelStub();
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.board = Array.from({ length: 5 }, (_, i) => ({ name: `p${i}`, team: i & 3, points: 100 - i })); h.boardRound = 0;
+  h.think(me({ tick: 1500, x: 2999, volunteer: true }));
+  h.think(me({ tick: 1510, x: 2999, volunteer: true, role: ROLE.QUEEN }));
+  assert.equal(slotTop(h.slot, 1510)?.kind, 'role');
+  const v = { w: 2560, h: 1600, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 1240, y0: 560, x1: 1320, y1: 600 } };
+  h.draw(g, v, { tick: 1520, time: 0, paint: null, self: { x: 1280, y: 660, team: 0, role: ROLE.QUEEN }, next: null });
+  const [tx, ty] = g.rec.at[g.rec.texts.indexOf("YOU'RE A QUEEN!")]; // its panel is edged in your team colour
+  const role = g.rec.rects.find((r) => r[4] === TEAMS[0].color && r[0] <= tx && tx < r[0] + r[2] && r[1] <= ty && ty < r[1] + r[3]), plate = panelOf(g, promptKey(h.line.text).text);
+  const apart = (a, b) => a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1];
+  assert.ok(apart(role, plate), `banner ${role}, director ${plate}`);
+  for (const b of h.boxes) assert.ok(apart(role, b), `banner ${role}, panel ${b}`);
 });

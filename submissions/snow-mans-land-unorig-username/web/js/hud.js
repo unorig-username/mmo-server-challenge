@@ -353,11 +353,13 @@ export class Hud {
     if (m.tick >= this.bonusTick) this.bonus = 0; // its points now include the merit
     let fresh = this.roll(m.tick);
     for (const e of m.events) {
+      let warm = false; // a Snow Day WIN for the warm-up: the warm-up must not announce a win
       if (e.kind === 9) { // an instant win's wipe is ahead; a Snow Day WIN comes on the wipe tick, for the round it ended
         const wipe = unwrapWipe(m.tick, e.y), w = { team: e.team & 3, path: e.x & 3, id: e.id };
         if (wipe > this.start) { this.win = w; this.end = wipe; } // a Snow Day WIN: its result showed in the truce
+        warm = w.path === 3 && (wipe > this.start ? this.n : this.n - 1) === 0; // n null: unknown, kept
       }
-      if (tickerKeeps(e, selfId, near)) this.ticker.push({ text: eventText(e, this.names), team: e.team & 3, at: time });
+      if (!warm && tickerKeeps(e, selfId, near)) this.ticker.push({ text: eventText(e, this.names), team: e.team & 3, at: time });
     }
     // backups for a wipe we missed: a WIN whose wipe has passed, or the win byte going from set to 0
     if (this.roll(m.tick)) fresh = true;
@@ -511,7 +513,11 @@ export class Hud {
     const CH = 41 * q, cy = v.h - m - CH;
     this.ticker = this.ticker.filter((e) => o.time - e.at < 9000);
     const tickTop = cy - this.ticker.length * 10 * q; // the ticker's top line
-    this.ticker.forEach((e, i) => T(e.text, m, cy - (this.ticker.length - i) * 10 * q, { color: teamRamp(e.team).light, shadow: INK }));
+    this.ticker.forEach((e, i) => { // light team text on a thin ink plate, so it reads on pale snow and on paint
+      const y = cy - (this.ticker.length - i) * 10 * q;
+      R(INK, m - q, y - q, measure(e.text, q) + 2 * q, 9 * q);
+      T(e.text, m, y, { color: teamRamp(e.team).light });
+    });
     // the role card, bottom left: your portrait (frozen or melted while out), "YOU'RE AN ELF", and who you beat and run from
     if (me) {
       const r = me.role ?? ROLE.ELF, ramp = teamRamp(me.team & 3), [h1, h2] = beatsLine(r).split(' · '), lead = youAre(r), word = up(r), wx = 37 + measure(lead);
@@ -558,8 +564,8 @@ export class Hud {
       g.globalAlpha = 1;
     }
     // minimap: the paint canvas, enlarged for the territory reveal in the Snow Day truce, where the map is the result (not
-    // after an instant win, whose win byte is set, nor in your first 10 s)
-    const big = c.truce && !s?.win && tick - this.joinTick >= REVEAL;
+    // after an instant win, whose win byte is set, nor in the warm-up, which has no winner, nor in your first 10 s)
+    const big = c.truce && !s?.win && this.n !== 0 && tick - this.joinTick >= REVEAL;
     const ms = big ? Math.min(v.w, v.h) * 0.6 : 150 * u, mx = big ? (v.w - ms) / 2 : v.w - m - ms, my = big ? (v.h - ms) / 2 : v.h - m - ms;
     R(INK, mx - q, my - q, ms + 2 * q, ms + 2 * q); R('#eef4f8', mx, my, ms, ms);
     if (!big) boxes.push([mx - q, my - q, ms + 2 * q, ms + 2 * q]);
@@ -589,8 +595,10 @@ export class Hud {
       const [hi, sub] = top.lines, sc = fit(hi, 3 * q, v.w * 0.94), y = v.h * 0.16;
       T(hi, cx, y - 7 * sc, { scale: sc, color: top.color, outline: '#fff', align: 'center' });
       if (sub) T(sub, cx, y + 4 * q, { scale: fit(sub, q, v.w * 0.94), color: INK, outline: '#fff', align: 'center' });
-    } else if (top?.kind === 'role') { // "YOU'RE A YETI!" over its beats line, on a panel edged in your team colour
-      const [hi, sub] = top.lines, sc = fit(hi, 3 * q, v.w * 0.9), w = Math.max(measure(hi, sc), measure(sub, q)) + 12 * q, h = 7 * sc + 21 * q, py = v.h * 0.3 - h / 2;
+    } else if (top?.kind === 'role') { // "YOU'RE A YETI!" over its beats line, on a panel edged in your team colour, docked
+      // as the other slot panels (clear of the director line), and narrow enough to sit between the team panel and the badge
+      const gap = 2 * Math.min(cx - (m + PW * q), rx - cx) - 4 * q, [hi, sub] = top.lines, sc = fit(hi, 2 * q, Math.min(v.w * 0.9, gap) - 12 * q);
+      const w = Math.max(measure(hi, sc), measure(sub, q)) + 12 * q, h = 7 * sc + 21 * q, py = dock(h);
       panel(cx - w / 2, py, w, h, top.chip);
       T(hi, cx, py + 5 * q, { scale: sc, color: GOLD, shadow: INK, align: 'center' });
       T(sub, cx, py + 9 * q + 7 * sc, { color: OK, align: 'center' });
