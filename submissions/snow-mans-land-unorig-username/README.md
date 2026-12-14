@@ -4,7 +4,7 @@
 
 A snowy paint war for the MMO Server Challenge. Four teams fight over one big snowfield. Your footsteps and your snowballs paint it your team's colour. On top of the paint sits Chiller Queen, a rock-paper-scissors game of Queens, Elves and Yetis with four ways to win a round. The server is Rust over UDP, and the client is a hand-written browser game with no build step.
 
-Status: the server runs the full Chiller Queen rules below and passes the conformance check. The Phase 1 engine scored 14,000 players in the official benchmark (Dec 8); send-path tuning is in progress (see "Honest state" below).
+Status: the server runs the full Chiller Queen rules below and passes the conformance check. The Phase 1 engine scored 14,000 players in the official benchmark (Dec 8), and the Dec 11 build scored 13,000 after a one-off send stall failed its 14,000 hold; send-path tuning is in progress (see "Honest state" below).
 
 ## How to play
 
