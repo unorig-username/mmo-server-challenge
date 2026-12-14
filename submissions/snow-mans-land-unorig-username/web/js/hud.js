@@ -543,7 +543,7 @@ export class Hud {
         R(INK, ax - q, by + h, 3 * q, q); R(INK, ax, by + h + q, q, q); // the plate's pointer
         if (pk.key) keycap(pk.key, bx + 3 * q, by + 2 * q);
         T(pk.text, bx + 3 * q + kw, by + 4 * q);
-        popY = by - 4 * q; plateTop = by; boxes.push([bx, by, w, h]);
+        popY = by - 4 * q; plateTop = by;
       }
     }
     this.pops = this.pops.filter((p) => o.time - p.at < POP_MS);

@@ -395,3 +395,18 @@ test("draw: a wide label on a sideways arrow keeps off your label instead of cro
     assert.ok(!(Math.abs(you.x - l.x) < (you.w + l.w) / 2 && l.y - l.h < you.y && you.y - you.h < l.y), `${dx}: label ${JSON.stringify(l)}, you ${JSON.stringify(you)}`);
   }
 });
+
+test('draw: the lift-off label never sits on you: a ring top at your label sends it to the top centre', () => {
+  const k = 3.2 * (267 / 1080);
+  for (const below of [8, -4]) { // the ring's top a few px under your feet (the label would cover your name), or a few px over them (your sprite)
+    const { at } = lift(0, 200 + below / k);
+    assert.ok(at[1] < 30, `${below}: at the top: ${at}`);
+  }
+});
+
+test('draw: a lift-off label too wide for the gaps steps down past your sprite, not onto it', () => {
+  // no gap at the top or bottom, and a board on the right down to y 115, past the top of your label
+  const avoid = [{ x: 80, y: 74, w: 160, h: 74 }, { x: 365, y: 115, w: 124, h: 115 }, { x: 60, y: 267, w: 120, h: 40 }, { x: 370, y: 267, w: 120, h: 40 }];
+  const { at } = lift(0, 0, { avoid, text: 'Santa lifts off 0:32 (no sleigh this time)' });
+  assert.ok(at[1] > 134, `under your feet (at 133.5): ${at}`);
+});
