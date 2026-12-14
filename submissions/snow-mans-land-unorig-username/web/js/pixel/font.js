@@ -1,0 +1,73 @@
+// A 5x7 bitmap font drawn with fillRect at buffer resolution, so text is as chunky as the art around it.
+// Lowercase draws as caps; any other unknown character draws as a 3x7 box.
+
+export const GLYPH_H = 7;
+
+const ROWS = {
+  A: '.###. #...# #...# ##### #...# #...# #...#', B: '####. #...# #...# ####. #...# #...# ####.',
+  C: '.###. #...# #.... #.... #.... #...# .###.', D: '####. #...# #...# #...# #...# #...# ####.',
+  E: '##### #.... #.... ####. #.... #.... #####', F: '##### #.... #.... ####. #.... #.... #....',
+  G: '.###. #...# #.... #.### #...# #...# .####', H: '#...# #...# #...# ##### #...# #...# #...#',
+  I: '.###. ..#.. ..#.. ..#.. ..#.. ..#.. .###.', J: '..### ...#. ...#. ...#. ...#. #..#. .##..',
+  K: '#...# #..#. #.#.. ##... #.#.. #..#. #...#', L: '#.... #.... #.... #.... #.... #.... #####',
+  M: '#...# ##.## #.#.# #.#.# #...# #...# #...#', N: '#...# #...# ##..# #.#.# #..## #...# #...#',
+  O: '.###. #...# #...# #...# #...# #...# .###.', P: '####. #...# #...# ####. #.... #.... #....',
+  Q: '.###. #...# #...# #...# #.#.# #..#. .##.#', R: '####. #...# #...# ####. #.#.. #..#. #...#',
+  S: '.#### #.... #.... .###. ....# ....# ####.', T: '##### ..#.. ..#.. ..#.. ..#.. ..#.. ..#..',
+  U: '#...# #...# #...# #...# #...# #...# .###.', V: '#...# #...# #...# #...# #...# .#.#. ..#..',
+  W: '#...# #...# #...# #.#.# #.#.# #.#.# .#.#.', X: '#...# #...# .#.#. ..#.. .#.#. #...# #...#',
+  Y: '#...# #...# .#.#. ..#.. ..#.. ..#.. ..#..', Z: '##### ....# ...#. ..#.. .#... #.... #####',
+  0: '.###. #...# #..## #.#.# ##..# #...# .###.', 1: '..#.. .##.. ..#.. ..#.. ..#.. ..#.. .###.',
+  2: '.###. #...# ....# ...#. ..#.. .#... #####', 3: '##### ...#. ..#.. ...#. ....# #...# .###.',
+  4: '...#. ..##. .#.#. #..#. ##### ...#. ...#.', 5: '##### #.... ####. ....# ....# #...# .###.',
+  6: '..##. .#... #.... ####. #...# #...# .###.', 7: '##### ....# ...#. ..#.. .#... .#... .#...',
+  8: '.###. #...# #...# .###. #...# #...# .###.', 9: '.###. #...# #...# .#### ....# ...#. .##..',
+  '.': '..... ..... ..... ..... ..... .##.. .##..', ',': '..... ..... ..... ..... .##.. ..#.. .#...',
+  '!': '..#.. ..#.. ..#.. ..#.. ..#.. ..... ..#..', '?': '.###. #...# ....# ...#. ..#.. ..... ..#..',
+  ':': '..... .##.. .##.. ..... .##.. .##.. .....', "'": '..#.. ..#.. .#... ..... ..... ..... .....',
+  '-': '..... ..... ..... ##### ..... ..... .....', '+': '..... ..#.. ..#.. ##### ..#.. ..#.. .....',
+  '/': '....# ....# ...#. ..#.. .#... #.... #....', '%': '##..# ##..# ...#. ..#.. .#... #..## #..##',
+  '(': '...#. ..#.. .#... .#... .#... ..#.. ...#.', ')': '.#... ..#.. ...#. ...#. ...#. ..#.. .#...',
+  '#': '.#.#. .#.#. ##### .#.#. ##### .#.#. .#.#.', '·': '..... ..... ..... .##.. .##.. ..... .....',
+  ' ': '... ... ... ... ... ... ...', // a narrow blank
+};
+
+// each glyph as { w, runs: [[x, y, len]] }, one run per horizontal stretch of lit pixels, so a row is one fillRect
+const compile = (rows) => {
+  const lines = rows.split(' '), runs = [];
+  lines.forEach((r, y) => { for (const m of r.matchAll(/#+/g)) runs.push([m.index, y, m[0].length]); });
+  return { w: lines[0].length, runs };
+};
+const GLYPHS = Object.fromEntries(Object.entries(ROWS).map(([ch, rows]) => [ch, compile(rows)]));
+const BOX = compile('### #.# #.# #.# #.# #.# ###');
+const glyph = (ch) => GLYPHS[ch] ?? GLYPHS[ch.toUpperCase()] ?? BOX;
+
+// width in px: glyph widths plus a 1 px gap between glyphs, times scale
+export function measure(text, scale = 1) {
+  let w = 0, n = 0;
+  for (const ch of text) { w += glyph(ch).w; n++; }
+  return n ? (w + n - 1) * scale : 0;
+}
+
+function pass(g, text, x, y, s, color) {
+  g.fillStyle = color;
+  for (const ch of text) {
+    const gl = glyph(ch);
+    for (const [rx, ry, len] of gl.runs) g.fillRect(x + rx * s, y + ry * s, len * s, s);
+    x += (gl.w + 1) * s;
+  }
+}
+
+const RING = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+
+// (x, y) is the top of the text; align moves x to its left, centre or right edge. Returns the fill's width
+// (outline and shadow overhang it by one scaled pixel). The shadow drops one pixel further when there is an outline.
+export function drawText(g, text, x, y, { scale = 1, color = '#fff', outline = null, shadow = null, align = 'left' } = {}) {
+  const w = measure(text, scale);
+  if (align === 'center') x -= Math.floor(w / 2);
+  else if (align === 'right') x -= w;
+  if (shadow) { const d = (outline ? 2 : 1) * scale; pass(g, text, x + d, y + d, scale, shadow); }
+  if (outline) for (const [dx, dy] of RING) pass(g, text, x + dx * scale, y + dy * scale, scale, outline);
+  pass(g, text, x, y, scale, color);
+  return w;
+}
