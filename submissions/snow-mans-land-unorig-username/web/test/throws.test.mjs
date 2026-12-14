@@ -158,3 +158,21 @@ test('draw: a landed splat gets its burst and tier label only for your own throw
   t.guess(arc(0), 0);
   assert.equal(t.pending.own, true, 'a guess is your own throw');
 });
+
+test('draw: a splat burst grows with the tier, spreads over the splat, and opens with a centre poof', () => {
+  const colors = ['#a', '#b', '#c', '#d'], v = { h: 1080, k: 1, sx: (x) => x, sy: (y) => y };
+  const burst = (tier, at) => {
+    const t = new Throws({ send() {}, now: () => 0 }), g = stubContext(), rects = [];
+    g.rect = (x, y, w, h) => rects.push([x + w / 2 - 100, y + h / 2 - 100, w]);
+    t.addFx({ from: [0, 0], to: [100, 100], team: 1, tier, own: true }, 0);
+    t.draw(g, v, FLIGHT_MS + at, colors);
+    return rects;
+  };
+  assert.equal(burst(1, 300).length, 14, 'a tier-1 throw: 8 + 6 chunks');
+  assert.equal(burst(6, 300).length, 44, 'a Snowmageddon: 8 + 36 chunks');
+  const R = 16 * 25, dist = burst(6, 500).map(([x, y]) => Math.hypot(x, y / 0.7) / R);
+  assert.ok(Math.min(...dist) < 0.3 && Math.max(...dist) > 0.9, 'chunks fill the disc from near the centre out to the edge');
+  const early = burst(3, 50), late = burst(3, 300);
+  assert.equal(early.length, late.length + 2, 'a poof (two crossed rects) only at first');
+  assert.ok(early.slice(-2).every(([x, y]) => Math.abs(x) < 1 && Math.abs(y) < 1), 'the poof sits at the centre');
+});

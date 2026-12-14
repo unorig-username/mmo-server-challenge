@@ -9,6 +9,7 @@ export const TIER_NAMES = ['Flurry', 'Snowball', 'Packed Snowball', 'Boulder', '
 export const SPLAT_R = [1, 2, 3, 5, 8, 16]; // cells, by outcome
 export const COOLDOWN = 20; // ticks after the RESULT tick
 export const FLIGHT_MS = 350, GUESS_MS = 1000; // a ball's flight; how long your own arc waits for the server to show the throw
+const POOF_MS = 200; // the splat's centre poof
 const FADE_MS = HOLD_MS + OUT_MS; // a splat's ring fades over it; its tier label holds, then fades
 
 // Octant 0 = +x, counting toward +y in world coordinates (y grows down on screen too, so draw it as is).
@@ -96,9 +97,13 @@ export class Throws {
         disc(g, Math.round(gx), Math.round(gy - lift(u)), r, '#ffffff');
       } else if (e.own || e.tier >= 5) { // a crowd's small splats only paint: a burst or label is yours or a real event
         const p = (time - e.t - FLIGHT_MS) / FADE_MS, R = SPLAT_R[e.tier - 1] * 25 * v.k, x = Math.round(v.sx(e.to[0])), y = Math.round(v.sy(e.to[1]));
-        const d = R * (0.4 + 0.6 * Math.min(1, p * 4)), s = Math.max(1, Math.min(3, Math.round(R / 20))); // chunks of 1-3 art pixels
-        g.globalAlpha = Math.max(0, 1 - p); g.fillStyle = col; g.beginPath(); // a pixel burst: 8 chunks flung out to the splat's edge
-        for (let i = 0; i < 8; i++) { const a = (i / 8) * 2 * Math.PI; g.rect(Math.round(x + Math.cos(a) * d) - (s >> 1), Math.round(y + Math.sin(a) * d * 0.7) - (s >> 1), s, s); }
+        const ms = time - e.t - FLIGHT_MS, out = Math.min(1, p * 4), s = Math.max(1, Math.min(3, Math.round(R / 20))); // chunks of 1-4 art pixels
+        g.globalAlpha = Math.max(0, 1 - p); g.fillStyle = col; g.beginPath(); // a pixel burst: 8 + 6 per tier chunks spread over the splat
+        for (let i = 0, n = 8 + 6 * e.tier; i < n; i++) { // golden-angle spiral, so the chunks fill the disc instead of ringing its edge
+          const a = i * 2.39996, d = R * (0.15 + 0.85 * ((i * 0.618034) % 1)) * (0.3 + 0.7 * out), c = i % 3 ? s : s + 1;
+          g.rect(Math.round(x + Math.cos(a) * d) - (c >> 1), Math.round(y + Math.sin(a) * d * 0.7) - (c >> 1), c, c);
+        }
+        if (ms < POOF_MS) { const r = Math.max(1, Math.round((3 + e.tier) * (1 - ms / POOF_MS))); g.rect(x - r, y - r + 1, 2 * r, 2 * r - 2); g.rect(x - r + 1, y - r, 2 * r - 2, 2 * r); } // a centre poof that shrinks away
         g.fill();
         if (e.tier >= 3) { // pixel pop text, white edged in the team colour on an ink shadow, so it reads on any crowd
           g.globalAlpha = popAlpha(time - e.t - FLIGHT_MS);
