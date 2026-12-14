@@ -437,7 +437,8 @@ impl Game {
         self.land_throws(tick);
         self.deliver(tick);
         // the shared Blizzard: this tick's deliveries and topples are in; the meter restarts with the round
-        if let Some(n) = self.royal.blizzard(self.live) {
+        // not in a truce: leavers there would shrink the target onto a frozen meter and carry the event past the wipe
+        if let Some(n) = (!self.round.in_truce(tick)).then(|| self.royal.blizzard(self.live)).flatten() {
             let sat = |v: u32| v.min(u16::MAX as u32) as u16;
             self.tele.blizzard = Some(tick - self.round.start);
             self.push_royal(tick, Event { id: self.round.n, kind: BLIZZARD, team: 0, x: sat(n), y: sat(blizzard_target(self.live)) });
@@ -2073,6 +2074,11 @@ mod tests {
         g.royal.crowns[3] = 10;
         run(&mut g, 6601..6602);
         assert_eq!(g.royal_events.last(), Some(&(6601, Event { id: 2, kind: BLIZZARD, team: 0, x: 10, y: 10 })));
+        // a full meter in a truce never fires (leavers shrinking the target there must not set it off)
+        g.advance(12600);
+        g.royal.crowns[3] = 10;
+        run(&mut g, 18400..18401);
+        assert!(!g.royal.blizzard && g.royal_events.iter().all(|e| e.1.id != 3 || e.1.kind != BLIZZARD), "no Blizzard in a truce");
     }
 
     /// The midpoint of drops k and k + 1: the pass jump k + 1 sets.

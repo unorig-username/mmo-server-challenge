@@ -34,7 +34,7 @@ pub const MERIT_COLLECT: u32 = 5;
 pub const MERIT_WIN: u32 = 500;
 /// The shared Blizzard (design 14.12): all teams' deliveries plus topples this round fill a meter of
 /// max(10, live players / 6). Cosmetic only. 1,000-bot full rounds deliver 0.25-0.28 presents per player and
-/// 6,000-19,000-player lab rounds 0.18-0.35, so / 6 fills most full rounds in their second half.
+/// 6,000-19,000-player lab rounds 0.18-0.35, so / 6 fills most full rounds (a 1,000-bot run fired at 37-65% of the round).
 pub const BLIZZARD_MIN: u32 = 10;
 pub const BLIZZARD_PER: u32 = 6;
 
