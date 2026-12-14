@@ -5,6 +5,35 @@ import { ROLE, namedIds } from '../js/roles.js';
 import { propsIn } from '../js/pixel/scenery.js';
 import { stubContext } from './canvas-stub.mjs';
 import { TEAMS } from '../js/ui.js';
+import { sprite } from '../js/pixel/sprites.js';
+import { drawText } from '../js/pixel/font.js';
+
+// A stub that also records fillRect as [x, y, w, h, fillStyle] in rec.rects and each drawImage's image in rec.images.
+const pixelStub = () => {
+  const g = stubContext();
+  g.rec.rects = []; g.rec.images = [];
+  g.fillRect = (x, y, w, h) => g.rec.rects.push([x, y, w, h, g.fillStyle]);
+  g.drawImage = (c) => g.rec.images.push(c);
+  return g;
+};
+// a canvas stand-in for the sprite cache
+const mk = () => ({ width: 0, height: 0, getContext: () => stubContext(false) });
+// Where pixel text was drawn: the index in rects where the fill pass of drawText(text) at scale in color starts, or -1.
+const ref = new Map();
+function drew(rects, text, scale = 4, color = '#12202b') {
+  const key = `${text}|${scale}|${color}`;
+  if (!ref.has(key)) { const r = pixelStub(); drawText(r, text, 0, 0, { scale, color }); ref.set(key, r.rec.rects); }
+  const want = ref.get(key);
+  for (let i = 0; i + want.length <= rects.length; i++) {
+    const dx = rects[i][0] - want[0][0], dy = rects[i][1] - want[0][1];
+    if (want.every((q, j) => { const o = rects[i + j]; return o[0] - q[0] === dx && o[1] - q[1] === dy && o[2] === q[2] && o[3] === q[3] && o[4] === q[4]; })) return i;
+  }
+  return -1;
+}
+// how many of these texts were drawn in pixel text
+const drewAll = (rects, texts, scale, color) => texts.filter((t) => drew(rects, t, scale, color) >= 0).length;
+// the sprite canvases of a role in its idle pose, every team and facing
+const keys = (role) => new Set([0, 1, 2, 3].flatMap((t) => [1, -1].map((f) => sprite(role, 'idle', t, f, mk))));
 
 test('placeLabel: overlapping labels stack by step, clear ones stay put', () => {
   const placed = [];
@@ -53,34 +82,37 @@ test('fold: CAP or fewer per cell, world-aligned cells and sprites off the grid 
 });
 
 const p = (id, x, y, team, role = ROLE.ELF) => ({ id, name: `p${id}`, team, role, out: false, x, y, flashAt: -Infinity });
-const frame = (me, ents) => {
-  const g = stubContext();
-  draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents, drop: null, next: null, overlays: [] });
+const frame = (me, ents, poses) => {
+  const g = pixelStub();
+  draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents, drop: null, next: null, overlays: [], makeCanvas: mk, poses });
   assert.equal(g.globalAlpha, 1);
   return g.rec;
 };
 const count = (list, v) => list.filter((t) => (v instanceof RegExp ? v.test(t) : t === v)).length;
-const RING = 'stroke #fff 3.5', PIP = 'fill #fff', RED_RING = 'stroke #ff2a2a 5', RED_PIP = 'fill #ff2a2a', SPRITE = 'fill rgba(0,0,0,0.15)'; // at 1080p
+// at 1080p: a prey's chevron and pip, a threat's ring at the feet, a threat's marker (its diamond or pip), one shadow per sprite
+const CHEV = 'fill #3ddc84', PIP = 'fill #9cf2c0', RED_RING = 'stroke #ff2a2a 1', RED = 'fill #ff2a2a', SPRITE = 'fill rgba(0,0,0,0.15)';
+const names = (n, from = 100) => Array.from({ length: n }, (_, i) => `p${from + i}`);
 
 test('draw: at a packed ring, plain sprites fold into +N, the 6 nearest named are all too close to your label to draw, and one in front of you fades', () => {
   const me = p(1, 5001, 5002, 0), ents = [];
   for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4950 + (i % 20) * 5, 4950 + Math.floor(i / 20) * 5, 1 + (i % 3)));
   ents[42].flashAt = 990; // (4960, 4960): at the back of a packed cell, just hit
-  const { texts, alphas, ops } = frame(me, ents);
-  assert.ok(texts.includes('YOU') && texts.includes('p1'));
-  assert.equal(count(ops, 'fill #fff'), 2, 'the fresh hit never folds: its white body and hat');
+  const { texts, alphas, ops, rects, images } = frame(me, ents);
+  assert.ok(drew(rects, 'YOU', 4, '#fff') >= 0 && drew(rects, 'p1') >= 0, 'YOU and your name in pixel text');
+  assert.equal(images.length, count(ops, SPRITE) + 1, 'the fresh hit never folds: its sprite and its white flash');
   assert.ok(texts.filter((t) => /^\+\d+$/.test(t)).length > 10, 'badges');
   assert.equal(namedIds(me, ents, 6, true).size, 7, 'you and the 6 nearest within 70 are named');
-  assert.equal(texts.filter((t) => /^p\d{3}$/.test(t)).length, 0, `all 6 within ${NAME_GAP} px of YOU and your name: none drawn`);
+  assert.equal(drewAll(rects, names(400)), 0, `all 6 within ${NAME_GAP} px of YOU and your name: none drawn`);
   assert.ok(alphas.includes(0.35), 'the sprite at (5000, 5005) is drawn over you, faded');
 });
 
-test('draw: over 60 on screen is a crowd until under 50: names thin and all prey but the nearest pip; off screen never counts', () => {
+test('draw: over 60 on screen is a crowd until under 50: names thin and all prey but the nearest pip; off screen never counts; the nearest says wrap!', () => {
   const me = p(1, 4840, 5000, 0); // an Elf left of enemy Yetis (prey), one per cell, none near your label; Yeti 9999 is below the view
   const yetis = (n) => [p(9999, 5000, 5250, 1, ROLE.YETI), ...Array.from({ length: n }, (_, i) => p(100 + i, 4905 + (i % 10) * 20, 4935 + Math.floor(i / 10) * 20, 1 + (i % 3), ROLE.YETI))];
   for (const [n, crowd] of [[49, false], [60, false], [61, true], [50, true], [49, false]]) {
-    const { texts, ops } = frame(me, yetis(n));
-    assert.deepEqual([count(texts, /^p\d{3,4}$/), count(ops, RING), count(ops, PIP)], crowd ? [3, 1, n - 1] : [n, n, 0], `${n} on screen (3 within 70)`);
+    const { ops, rects } = frame(me, yetis(n));
+    assert.deepEqual([drewAll(rects, [...names(n), 'p9999']), count(ops, CHEV), count(ops, PIP)], crowd ? [3, 1, n - 1] : [n, n, 0], `${n} on screen (3 within 70)`);
+    assert.deepEqual(['wrap!', 'freeze!', 'topple!'].map((t) => drew(rects, t, 4, '#3ddc84') >= 0), [true, false, false], 'an Elf wraps');
   }
 });
 
@@ -96,10 +128,12 @@ test('draw: as a Yeti in a packed crowd only the nearest threat keeps the red ri
   const me = p(1, 5001, 5002, 0, ROLE.YETI), ents = [];
   for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4960 + (i % 20) * 4, 4960 + Math.floor(i / 20) * 4, 1 + (i % 3))); // all threats
   ents.push(p(900, 5006, 5005, 1, ROLE.QUEEN), p(901, 4970, 4960.5, 2, ROLE.QUEEN)); // prey: the nearest, and one at the back of a packed cell
-  const { texts, ops } = frame(me, ents);
+  const { texts, ops, rects, images } = frame(me, ents);
   assert.equal(count(ops, RED_RING), 1);
-  assert.equal(count(ops, RED_PIP), count(ops, SPRITE) - 4, 'a pip on every threat drawn (you and 2 Queens aside), none on a folded one');
-  assert.deepEqual([count(ops, RING), count(ops, PIP), count(ops, 'fill #ffd23f')], [1, 1, 2], 'Queen 901 in a packed cell: drawn, with a pip');
+  assert.equal(count(ops, RED), count(ops, SPRITE) - 3, 'a marker on every threat drawn (you and 2 Queens aside), none on a folded one');
+  const queens = keys(ROLE.QUEEN);
+  assert.deepEqual([count(ops, CHEV), count(ops, PIP), images.filter((c) => queens.has(c)).length], [1, 1, 2], 'Queen 901 in a packed cell: drawn, with a pip');
+  assert.ok(drew(rects, 'topple!', 4, '#3ddc84') >= 0, 'a Yeti topples');
   assert.ok(count(texts, /^\+\d+$/) > 10, 'threats fold');
   assert.ok(count(ops, SPRITE) < 100, `${count(ops, SPRITE)} sprites drawn`);
 });
@@ -108,16 +142,16 @@ test('draw: as a Queen in a packed Elf crowd, enemy Yetis at the back of packed 
   const me = p(1, 5001, 5002, 0, ROLE.QUEEN), ents = [];
   for (let i = 0; i < 400; i++) ents.push(p(100 + i, 4960 + (i % 20) * 4, 4960 + Math.floor(i / 20) * 4, 1 + (i % 3))); // no presents: not her prey
   for (let i = 0; i < 25; i++) ents.push(p(600 + i, 4962 + (i % 5) * 16, 4960.5 + Math.floor(i / 5) * 16, 1 + (i % 3), ROLE.YETI)); // threats
-  const { texts, ops } = frame(me, ents);
+  const { texts, ops, images } = frame(me, ents), yetis = keys(ROLE.YETI);
   assert.ok(count(texts, /^\+\d+$/) > 10, 'the Elves fold');
-  assert.deepEqual([count(ops, 'fill #f3f7fa'), count(ops, RED_RING), count(ops, RED_PIP)], [25, 1, 24]);
+  assert.deepEqual([images.filter((c) => yetis.has(c)).length, count(ops, RED_RING), count(ops, RED)], [25, 1, 25], 'every Yeti drawn, one ringed, the rest pip');
 });
 
 test('draw: only what is in front of you fades over you: a sprite, its prey mark (not a threat mark), and a badge on you', () => {
   const me = p(1, 5000, 5000, 0); // an Elf: prey (Yetis) in front, behind, to the side and far in front, a threat (a Queen) in front
   const ents = [p(10, 5000, 5006, 1, ROLE.YETI), p(11, 5002, 4994, 2, ROLE.YETI), p(12, 5003, 5010, 3, ROLE.QUEEN), p(13, 5024, 5006, 1, ROLE.YETI), p(14, 5000, 5036, 2, ROLE.YETI)]; // a Yeti is 1.6x as wide
   assert.equal(count(frame(me, ents).alphas, 0.35), 3, 'prey 10 and its mark, threat 12; not prey 13 off to the side or 14 far in front');
-  assert.deepEqual(frame(me, [{ ...p(15, 5000, 5006, 1, ROLE.QUEEN), out: true }]).alphas, [0.35, 0.35 * 0.6, 0.35, 1], 'a melted Queen over you');
+  assert.deepEqual(frame(me, [{ ...p(15, 5000, 5006, 1, ROLE.QUEEN), out: true }]).alphas, [0.35, 1], 'a melted Queen over you');
   const team = Array.from({ length: 12 }, (_, i) => p(20 + i, 4993 + (i % 6) * 2.5, 5009 + Math.floor(i / 6) * 3, 0)); // in your cell, behind you
   const back = Array.from({ length: 12 }, (_, i) => p(40 + i, 4993 + (i % 6) * 2.5, 4980 + Math.floor(i / 6) * 3, 0)); // a pile 30 behind you
   const { texts, alphas } = frame(p(1, 5004, 5014, 0), [...team, ...back]);
@@ -130,9 +164,9 @@ test("draw: Santa's ring is chasing red, green and lit bulbs on an ink band, no 
   const { ops } = g.rec, at = ops.findIndex((o) => o.startsWith('stroke #12202b'));
   assert.ok(at >= 0 && ops.slice(at + 1, at + 4).sort().join() === ['fill #2fa84f', 'fill #d7303f', 'fill #fff4b0'].join(), ops.join(' | '));
   assert.ok(!ops.some((o) => /e0a800|224,168,0/i.test(o)), 'no amber left on the ring');
-  const far = stubContext(); // off screen, not the goal: its faint arrow is ink like the ring's band
+  const far = pixelStub(); // off screen, not the goal: its faint arrow is ink like the ring's band
   draw(far, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 6000, y: 5000, r: 200 }, next: null, overlays: [], labels: { ring: { text: "Santa's ring: 10 s", k: 0, w: 0 } } });
-  assert.ok(far.rec.texts.includes("Santa's ring: 10 s") && far.rec.ops.includes('fill #12202b'), far.rec.ops.join(' | '));
+  assert.ok(drew(far.rec.rects, "Santa's ring: 10 s") >= 0 && far.rec.ops.includes('fill #12202b'), far.rec.ops.join(' | '));
   assert.ok(!far.rec.ops.some((o) => /e0a800/i.test(o)), 'no amber arrow');
 });
 
@@ -155,11 +189,13 @@ test('nearBox, popAlpha and plateText', () => {
 test('draw: no other name within NAME_GAP px of your label; YOU on a plate on top; your label is the first placed label', () => {
   const me = p(1, 5000, 5000, 0);
   let seen = null;
-  const g = stubContext();
+  const g = pixelStub();
   draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [p(10, 5005, 5003, 1), p(11, 5060, 5000, 2), p(12, 5000, 4990, 3)], drop: null, next: null, overlays: [(g, v) => { seen = v; }] });
-  const { texts, ops } = g.rec;
-  assert.deepEqual(['p10', 'p11', 'p12', 'p1'].map((t) => texts.includes(t)), [false, true, false, true], 'p11, 60 units off, is the only other name');
-  assert.ok(texts.at(-1) === 'YOU' && ops.slice(-2).join() === 'fill rgba(18,32,43,0.35),fill #12202b', 'YOU last, on its plate');
+  const { rects } = g.rec, at = ['p10', 'p11', 'p12', 'p1'].map((t) => drew(rects, t));
+  assert.deepEqual(at.map((i) => i >= 0), [false, true, false, true], 'p11, 60 units off, is the only other name');
+  const you = drew(rects, 'YOU', 4, '#fff');
+  assert.ok(you > Math.max(...at), 'YOU after every name');
+  assert.equal(rects[you - 1][4], TEAMS[0].color, 'on a plate in your colour');
   assert.ok(seen.you && seen.you.y0 < seen.you.y1);
   assert.deepEqual(seen.placed, [{ x: 960, y: seen.you.y1, w: seen.you.x1 - seen.you.x0, h: seen.you.y1 - seen.you.y0 }]);
 });
@@ -188,10 +224,11 @@ test('placeLabel: a triangle placed first pushes a label off it', () => {
 
 // One frame with arrows (labels from hud.js), returning its text and what it placed (your label, triangles, labels).
 const arrows = (o) => {
-  const g = stubContext(), me = p(1, 5000, 5000, 0);
+  const g = pixelStub(), me = p(1, 5000, 5000, 0);
   let placed = null;
   draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: null, next: null, overlays: [(g, v) => { placed = v.placed; }], ...o });
-  return { texts: g.rec.texts, placed };
+  const scale = Math.round((o.h ?? 1080) / 270), all = [...new Set(Object.values(o.labels ?? {}).filter(Boolean).map((l) => l.text))];
+  return { texts: [...g.rec.texts, ...all.filter((t) => drew(g.rec.rects, t, scale) >= 0)], placed }; // arrow labels are pixel text
 };
 const lab = (text) => ({ text, k: 0, w: 0 });
 
@@ -230,7 +267,7 @@ test('draw: at 1280x800 the goal label holds still through the pulse and clears 
     assert.equal(hi.y, lo.y, `${deg} deg: the label moves with the pulse`);
     const over = lo.x - lo.w / 2 < tx + hw && tx - hw < lo.x + lo.w / 2 && lo.y - lo.h < ty + hw && ty - hw < lo.y;
     assert.ok(!over, `${deg} deg: label ${JSON.stringify(lo)}, tip (${tx}, ${ty})`);
-    if (deg % 180 === 0) assert.ok(Math.abs(lo.y - ty) < 10, `${deg} deg: beside its arrow, not under it`);
+    if (deg % 180 === 0) assert.ok(Math.abs(lo.y - lo.h / 2 - ty) < 10, `${deg} deg: beside its arrow, not under it`);
   }
 });
 
@@ -292,4 +329,40 @@ test("draw: Santa's sleigh parks on the pad under the crowd and flies over it in
   };
   assert.deepEqual(order(30000), [true, true], 'parked: drawn before your ring and sprite');
   assert.deepEqual(order(1000), [true, false], 'lifting: drawn after you');
+});
+
+test('draw: each player is its cached sprite in the pose s.poses gives, and the out pose without one', () => {
+  const me = p(1, 5000, 5000, 0), q = p(2, 5050, 5000, 1, ROLE.QUEEN), frozen = { ...p(3, 4950, 5000, 2), out: true };
+  const poses = new Map([[2, { pose: 'walk1', facing: -1, bob: 0 }]]);
+  const { images } = frame(me, [q, frozen], poses);
+  assert.ok(images.includes(sprite(ROLE.QUEEN, 'walk1', 1, -1, mk)), 'the Queen walking left');
+  assert.ok(images.includes(sprite(ROLE.ELF, 'out', 2, 1, mk)), 'a frozen Elf in the ice block');
+  assert.ok(images.includes(sprite(ROLE.ELF, 'idle', 0, 1, mk)), 'you, idle with no pose');
+});
+
+test('draw: a threat in view gets a red diamond and a red ring at its feet, the ring pulsing', () => {
+  const me = p(1, 5000, 5000, 0), q = p(2, 5050, 5000, 1, ROLE.QUEEN);
+  const at = (time) => {
+    const g = pixelStub();
+    let r = null;
+    g.ellipse = (x, y, rx) => { r = rx; };
+    draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time, self: me, ents: [q], drop: null, next: null, overlays: [], makeCanvas: mk });
+    return { ops: g.rec.ops, r };
+  };
+  const a = at(1000), b = at(1250);
+  assert.deepEqual([count(a.ops, RED), count(a.ops, RED_RING)], [1, 1]);
+  assert.notEqual(a.r, b.r, 'the ring steps in and out');
+});
+
+test("draw: a marked player's name sits over its marker, not on it", () => {
+  const me = p(1, 5000, 5000, 0), ents = [p(2, 5100, 5000, 1, ROLE.YETI), p(3, 4900, 5000, 2, ROLE.QUEEN)]; // prey, then a threat
+  const g = pixelStub(), marks = [];
+  g.rect = (x, y) => marks.push([x, y, g.rec.ops.length]);
+  draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents, drop: null, next: null, overlays: [], makeCanvas: mk });
+  for (const [name, x] of [['p2', 960 + 100 * 3.2], ['p3', 960 - 100 * 3.2]]) {
+    const i = drew(g.rec.rects, name), n = ref.get(`${name}|4|#12202b`).length;
+    const bottom = Math.max(...g.rec.rects.slice(i, i + n).map(([, y, , h]) => y + h));
+    const top = Math.min(...marks.filter(([mx]) => Math.abs(mx - x) < 40).map(([, y]) => y));
+    assert.ok(i >= 0 && bottom <= top, `${name}: name bottom ${bottom}, marker top ${top}`);
+  }
 });

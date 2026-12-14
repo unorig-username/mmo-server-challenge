@@ -9,6 +9,7 @@ import { HotspotForecast } from './forecast.js';
 import { World, observe, isSnowman, matchHits, ROLE_WINDOW } from './world.js';
 import { draw, pxPerUnit } from './render.js';
 import { PixelScreen } from './pixel/screen.js';
+import { Animator } from './pixel/anim.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
@@ -37,6 +38,7 @@ const canvas = document.getElementById('game');
 const g = canvas.getContext('2d');
 const newCanvas = () => document.createElement('canvas');
 const screen = new PixelScreen(newCanvas); // the world in art pixels, scaled up by a whole number
+const anim = new Animator(); // every player's sprite pose, one step a frame
 const keys = new Set();
 const KEYMAP = { w: 'u', arrowup: 'u', s: 'd', arrowdown: 'd', a: 'l', arrowleft: 'l', d: 'r', arrowright: 'r' };
 const typing = (e) => !ctx.predictor || /^(INPUT|TEXTAREA)$/.test(e.target?.tagName) || e.ctrlKey || e.metaKey;
@@ -353,7 +355,7 @@ function dispatch(op, view) {
         const n = ctx.predictor.reconcile(m); // ticks the clock was behind; see predict.js
         lastTickAt = creditTicks(lastTickAt, n, performance.now()); localTick += n;
         const d = decodeFlags(m.flags, s.role); // a throw showing keeps the role and the present, as in world.js
-        Object.assign(s, { team: d.team, role: d.role, out: d.out, gift: d.throwing ? s.gift : d.gift, roof: m.layer === 1 });
+        Object.assign(s, { team: d.team, role: d.role, out: d.out, gift: d.throwing ? s.gift : d.gift, roof: m.layer === 1, throwing: d.throwing });
       }
       break;
     case 0xa5: // RESUME_TOKEN: in the join bundle, and again when a RESUME brought your team and merit back
@@ -428,10 +430,12 @@ function frame(now) {
   const pass = ctx.forecast && ctx.scores ? passAt(ctx.forecast, period) : null;
   const px = screen.size(canvas.width, canvas.height), S = px.S;
   top.length = 0;
+  const me = ctx.predictor ? { ...s, name: s.name } : null, ents = ctx.world.entities(renderTick);
+  for (const e of ents) e.throwing = decodeFlags(e.flags, e.role, e.roof).throwing;
+  const poses = anim.step(me ? [...ents, me] : ents, now);
   draw(screen.buf, {
     w: px.W, h: px.H, cam: [s.x + (Math.random() - 0.5) * shake, s.y + (Math.random() - 0.5) * shake], time: now, paint: paintCv,
-    self: ctx.predictor ? { ...s, name: s.name } : null,
-    ents: ctx.world.entities(renderTick), drop: ctx.drop, next, overlays: ctx.overlays, top,
+    self: me, ents, drop: ctx.drop, next, overlays: ctx.overlays, top, poses,
     lift: (HOTSPOT_EVERY - (renderTick % HOTSPOT_EVERY)) * TICK_MS, makeCanvas: newCanvas,
     ring: ctx.drop ? { share, label: hud.lift } : null,
     pass: pass && { ...pass, suits: ctx.scores.suits, refill: fmtClock(refillIn(renderTick)) }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
