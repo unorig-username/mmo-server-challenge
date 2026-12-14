@@ -21,6 +21,8 @@ pub struct RoundEnd {
     /// Ticks from each refill to the suits running out, in order; the first 5 cycles.
     pub cycles: [u32; 5],
     pub n_cycles: u8,
+    /// The round tick the shared Blizzard filled, if it did.
+    pub blizzard: Option<u32>,
 }
 
 pub const PATHS: [&str; 4] = ["snowdown", "stocking", "sleigh", "snowday"];
@@ -32,8 +34,8 @@ impl RoundEnd {
         let team = if self.team == 255 { "-".into() } else { self.team.to_string() };
         let cycles = if self.n_cycles == 0 { "-".into() } else { list(&self.cycles[..self.n_cycles as usize]) };
         format!(
-            "[round] n={} len={} path={} team={team} winner={} stocking={} target={} topples={}/{} vol={} picks={} melts={} suits_out={cycles}",
-            self.n, self.len, PATHS[self.path as usize], self.winner, list(&self.stocking), self.target, self.topples, self.yetis, list(&self.vol), self.picks, self.melts
+            "[round] n={} len={} path={} team={team} winner={} stocking={} target={} topples={}/{} vol={} picks={} melts={} suits_out={cycles} blizzard={}",
+            self.n, self.len, PATHS[self.path as usize], self.winner, list(&self.stocking), self.target, self.topples, self.yetis, list(&self.vol), self.picks, self.melts, self.blizzard.map_or("-".into(), |t| t.to_string())
         )
     }
 }
@@ -55,6 +57,8 @@ pub struct Tele {
     refilled: u32,
     /// Ticks from a refill until the suits ran out, kept until the next stamp.
     pub suits_empty_after: Option<u32>,
+    /// The round tick the shared Blizzard filled this round.
+    pub blizzard: Option<u32>,
     /// The last round end, until phase 2 prints it.
     pub ended: Option<RoundEnd>,
 }
@@ -93,7 +97,7 @@ impl Tele {
     /// Closes the round: the facts leave in `ended` and the per-round counters restart.
     pub fn end_round(&mut self, n: u32, len: u32, w: Option<Win>, stocking: [u32; TEAMS], target: u32) {
         let w = w.unwrap_or(Win { team: 255, path: 3, id: 0 });
-        self.ended = Some(RoundEnd { n, len, path: w.path, winner: w.id, team: w.team, stocking, target, topples: self.topples, yetis: self.n_yetis, vol: self.vol, picks: self.picks, melts: self.melts, cycles: self.cycles, n_cycles: self.n_cycles });
+        self.ended = Some(RoundEnd { n, len, path: w.path, winner: w.id, team: w.team, stocking, target, topples: self.topples, yetis: self.n_yetis, vol: self.vol, picks: self.picks, melts: self.melts, cycles: self.cycles, n_cycles: self.n_cycles, blizzard: self.blizzard });
         *self = Tele { ring: self.ring, refilled: self.refilled, suits_empty_after: self.suits_empty_after, ended: self.ended, ..Tele::default() };
     }
 

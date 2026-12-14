@@ -49,6 +49,26 @@ export function drawSpirits(g, v, list, now) {
   g.globalAlpha = 1;
 }
 
+// The shared Blizzard (SCORES event 10, once a round): a whiteout tint and flakes blown across the screen.
+export const BLIZZARD_MS = 6000, FLAKES = 160;
+// Its strength t ms after it starts: up in 0.5 s, held, faded out over the last 1.5 s.
+export const blizzardAlpha = (t) => (t < 0 || t > BLIZZARD_MS ? 0 : Math.min(1, t / 500, (BLIZZARD_MS - t) / 1500));
+// Over the screen (v: {w, h}) from `at` (ms); still (reduced motion): the tint only. Flakes sit on a fixed golden-ratio
+// spread and move with time, so nothing random is made per frame.
+export function drawBlizzard(g, v, at, now, still) {
+  const t = now - at, a = blizzardAlpha(t);
+  if (!a) return;
+  g.globalAlpha = 0.3 * a; g.fillStyle = '#fff'; g.fillRect(0, 0, v.w, v.h);
+  if (!still) {
+    g.globalAlpha = 0.85 * a;
+    for (let i = 0; i < FLAKES; i++) {
+      const s = (i * 0.618034) % 1, r = 1.5 + (i % 4);
+      g.fillRect(((s * v.w + t * (0.5 + s)) % (v.w + 40)) - 20, ((i / FLAKES) * v.h + t * 0.12 * (1 + (i % 3))) % v.h, 3 * r, r);
+    }
+  }
+  g.globalAlpha = 1;
+}
+
 // Who took the present a carrier of `team` lost at (x, y): the nearest of qs (World entities, by their last sample, or
 // {x, y} like you) that is that team's Queen, not out, within reach. Null when none is: it melted. A far Queen's last
 // sample can be 3 ticks (15 units) old.

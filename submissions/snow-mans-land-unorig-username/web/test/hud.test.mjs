@@ -20,6 +20,7 @@ test('eventText: topple, sleigh, win and big throws', () => {
   assert.equal(eventText({ id: 0, kind: 9, team: 3, x: 3, y: 0 }, names), 'The Frostbites win by Snow Day!');
   assert.equal(eventText({ id: 9, kind: 6, team: 2, x: 0, y: 0 }, names), 'Someone (Yellow Snow) triggered SNOWMAGEDDON!');
   assert.equal(eventText({ id: 7, kind: 5, team: 1, x: 0, y: 0 }, names), 'Kai (Evergreens) triggered AVALANCHE!');
+  assert.equal(eventText({ id: 2, kind: 10, team: 0, x: 170, y: 166 }, names), 'BLIZZARD! Everyone made it snow: 170 presents and topples');
 });
 
 test('winBanner: the win byte first, else the unique Snow Day leader of the last frozen SCORES', () => {
@@ -809,4 +810,14 @@ test('isVolunteer: the SCORES bit, or a Queen whose C went after the latest SCOR
   assert.equal(isVolunteer(false, ROLE.QUEEN, 700, 700), false, 'that SCORES came after the C: it is the truth');
   assert.equal(isVolunteer(false, ROLE.ELF, 710, 700), false, 'C sent, not crowned yet');
   assert.equal(isVolunteer(false, ROLE.QUEEN, -Infinity, 700), false, 'a conscript');
+});
+
+test('scoreBeats: the shared Blizzard is a beat for everyone, rarer than a match point; the ticker always keeps it', () => {
+  const a = new Announcer(), B = { id: 1, kind: 10, team: 0, x: 170, y: 166 };
+  scoreBeats(a, full(700), T3, names);
+  assert.deepEqual(scoreBeats(a, full(740, { events: [B, TOPPLE] }), T3, names)[0], { kind: 'blizzard', color: '#12202b', lines: ['BLIZZARD!', 'Everyone made it snow: 170 presents and topples from every team'] });
+  a.push([beat('match'), beat('blizzard')], 0);
+  a.push([beat('final')], 0);
+  assert.deepEqual(a.q.map((q) => q.kind), ['final', 'blizzard']);
+  assert.ok(tickerKeeps(B, 99, new Set()));
 });

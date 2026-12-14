@@ -38,10 +38,13 @@ test('audio: every voice goes through one master gain; a crowd\'s throws are cap
   made.length = 0;
   sound('freeze'); sting('lead');
   assert.ok(made.length > 0, 'hits and stings are never capped');
+  made.length = 0;
+  sting('blizzard');
+  assert.equal(made.length, 4 * 2 + 3, 'the blizzard sting: 4 chimes and one gust');
   assert.equal(mute(), true);
   assert.equal(master.gain.value, 0);
   made.length = 0;
-  sound('topple'); sting('win'); jingle(880, 1, true); sound('throw', 1, true);
+  sound('topple'); sting('win'); sting('blizzard'); jingle(880, 1, true); sound('throw', 1, true);
   assert.equal(made.length, 0, 'muted: no nodes at all');
   assert.equal(mute(), false);
   assert.ok(master.gain.value > 0);
