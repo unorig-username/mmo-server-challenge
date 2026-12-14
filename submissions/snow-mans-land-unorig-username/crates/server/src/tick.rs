@@ -437,8 +437,9 @@ impl Game {
         self.land_throws(tick);
         self.deliver(tick);
         // the shared Blizzard: this tick's deliveries and topples are in; the meter restarts with the round
-        // not in a truce: leavers there would shrink the target onto a frozen meter and carry the event past the wipe
-        if let Some(n) = (!self.round.in_truce(tick)).then(|| self.royal.blizzard(self.live)).flatten() {
+        // not later in a truce (its first tick is fine: a winning delivery may fill the meter): leavers there would
+        // shrink the target onto a frozen meter and carry the event past the wipe
+        if let Some(n) = (!self.round.in_truce(tick.saturating_sub(1))).then(|| self.royal.blizzard(self.live)).flatten() {
             let sat = |v: u32| v.min(u16::MAX as u32) as u16;
             self.tele.blizzard = Some(tick - self.round.start);
             self.push_royal(tick, Event { id: self.round.n, kind: BLIZZARD, team: 0, x: sat(n), y: sat(blizzard_target(self.live)) });
@@ -2077,7 +2078,7 @@ mod tests {
         // a full meter in a truce never fires (leavers shrinking the target there must not set it off)
         g.advance(12600);
         g.royal.crowns[3] = 10;
-        run(&mut g, 18400..18401);
+        run(&mut g, 18401..18402); // past the truce's first tick
         assert!(!g.royal.blizzard && g.royal_events.iter().all(|e| e.1.id != 3 || e.1.kind != BLIZZARD), "no Blizzard in a truce");
     }
 
