@@ -8,9 +8,10 @@ import { TEAMS } from '../js/ui.js';
 import { sprite } from '../js/pixel/sprites.js';
 import { drawText, measure } from '../js/pixel/font.js';
 
-// A stub that also records fillRect as [x, y, w, h, fillStyle] in rec.rects and each drawImage's image in rec.images.
-const pixelStub = () => {
-  const g = stubContext();
+// A stub that also records fillRect as [x, y, w, h, fillStyle] in rec.rects and each drawImage's image in rec.images;
+// pixel: pixel text also goes in rec.texts (the '+N' badges are pixel text).
+const pixelStub = (pixel = false) => {
+  const g = stubContext(true, pixel);
   g.rec.rects = []; g.rec.images = [];
   g.fillRect = (x, y, w, h) => g.rec.rects.push([x, y, w, h, g.fillStyle]);
   g.drawImage = (c) => g.rec.images.push(c);
@@ -83,7 +84,7 @@ test('fold: CAP or fewer per cell, world-aligned cells and sprites off the grid 
 
 const p = (id, x, y, team, role = ROLE.ELF) => ({ id, name: `p${id}`, team, role, out: false, x, y, flashAt: -Infinity });
 const frame = (me, ents, poses) => {
-  const g = pixelStub();
+  const g = pixelStub(true);
   draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents, drop: null, next: null, overlays: [], makeCanvas: mk, poses });
   assert.equal(g.globalAlpha, 1);
   return g.rec;
@@ -247,8 +248,9 @@ test("draw: one arrow per place: a faint arrow within 300 units of the goal's ta
 
 test('draw: the Yeti Pass label says when an empty pass refills', () => {
   const pass = (suits) => ({ x: 5000, y: 5050, suits, refill: '0:12', from: null, to: { x: 6000, y: 5000 } });
-  assert.equal(count(arrows({ pass: pass(0) }).texts, 'Yeti Pass: 0 suits · refills 0:12'), 1);
-  assert.equal(count(arrows({ pass: pass(1) }).texts, 'Yeti Pass: 1 suit'), 1, 'suits left: no refill clock');
+  const at = (suits, text) => { const g = pixelStub(), me = p(1, 5000, 5000, 0); draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: null, next: null, overlays: [], pass: pass(suits) }); return drew(g.rec.rects, text, 4, '#4a2a8a'); };
+  assert.ok(at(0, 'Yeti Pass: 0 suits · refills 0:12') >= 0, 'pixel text at one art pixel');
+  assert.ok(at(1, 'Yeti Pass: 1 suit') >= 0 && at(1, 'Yeti Pass: 1 suit · refills 0:12') < 0, 'suits left: no refill clock');
 });
 
 test('draw: an arrow label sits clear of its own triangle, whichever way it points', () => {
@@ -262,7 +264,7 @@ test('draw: an arrow label sits clear of its own triangle, whichever way it poin
 });
 
 test('draw: at 1280x800 the goal label holds still through the pulse and clears its triangle at the peak', () => {
-  const rad = 800 * 0.42, hw = 16 * 1.76; // the arrow circle; the goal triangle at the pulse's peak (time 1500)
+  const rad = 800 * 0.42, hw = 16 * 1.76 * (800 / 1080); // the arrow circle; the goal triangle at the pulse's peak (time 1500), sized by h
   for (let deg = 0; deg < 360; deg += 2) {
     const dx = Math.cos((deg * Math.PI) / 180), dy = Math.sin((deg * Math.PI) / 180), tx = 640 + dx * rad, ty = 400 + dy * rad;
     const [lo, hi] = [1000, 1500].map((time) => arrows({ w: 1280, h: 800, time, drop: { x: 5000 + 1000 * dx, y: 5000 + 1000 * dy, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 88 s (lands again 0:08)") } }).placed.at(-1));
@@ -332,7 +334,7 @@ test("draw: Santa's sleigh parks on the pad under the crowd and flies over it in
     g.fillRect = () => { if (g.fillStyle === '#ffd447') g.rec.ops.push('harness'); }; // the sleigh's harness
     draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000, y: 5000, r: 200 }, next: null, overlays: [], lift });
     const ops = g.rec.ops;
-    return [ops.includes('harness'), ops.indexOf('harness') < ops.indexOf('stroke #fff 5')];
+    return [ops.includes('harness'), ops.indexOf('harness') < ops.indexOf('stroke #fff 4')];
   };
   assert.deepEqual(order(30000), [true, true], 'parked: drawn before your ring and sprite');
   assert.deepEqual(order(1000), [true, false], 'lifting: drawn after you');
@@ -419,5 +421,29 @@ test('draw: an arrow label never stacks off screen', () => {
     const { placed } = arrows({ w: 427, h: 267, drop: { x: 6000, y: 5000 + 1000 * dy, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 91 s (lands again 0:15)") }, avoid: margin });
     const l = placed.at(-1);
     assert.ok(l.y <= 267 && l.y - l.h >= 0, `${dy}: ${JSON.stringify(l)}`);
+  }
+});
+
+test('draw: in the 427x267 pixel buffer, the ring at your feet, the Yeti Pass label, the +N badges and the name gap are art-pixel sized', () => {
+  const me = p(1, 5000, 5000, 0), at = (o) => { const g = pixelStub(true); draw(g, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: null, next: null, overlays: [], makeCanvas: mk, ...o }); return g.rec; };
+  const ring = at({}).ops;
+  assert.ok(ring.includes('stroke #12202b 2') && ring.includes('stroke #fff 1'), `your ring: 2 art px of ink, 1 of white: ${ring.join(' | ')}`);
+  const pass = at({ pass: { x: 5000, y: 5050, suits: 1, from: null, to: { x: 6000, y: 5000 } } });
+  assert.ok(drew(pass.rects, 'Yeti Pass: 1 suit', 1, '#4a2a8a') >= 0, 'the pass label in the pixel font at one art pixel');
+  const pile = Array.from({ length: 12 }, (_, i) => p(40 + i, 4993 + (i % 6) * 2.5, 4930 + Math.floor(i / 6) * 3, 1)); // a pile 70 units behind you
+  const crowd = at({ ents: pile }), plates = crowd.rects.filter((r) => r[4] === '#12202b' && r[3] === 9);
+  assert.ok(crowd.texts.some((t) => /^\+\d+$/.test(t)) && plates.length === 1, `one badge, its plate 9 art px tall: ${JSON.stringify(plates)}`);
+  const named = at({ ents: [p(11, 5040, 5000, 2)] }); // 40 units off: about 32 buffer px, clear of the 12.5-unit gap
+  assert.ok(drew(named.rects, 'p11', 1) >= 0, 'a name 40 units from you shows');
+});
+
+test('draw: in the pixel buffer the goal arrow is scaled with h, and an upward one keeps its label off you', () => {
+  const tri = (pl) => pl.slice(2).find((q) => q.w === q.h && q.w < 30); // after your label and your sprite
+  const board = [{ x: 213, y: 100, w: 300, h: 75 }]; // a panel under the arrow: its label would step down past it and you
+  for (const [dx, dy, avoid] of [[0, -1], [0.3, -1], [-0.3, -1], [0, 1], [0, -1, board], [0.2, -1, board]]) {
+    const { placed } = arrows({ w: 427, h: 267, time: 1500, drop: { x: 5000 + 1000 * dx, y: 5000 + 1000 * dy, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 91 s (lands again 0:12)") }, avoid });
+    const t = tri(placed), l = placed.at(-1), you = placed[0];
+    assert.ok(t.w <= 2 * 16 * 1.76 * (267 / 1080) + 0.01, `the triangle box ${t.w} px`);
+    assert.ok(dy < 0 ? l.y <= you.y - you.h : l.y - l.h >= 133.5, `(${dx}, ${dy}): label ${JSON.stringify(l)}, you ${JSON.stringify(you)}`);
   }
 });

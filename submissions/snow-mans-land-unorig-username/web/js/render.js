@@ -23,7 +23,7 @@ export const CELL = 16, CAP = 3; // units, one Elf across: a cell with over CAP 
 const FADE = 0.35, PROP_FADE = 0.4, MARGIN = 40; // alpha of a sprite drawn over you; units past the screen edge still drawn (gift box, name)
 const CALM = 50; // a crowd (over CROWD on screen) lasts until under CALM, so a count near CROWD doesn't flicker names and pips
 const INK = '#12202b';
-export const NAME_GAP = 40; // px at 1080p: no other name comes this close to your label
+export const NAME_GAP = 40; // px at 1080p (scaled with h, so about 12.5 units at any size): no other name comes this close to your label
 
 // Text on a solid plate, so it reads on any crowd and paint (pop-ups, throw tiers, YOU, the ping wait): a rounded pill
 // in fill under a short ink shadow, with text in color, centred at x on baseline y, px tall (weight 800); edge: an
@@ -225,13 +225,14 @@ export function placeLabel(placed, x, y, w, lh, step) {
 
 // Arrow on a circle around the screen centre, pointing at (tx, ty) screen coordinates. lab: its label {text, k, w} from
 // hud.js, in pixel text, measured again only when its text or scale changes. goal: the one goal arrow (spec 14.9), 1.6x
-// in white with a 3-px ink edge, pulsing 1.0-1.1 at 1 Hz, its label edged in white; any other arrow is 0.7x at alpha 0.55. placed: this
+// in white with a 3-px ink edge, pulsing 1.0-1.1 at 1 Hz, its label edged in white; any other arrow is 0.7x at alpha 0.55. Sizes are px
+// at 1080p, scaled by h / 1080 (so in the pixel buffer, about 270 tall, a quarter of that). placed: this
 // frame's triangles and labels, so arrows pointing the same way stack their labels instead of overprinting, and no label
 // covers a triangle placed before it. avoid: the HUD's panels and the screen's edge margin (s.avoid); the triangle moves
 // out of them toward the centre.
 function arrow(g, w, h, tx, ty, color, lab, placed, goal, time, avoid) {
-  const cx = w / 2, cy = h / 2, dx = tx - cx, dy = ty - cy, d = Math.hypot(dx, dy) || 1, u = Math.max(0.8, h / 1080); // font scale as in hud.js
-  const box = 16 * (goal ? 1.76 : 0.7); // the triangle's half-size at the pulse's peak, so its label never moves with the pulse
+  const cx = w / 2, cy = h / 2, dx = tx - cx, dy = ty - cy, d = Math.hypot(dx, dy) || 1, q = h / 1080; // px per 1080p px
+  const box = 16 * (goal ? 1.76 : 0.7) * q; // the triangle's half-size at the pulse's peak, so its label never moves with the pulse
   const rad = Math.min(w, h) * 0.42;
   let x = cx + (dx / d) * rad, y = cy + (dy / d) * rad;
   for (let n = 0; n < 4; n++) { // out of each box it overlaps, by the shorter way toward the centre; it still points at its target
@@ -244,25 +245,27 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time, avoid) {
   const ts = Math.max(1, Math.round(h / 270)), lh = (GLYPH_H + 2) * ts; // the art's pixel size; the label's height with its edge
   g.save();
   g.globalAlpha = goal ? 1 : 0.55;
-  g.save(); g.translate(x, y); g.rotate(Math.atan2(dy, dx)); g.scale(sc, sc);
-  g.fillStyle = goal ? '#fff' : color; g.strokeStyle = goal ? '#12202b' : '#fff'; g.lineWidth = (goal ? 3 : 2) / sc;
+  g.save(); g.translate(x, y); g.rotate(Math.atan2(dy, dx)); g.scale(sc * q, sc * q);
+  g.fillStyle = goal ? '#fff' : color; g.strokeStyle = goal ? '#12202b' : '#fff'; g.lineWidth = Math.max(1, (goal ? 3 : 2) * q) / (sc * q); // at least one art pixel
   g.beginPath(); g.moveTo(16, 0); g.lineTo(-10, -11); g.lineTo(-10, 11); g.closePath(); g.fill(); g.stroke();
   g.restore();
   if (lab.k !== ts) { lab.k = ts; lab.w = measure(lab.text, ts); }
   // beside the triangle, inward, when it points sideways and the label ends short of your column; else over or under it,
   // held on screen (a wide label pushed inward along the arrow would cross the middle of the screen, where you are): a
   // sideways one away from the middle, stacking further away, an upward or downward one toward it
-  const gap = Math.max(30 * u, box + 2 * u), sideways = Math.abs(dy / d) < 0.5, side = sideways && gap + lab.w < Math.abs(x - cx) - 12 * ts;
+  const gap = Math.max(30 * q, box + 2 * q), sideways = Math.abs(dy / d) < 0.5, side = sideways && gap + lab.w < Math.abs(x - cx) - 12 * ts;
   const lx = Math.round(side ? x - Math.sign(dx) * (gap + lab.w / 2) : Math.min(w - lab.w / 2 - ts, Math.max(lab.w / 2 + ts, x)));
   const away = sideways && !side ? (dy < 0 ? -1 : 1) : 0; // -1: above it
   const my = side ? y : away ? y + away * (gap + lh / 2) : y - Math.sign(dy) * (gap + lh / 2), step = away ? away * (lh + ts) : (y > cy ? -1 : 1) * (lh + ts);
   placed.push({ x, y: y + box, w: 2 * box, h: 2 * box }); // the triangle
-  // centred on my, stacking by step; one that would stack off screen tries the other way, then the screen's middle column
+  // centred on my, stacking by step; one that would stack off screen, or an up or down arrow's that would stack past the
+  // middle row (down past you), tries the other way, then the screen's middle column
   let ly = 0, at = lx;
+  const crosses = (ly) => !sideways && (y < cy ? ly - lh > cy : ly < cy);
   for (const [x, st] of [[lx, step], [lx, -step], [Math.round(cx), step], [Math.round(cx), -step], [lx, 0]]) {
     ly = st ? placeLabel(placed, x, Math.round(my + lh / 2), lab.w, lh, st) : placed[placed.push({ x, y: Math.round(my + lh / 2), w: lab.w, h: lh }) - 1].y;
     at = x;
-    if (!st || (ly <= h && ly - lh >= 0)) break;
+    if (!st || (ly <= h && ly - lh >= 0 && !crosses(ly))) break;
     placed.pop();
   }
   drawText(g, lab.text, at, ly - lh + ts, { scale: ts, color: INK, outline: goal ? '#fff' : null, align: 'center' });
@@ -314,7 +317,7 @@ export const nextLabel = (drop, next) => (sameRoof(drop, next) ? 'Santa lands he
 //     goal: 'ring' | 'next' | 'queen' | null, labels: {ring, next, pass, queen} (arrow labels {text, k, w} or null),
 //     poses: Map id -> {pose, facing, bob} from the Animator (optional; else idle, or out, facing right)}
 export function draw(g, s) {
-  const { w, h } = s, k = PX_PER_UNIT * (h / 1080), [cx, cy] = s.cam, fu = Math.max(0.8, h / 1080); // fu: font scale as in hud.js
+  const { w, h } = s, k = PX_PER_UNIT * (h / 1080), [cx, cy] = s.cam;
   meRef = s.self;
   const sx = (x) => w / 2 + (x - cx) * k, sy = (y) => h / 2 + (y - cy) * k;
   const z = Math.max(1, Math.round(k / 0.8)); // px per art pixel: 1 in the pixel buffer (about 0.8 px per unit)
@@ -358,8 +361,8 @@ export function draw(g, s) {
     g.fillStyle = 'rgba(123,79,201,0.12)'; g.strokeStyle = PASS_COLOR; g.lineWidth = z;
     g.beginPath(); g.arc(X, Y, RULES.pass * k, 0, 7); g.fill(); g.stroke();
     drawGate(g, X, Y + u, z);
-    g.font = `700 ${Math.round(15 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#4a2a8a';
-    g.fillText(`Yeti Pass: ${p.suits} suit${p.suits === 1 ? '' : 's'}${p.suits === 0 ? ` · refills ${p.refill}` : ''}`, X, Y + 2 * u + 16 * fu);
+    drawText(g, `Yeti Pass: ${p.suits} suit${p.suits === 1 ? '' : 's'}${p.suits === 0 ? ` · refills ${p.refill}` : ''}`, Math.round(X), Math.round(Y + 2 * u + 2 * z),
+      { scale: z, color: '#4a2a8a', outline: '#fff', align: 'center' });
   }
 
   // players on screen in depth order, you among them. In a crowd: fewer names (namedIds), and pips for all but your
@@ -403,7 +406,7 @@ export function draw(g, s) {
     if (e === me) { // a white ring at your feet
       const X = sx(me.x), Y = sy(me.y), r = size(me) * k;
       g.beginPath(); g.ellipse(X, Y + r * 0.8, r * 1.6, r * 0.75, 0, 0, 7);
-      g.strokeStyle = '#12202b'; g.lineWidth = 9 * fu; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = 5 * fu; g.stroke();
+      g.strokeStyle = '#12202b'; g.lineWidth = 2 * z; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = z; g.stroke();
       youTop = tops[i] = person(g, X, Y, k, me, false, false, null, z, s.makeCanvas, poseOf(me));
       continue;
     }
@@ -413,14 +416,15 @@ export function draw(g, s) {
     if (over) g.globalAlpha = 1;
   }
   if (sleigh?.[2]) drawSleigh(g, sleigh[0], sleigh[1], s.time, sleigh[2], z);
-  if (f.nb) { // ink pills, over the crowd and under the marks
-    g.font = `700 ${Math.round(12 * fu)}px system-ui, sans-serif`; g.textAlign = 'center';
+  if (f.nb) { // ink plates with pixel text, over the crowd and under the marks
+    const bh = (GLYPH_H + 2) * z;
     for (let j = 0; j < f.nb; j++) {
-      const X = sx(f.bx[j]), Y = sy(f.by[j]), t = (plus[f.bn[j]] ??= `+${f.bn[j]}`), bw = (7 * t.length + 6) * fu;
+      const X = Math.round(sx(f.bx[j])), Y = Math.round(sy(f.by[j])), t = (plus[f.bn[j]] ??= `+${f.bn[j]}`), bw = measure(t, z) + 2 * z;
       const on = me && Math.abs(f.bx[j] - me.x) < 2 * size(me) && Math.abs(f.by[j] - me.y) < 2 * size(me); // on your body
       if (on) g.globalAlpha = FADE;
-      g.fillStyle = '#12202b'; g.fillRect(X - bw / 2, Y - 8 * fu, bw, 16 * fu);
-      g.fillStyle = '#fff'; g.fillText(t, X, Y + 4 * fu);
+      const top = Y - Math.floor(bh / 2);
+      g.fillStyle = INK; g.fillRect(X - Math.floor(bw / 2 - z) - z, top, bw, bh); // whole pixels, aligned as drawText centres
+      drawText(g, t, X, top + z, { scale: z, color: '#fff', align: 'center' });
       if (on) g.globalAlpha = 1;
     }
   }
@@ -444,7 +448,7 @@ export function draw(g, s) {
   }
   for (let j = 0; j < nameT.length; j++) {
     const hw = measure(nameT[j], z) / 2 + z;
-    if (!you || !nearBox(you, nameX[j] - hw, nameY[j] - fs - z, nameX[j] + hw, nameY[j] + z, NAME_GAP * fu)) drawText(g, nameT[j], nameX[j], nameY[j] - fs, name);
+    if (!you || !nearBox(you, nameX[j] - hw, nameY[j] - fs - z, nameX[j] + hw, nameY[j] + z, (NAME_GAP * k) / PX_PER_UNIT)) drawText(g, nameT[j], nameX[j], nameY[j] - fs, name);
   }
   if (me) {
     if (me.name) drawText(g, me.name, yx, ny - fs, name);
@@ -489,7 +493,7 @@ export function draw(g, s) {
   const shows = (p, kind) => s.goal === kind || !(gp && Math.hypot(p.x - gp.x, p.y - gp.y) <= 300);
   if (s.drop && lab.ring && far(s.drop, view) && shows(s.drop, 'ring')) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time, avoid);
   if (s.next) { // its arrow only when it is the goal
-    if (!far(s.next, view)) { g.font = `600 ${Math.round(14 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#4b6070'; g.fillText(nextLabel(s.drop, s.next), sx(s.next.x), sy(s.next.y)); }
+    if (!far(s.next, view)) drawText(g, nextLabel(s.drop, s.next), Math.round(sx(s.next.x)), Math.round(sy(s.next.y) - (GLYPH_H * z) / 2), { scale: z, color: '#4b6070', outline: '#fff', align: 'center' });
     else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time, avoid);
   }
   // the gate fades into the fog from FOG_NEAR, well inside the screen's half height
