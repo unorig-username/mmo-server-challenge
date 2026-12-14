@@ -6,8 +6,8 @@ import { titleScreen, TEAMS } from '../js/ui.js';
 function dom() {
   const doc = { createElement: (tag) => el(tag.toUpperCase()) };
   const el = (tagName) => ({
-    tagName, value: '', textContent: '', style: {}, children: [],
-    append(...c) { this.children.push(...c); }, setAttribute() {},
+    tagName, value: '', textContent: '', style: {}, children: [], attrs: {},
+    append(...c) { this.children.push(...c); }, setAttribute(k, v) { this.attrs[k] = v; },
     focus() { doc.activeElement = this; }, blur() { if (doc.activeElement === this) doc.activeElement = doc.body; },
   });
   doc.body = doc.activeElement = el('BODY');
@@ -29,23 +29,36 @@ test('title: Enter in the name field starts the game and leaves no input focused
   assert.equal(doc.activeElement, doc.body);
 });
 
-test('title: the Queen > Elf > Yeti > Queen strip, the move, throw and crown pills, and no team patterns', () => {
+test('title: the strip, the four ways and the keys are labelled for screen readers, and no team patterns', () => {
   const { root } = dom();
   titleScreen(root);
-  const strip = root.innerHTML.match(/<div class="strip"[^]*?<\/div>/)?.[0] ?? '';
-  assert.deepEqual([...strip.matchAll(/<b>(\w+)<\/b>/g)].map((m) => m[1]), ['Queen', 'Elf', 'Yeti', 'Queen']);
-  assert.equal((strip.match(/<svg/g) || []).length, 4, 'an icon for each');
-  assert.deepEqual([...root.innerHTML.matchAll(/class="pill">.*?(\w+)<\/span>/g)].map((m) => m[1]), ['move', 'throw', 'crown']);
+  assert.match(root.innerHTML, /class="strip"[^>]*aria-label="Queen freezes Elf, Elf wraps Yeti, Yeti topples Queen"/);
+  for (const w of ['Snowdown', 'Stuffed Stocking', 'Sleigh Ride', 'Snow Day']) assert.match(root.innerHTML, new RegExp(`aria-label="[^"]*${w}:`));
+  assert.match(root.innerHTML, /aria-label="[^"]*WASD[^"]*Space[^"]*C: crown[^"]*M: sound[^"]*1-4/);
   // The paint is flat colour: a team button shows its name and blurb, never a pattern the game doesn't draw.
   const blurbs = root.querySelector('.teams').children.map((b) => b.children[1].textContent);
   assert.deepEqual(blurbs, TEAMS.map((t) => t.blurb));
   assert.doesNotMatch(root.innerHTML + blurbs, /stripes|chevrons|dots|rings/);
 });
 
+test('title: picking a team presses its card only, and picking it again leaves it to the server', async () => {
+  const { root } = dom();
+  const pick = titleScreen(root, { team: 0 });
+  const cards = root.querySelector('.teams').children;
+  assert.deepEqual(cards.map((b) => b.attrs['aria-pressed']), ['true', 'false', 'false', 'false']);
+  cards[3].onclick();
+  assert.deepEqual(cards.map((b) => b.attrs['aria-pressed']), ['false', 'false', 'false', 'true']);
+  cards[3].onclick();
+  assert.deepEqual(cards.map((b) => b.attrs['aria-pressed']), ['false', 'false', 'false', 'false']);
+  root.querySelector('.play').onclick();
+  assert.deepEqual(await pick, { name: '', team: null });
+});
+
 test('title: the remembered name and team start filled in, and the shelf shows under Play', async () => {
   const { root } = dom();
   const pick = titleScreen(root, { name: 'Lee88', team: 2, shelf: '<div class="shelf">S</div>' });
   assert.match(root.innerHTML, /class="play">Play<\/button><div class="shelf">S<\/div>/);
+  assert.equal(root.querySelector('#nm').value, 'Lee88');
   root.querySelector('#nm').onkeydown({ key: 'Enter' });
   assert.deepEqual(await pick, { name: 'Lee88', team: 2 });
 });

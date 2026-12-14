@@ -49,6 +49,17 @@ export function measure(text, scale = 1) {
   return n ? (w + n - 1) * scale : 0;
 }
 
+// text broken at spaces into lines no wider than maxW px at scale 1 (a single word wider than that stays whole)
+export function wrap(text, maxW) {
+  const lines = [];
+  for (const word of text.split(' ')) {
+    const last = lines.length - 1;
+    if (last >= 0 && measure(`${lines[last]} ${word}`) <= maxW) lines[last] += ` ${word}`;
+    else lines.push(word);
+  }
+  return lines;
+}
+
 function pass(g, text, x, y, s, color) {
   g.fillStyle = color;
   for (const ch of text) {

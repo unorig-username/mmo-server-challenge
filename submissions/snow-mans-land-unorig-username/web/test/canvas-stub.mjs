@@ -5,7 +5,7 @@
 export function stubContext(ops = true, pixel = false) {
   const props = {}, rec = { texts: [], at: [], alphas: [], ops: [] };
   const fns = {
-    createRadialGradient: () => ({ addColorStop() {} }), measureText: (t) => ({ width: 7 * t.length }), fillText: (t) => rec.texts.push(t),
+    createRadialGradient: () => ({ addColorStop() {} }), createLinearGradient: () => ({ addColorStop() {} }), measureText: (t) => ({ width: 7 * t.length }), fillText: (t) => rec.texts.push(t),
   };
   if (ops) Object.assign(fns, { fill: () => rec.ops.push(`fill ${props.fillStyle}`), stroke: () => rec.ops.push(`stroke ${props.strokeStyle} ${props.lineWidth}`),
     fillText: (t, x, y) => { rec.texts.push(t); rec.at.push([x, y, props.font, props.fillStyle]); } });

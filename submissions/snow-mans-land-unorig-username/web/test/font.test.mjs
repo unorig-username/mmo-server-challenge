@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GLYPH_H, measure, drawText } from '../js/pixel/font.js';
+import { GLYPH_H, measure, drawText, wrap } from '../js/pixel/font.js';
 import { shade, teamRamp, INK, SNOW } from '../js/pixel/palette.js';
 import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
@@ -83,4 +83,12 @@ test('palette: shade, team ramps, ink and snow', () => {
   rgb(t.light).forEach((c, i) => assert.ok(c > rgb(t.base)[i]));
   assert.equal(INK, '#12202b');
   assert.deepEqual(SNOW, ['#f4f8fb', '#e2ebf2', '#c8d6e2']);
+});
+
+test('wrap breaks at spaces so every line fits, and keeps a word too long for any line whole', () => {
+  const lines = wrap('Carry presents from Santa\'s ring to your Queen.', 60);
+  assert.ok(lines.length > 1);
+  for (const l of lines) assert.ok(measure(l) <= 60, l);
+  assert.equal(lines.join(' '), 'Carry presents from Santa\'s ring to your Queen.');
+  assert.deepEqual(wrap('SUPERCALIFRAGILISTIC', 30), ['SUPERCALIFRAGILISTIC']);
 });
