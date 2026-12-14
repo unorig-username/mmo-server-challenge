@@ -29,6 +29,13 @@ export function load(store) {
   st.roundKey = s.roundKey ?? null; st.endKey = s.endKey ?? null;
   return st;
 }
+// Another tab's saves into this one before an update, so the last tab to save keeps both tabs' globes.
+// shortcut: counts take the larger side, so two tabs counting at once undercount; fine for a cosmetic shelf.
+export function merge(st, disk) {
+  for (const id in disk.got) st.got[id] = 1;
+  for (const k of ['topples', 'delivered', 'wins', 'mvps', 'rounds', 'best']) st[k] = Math.max(st[k], disk[k]);
+  return st;
+}
 export function save(store, st) { try { store?.setItem(KEY, JSON.stringify(st)); } catch { /* full or blocked: keep nothing */ } }
 
 // One event into the shelf: {kind: 'topple' | 'suit'}, {kind: 'deliver', round} or {kind: 'end', round, rank, points,
@@ -52,6 +59,7 @@ export function earn(st, ev) {
 // The round's end from a SCORES m in its truce (scores are frozen there), else null. h: the Hud {start, end, win}.
 export function roundEnd(m, h, team) {
   if (m.tick < h.start || !clock(m.tick, h.end).truce) return null;
+  if (h.start === 0 || clock(h.joinTick ?? -Infinity, h.end).truce) return null; // the warm-up, or joined in the truce: not a round played
   const w = winBanner(m.win ?? h.win, m);
   return { kind: 'end', round: h.start, rank: m.rank, points: m.points, path: w && w.team === team ? w.path : null };
 }

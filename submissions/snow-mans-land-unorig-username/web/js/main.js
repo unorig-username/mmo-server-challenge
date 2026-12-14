@@ -18,7 +18,7 @@ import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange, refillIn } fro
 import { Reconnect } from './reconnect.js';
 import { pingKind, addPing, drawPings, pingReady, WAIT_MS } from './pings.js';
 import { plateText, popAlpha } from './render.js';
-import { load, save, earn, roundEnd, shelfHtml, browserStore, stampName } from './stamps.js';
+import { load, save, merge, earn, roundEnd, shelfHtml, browserStore, stampName } from './stamps.js';
 
 const TICK_MS = 50, HOTSPOT_EVERY = 1200, DIRS = 64, MAX_CATCHUP = 200;
 const AHEAD = RULES.effect - 1; // a throw without the mouse lands this far along your last heading: AIM rounds to whole units, and 80 on a diagonal rounds to 80.6, out of hit range
@@ -73,6 +73,7 @@ const toppled = (tick, team) => { if (tick - toppleAt[team & 3] >= RULES.melt) {
 const store = browserStore(), shelf = load(store);
 function stamp(ev) {
   if (!ev) return;
+  merge(shelf, load(store));
   const got = earn(shelf, ev);
   save(store, shelf);
   for (const id of got) { hud.popup(`NEW snow globe: ${stampName(id)}`, performance.now()); jingle(1046.5, 1, true); }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { STAMPS, fresh, load, save, earn, roundEnd, shelfHtml, browserStore } from '../js/stamps.js';
+import { STAMPS, fresh, load, save, merge, earn, roundEnd, shelfHtml, browserStore } from '../js/stamps.js';
 
 const mem = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; };
 const S = { territory: [0, 0, 0, 0], win: null, rank: 0, points: 0 };
@@ -69,4 +69,18 @@ test('shelf: one globe per stamp, earned ones marked, totals line', () => {
   assert.equal((html.match(/class="globe got"/g) || []).length, 1);
   assert.match(html, /1\/9 snow globes/);
   assert.match(html, /1 topple\b/);
+});
+
+test('roundEnd skips the warm-up and a join in the truce', () => {
+  const S = { tick: 6420, rank: 1, points: 50, win: { team: 1, path: 0 } };
+  assert.equal(roundEnd({ ...S, tick: 450 }, { start: 0, end: 600, win: null, joinTick: -Infinity }, 1), null, 'the warm-up');
+  assert.equal(roundEnd(S, { start: 600, end: 6600, win: null, joinTick: 6450 }, 1), null, 'joined in the truce');
+  assert.notEqual(roundEnd(S, { start: 600, end: 6600, win: null, joinTick: 6300 }, 1), null, 'joined before the truce');
+});
+
+test('merge keeps another tab\'s globes and larger counts', () => {
+  const a = fresh(), b = fresh();
+  earn(a, { kind: 'topple' }); earn(b, { kind: 'suit' }); b.delivered = 4;
+  merge(a, b);
+  assert.deepEqual([a.got.topple, a.got.suit, a.topples, a.delivered], [1, 1, 1, 4]);
 });
