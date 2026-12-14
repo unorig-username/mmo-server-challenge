@@ -186,7 +186,7 @@ test('nearBox, popAlpha and plateText', () => {
   assert.deepEqual([g.rec.ops, g.rec.texts], [['fill rgba(18,32,43,0.35)', 'fill #12202b', 'stroke #b 2.5'], ['Boulder!']], 'shadow, plate, edge, then the text');
 });
 
-test('draw: no other name within NAME_GAP px of your label; YOU on a plate on top; your label is the first placed label', () => {
+test('draw: no other name within NAME_GAP px of your label; YOU on a plate on top; your label is the first placed label, then your sprite', () => {
   const me = p(1, 5000, 5000, 0);
   let seen = null;
   const g = pixelStub();
@@ -197,7 +197,9 @@ test('draw: no other name within NAME_GAP px of your label; YOU on a plate on to
   assert.ok(you > Math.max(...at), 'YOU after every name');
   assert.equal(rects[you - 1][4], TEAMS[0].color, 'on a plate in your colour');
   assert.ok(seen.you && seen.you.y0 < seen.you.y1);
-  assert.deepEqual(seen.placed, [{ x: 960, y: seen.you.y1, w: seen.you.x1 - seen.you.x0, h: seen.you.y1 - seen.you.y0 }]);
+  assert.deepEqual(seen.placed[0], { x: 960, y: seen.you.y1, w: seen.you.x1 - seen.you.x0, h: seen.you.y1 - seen.you.y0 });
+  const body = seen.placed[1]; // then your label down to your feet, so no world label lands on your sprite
+  assert.ok(seen.placed.length === 2 && body.x === 960 && body.y > seen.you.y1 && body.y - body.h === seen.you.y0, JSON.stringify(seen.placed));
 });
 
 test("draw: a Queen's own carriers never fold and glow in her colour, enemy carriers' boxes dim; a carrier's own Queen gets a heavy ring", () => {

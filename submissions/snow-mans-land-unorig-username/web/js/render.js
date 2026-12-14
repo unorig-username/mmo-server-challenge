@@ -269,13 +269,13 @@ export const ringPct = (share, t) => { const sum = share.reduce((a, b) => a + b,
 // pixels (ts px each): above the drop ring (X, Y, Rp in px) while the ring's top is on screen, else at the top centre,
 // then moved down clear of placed (the HUD's panels, the TV edge and the labels so far). team: yours, whose share shows
 // right of the bar in your colour, or null.
-function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed, body) {
+function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed) {
   const lab = ring.label, lh = (GLYPH_H + 2) * ts, bw = 60 * ts, bh = 3 * ts, bk = lh + 2 * ts + bh, top = Y - Rp;
   if (lab.k !== ts) { lab.k = ts; lab.w = measure(lab.text, ts); }
   const pct = team == null ? '' : `${ringPct(ring.share, team & 3)}%`, pw = pct ? measure(pct, ts) + 3 * ts : 0;
   const lw = Math.max(lab.w, bw + 2 * pw) + 2 * ts, wide = placed.filter((p) => p.w >= w / 2); // wide: the edge margins
   let lx = Math.round(Math.min(w * 0.75, Math.max(w * 0.25, X))), by = Math.round(top - 2 * ts);
-  const on = by - bk >= 0 && top < h && X > 0 && X < w && !hits(body ? [...placed, body] : placed, lx, by, lw, bk); // room for it over the ring's top, clear of you (label and sprite) and the panels
+  const on = by - bk >= 0 && top < h && X > 0 && X < w && !hits(placed, lx, by, lw, bk); // room for it over the ring's top, clear of you (label and sprite) and the panels
   if (!on) { // the top centre, else the bottom centre: in the gap between the side panels there, else down from the top
     lx = Math.round(w / 2);
     const t0 = Math.max(0, ...wide.filter((p) => p.y - p.h <= 0).map((p) => p.y)) + bk + ts, b0 = Math.min(h, ...wide.filter((p) => p.y >= h).map((p) => p.y - p.h)) - ts;
@@ -287,9 +287,7 @@ function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed, body) {
       if (r - l >= lw && !hits(placed, x, y, lw, bk)) { lx = x; by = y; break; }
     }
   }
-  const list = body ? [...placed, body] : placed; // stepping down, it passes your sprite too
-  by = placeLabel(list, lx, by, lw, bk, ts);
-  if (list !== placed) placed.push(list.at(-1));
+  by = placeLabel(placed, lx, by, lw, bk, ts);
   drawText(g, lab.text, lx, by - bk + ts, { scale: ts, color: INK, outline: '#fff', align: 'center' });
   const bx = lx - bw / 2, y = by - bh, sum = ring.share.reduce((a, b) => a + b, 0);
   g.fillStyle = INK; g.fillRect(bx - ts, y - ts, bw + 2 * ts, bh + 2 * ts);
@@ -461,7 +459,9 @@ export function draw(g, s) {
   // markers on top of the fog: Queen halos out to the fog's edge, arrows to what is off screen, the ring countdown
   // your label first in this frame's placed labels, so arrow and ping labels keep clear of it
   let avoid = s.avoid || [];
-  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }, ...avoid] : [...avoid];
+  // your label first, then your label down to your feet (no world label lands on your sprite), then s.avoid
+  const feet = you && Math.round(sy(me.y)) + 2 * z;
+  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }, { x: yx, y: feet, w: you.x1 - you.x0, h: feet - you.y0 }, ...avoid] : [...avoid];
   const px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = Math.floor(s.time / 250) % 2; // a stepped pulse, as pixel art blinks
   for (const e of order) {
     if (e.role !== ROLE.QUEEN || e.out || Math.hypot(e.x - px, e.y - py) > FOG_FAR) continue;
@@ -475,7 +475,7 @@ export function draw(g, s) {
     g.beginPath(); g.arc(X, Y, Math.round(R * k * (1.8 + 0.35 * pulse)), 0, 7); g.stroke();
   }
   // the lift-off label first, and the arrows keep clear of it
-  if (s.drop && s.ring?.label) { ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, Math.max(1, Math.round(h / 270)), s.ring, s.self?.team, placed, you && { x: yx, y: Math.round(sy(me.y)) + 2 * z, w: you.x1 - you.x0, h: Math.round(sy(me.y)) + 2 * z - you.y0 }); avoid = [...avoid, placed.at(-1)]; }
+  if (s.drop && s.ring?.label) { ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, Math.max(1, Math.round(h / 270)), s.ring, s.self?.team, placed); avoid = [...avoid, placed.at(-1)]; }
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
   // one arrow per place: a faint arrow whose target is within 300 units of the goal arrow's is left out
   const gp = s.goal === 'queen' ? s.queen : s.goal === 'next' ? s.next : s.goal === 'ring' ? s.drop : null;
