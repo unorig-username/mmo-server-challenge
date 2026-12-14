@@ -900,3 +900,14 @@ test('scoreBeats: the shared Blizzard is a beat for everyone, rarer than a match
   assert.deepEqual(a.q.map((q) => q.kind), ['final', 'blizzard']);
   assert.ok(tickerKeeps(B, 99, new Set()));
 });
+
+test('Hud.draw: an inset (the TV frame) moves every corner panel in by that much', () => {
+  const edges = (inset) => {
+    const h = new Hud(names), g = pixelStub();
+    h.draw(g, { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y, inset }, { tick: 2000, time: 0, paint: null, self: { x: 25, y: 500, team: 0 }, next: null }); // self: the role card, bottom left
+    const r = g.rec.rects;
+    return [Math.min(...r.map((a) => a[0])), Math.min(...r.map((a) => a[1])), Math.max(...r.map((a) => a[0] + a[2])), Math.max(...r.map((a) => a[1] + a[3]))];
+  };
+  const [x0, y0, x1, y1] = edges(0), [X0, Y0, X1, Y1] = edges(44);
+  assert.deepEqual([X0 - x0, Y0 - y0, x1 - X1, y1 - Y1], [44, 44, 44, 44]);
+});

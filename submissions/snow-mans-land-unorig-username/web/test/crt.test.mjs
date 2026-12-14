@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PRESETS, Crt, degrade, drawBezel } from '../js/pixel/crt.js';
+import { PRESETS, Crt, degrade, drawBezel, frameInset } from '../js/pixel/crt.js';
 
 // a context that records every method call by name, and a makeCanvas that counts the canvases it makes
 const recorder = (ops) => {
@@ -66,4 +66,9 @@ test('drawBezel fills one ring around the window', () => {
   const ops = [], g = recorder(ops);
   drawBezel(g, 1280, 800);
   assert.ok(ops.includes('fill'));
+});
+
+test('frameInset clears the bezel plus a 3% curve allowance', () => {
+  assert.equal(frameInset(800), 20 + 24);
+  assert.equal(frameInset(1600), 40 + 48);
 });

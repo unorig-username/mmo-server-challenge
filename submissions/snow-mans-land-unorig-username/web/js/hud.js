@@ -467,7 +467,7 @@ export class Hud {
       else if (r === ROLE.QUEEN) { p(INK, 0, 1, 9, 6); p(INK, 0, -1, 3, 3); p(INK, 3, -2, 3, 3); p(INK, 6, -1, 3, 3); p(GOLD, 1, 2, 7, 4); p(GOLD, 1, 0, 1, 2); p(GOLD, 4, -1, 1, 3); p(GOLD, 7, 0, 1, 2); p(RED, 4, 3); }
       else { p(INK, 2, 0, 5, 6); p(INK, 5, -2, 4, 3); p(INK, 0, 4, 9, 4); p(HAT, 3, 1, 3, 4); p(HAT, 6, -1, 2, 2); p('#fff', 1, 5, 7, 2); p(GOLD, 8, -2); }
     };
-    const m = Math.round(16 * u), X = (n) => m + n * q;
+    const m = Math.round(16 * u) + (v.inset || 0), X = (n) => m + n * q; // inset: clear of the TV frame when it is on
     // team panel, top left: per team a colour chip, territory %, the stocking bar, crown and load pips, WON / MATCH POINT
     // tags beside it; the Snow Day clock under the rows
     const mp = matchPoint(s, this.targets), cr = this.targets.crowns || 0, ld = this.targets.loads || 0, CX = 118, LX = CX + 6 * cr + 3, PW = LX + Math.max(6 * ld + 2, 37);

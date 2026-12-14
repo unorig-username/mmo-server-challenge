@@ -11,7 +11,7 @@ import { draw, pxPerUnit } from './render.js';
 import { PixelScreen } from './pixel/screen.js';
 import { Animator } from './pixel/anim.js';
 import { Fx } from './pixel/fx.js';
-import { Crt, PRESETS, degrade, drawBezel } from './pixel/crt.js';
+import { Crt, PRESETS, degrade, drawBezel, frameInset } from './pixel/crt.js';
 import { loadSettings, saveSettings, menuRows, pickRow, drawMenu } from './pixel/settings.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
@@ -492,7 +492,7 @@ function frame(now) {
   screen.present(g, canvas.width, canvas.height);
   for (const fn of top) fn(g, S); // shortcut: the ring's lift-off label is drawn at full resolution until it gets the pixel font
   const b = bufView, you = b.you && { x0: b.you.x0 * S, y0: b.you.y0 * S, x1: b.you.x1 * S, y1: b.you.y1 * S };
-  drawTop(g, { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you });
+  drawTop(g, { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you, inset: pic.frame ? frameInset(canvas.height) : 0 });
   const dt = lastFrameAt ? now - lastFrameAt : 0, p = PRESETS[pic.preset];
   lastFrameAt = now;
   if (dt > 0 && dt < 250) fps += (1000 / dt - fps) * 0.1;

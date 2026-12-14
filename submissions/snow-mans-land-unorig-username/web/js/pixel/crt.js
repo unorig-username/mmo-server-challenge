@@ -90,9 +90,14 @@ export function degrade(state, fps, dtMs) {
   return slowMs >= 3000 ? { level: state.level + 1, slowMs: 0 } : { level: state.level, slowMs };
 }
 
+const bezelWidth = (h) => Math.max(4, Math.round(h * 0.025));
+// how far the HUD keeps in from the window edge with the frame on: the bezel plus 3% for its black gap, the tube's
+// rounded corners and the barrel bend (which squeezes the corners up to 3% of the window)
+export const frameInset = (h) => bezelWidth(h) + Math.round(h * 0.03);
+
 // the thin TV edge in play: frosty plastic round a w x h window (about 2.5% of its height), its opening shaped to the tube
 export function drawBezel(g, w, h) {
-  const b = Math.max(4, Math.round(h * 0.025)), sr = { x: b, y: b, w: w - 2 * b, h: h - 2 * b };
+  const b = bezelWidth(h), sr = { x: b, y: b, w: w - 2 * b, h: h - 2 * b };
   g.save();
   g.fillStyle = '#0c1016'; screenPath(g, sr, -b * 0.3); g.rect(0, 0, w, h); g.fill('evenodd'); // the black gap round the glass
   const body = g.createLinearGradient(0, 0, 0, h);
