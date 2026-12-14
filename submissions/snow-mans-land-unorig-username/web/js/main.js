@@ -11,7 +11,7 @@ import { draw, pxPerUnit } from './render.js';
 import { PixelScreen } from './pixel/screen.js';
 import { Animator } from './pixel/anim.js';
 import { Fx } from './pixel/fx.js';
-import { Crt, PRESETS, degrade, drawBezel, frameInset } from './pixel/crt.js';
+import { Crt, PRESETS, degrade, drawBezel, frameInset, frameStats } from './pixel/crt.js';
 import { loadSettings, saveSettings, menuRows, pickRow, drawMenu } from './pixel/settings.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
@@ -87,6 +87,8 @@ const store = browserStore(), shelf = load(store);
 const crt = new Crt(newCanvas);
 let pic = loadSettings(store), menu = null, menuBoxes = []; // menu: the highlighted row while open
 let crtPerf = { level: 0, slowMs: 0 }, fps = 60, lastFrameAt = 0;
+// ?perf=1 logs fps and frame ms (the gap between frames, and the work inside one) at p50 and p99 every 5 s
+const perf = new URLSearchParams(location.search).has('perf') ? { gaps: [], work: [], at: 0 } : null;
 const pickPic = (i) => { pic = pickRow(pic, i); saveSettings(store, pic); };
 addEventListener('keydown', (e) => {
   const k = e.key;
@@ -505,6 +507,14 @@ function frame(now) {
   }
   if (pic.frame) drawBezel(g, canvas.width, canvas.height);
   if (menu) menuBoxes = drawMenu(g, canvas.width, canvas.height, Math.max(2, S - 1), pic, menu.sel, crtPerf.level);
+  if (perf) {
+    if (dt > 0 && dt < 250) { perf.gaps.push(dt); perf.work.push(performance.now() - now); }
+    if (now - perf.at >= 5000) {
+      const f = frameStats(perf.gaps), w = frameStats(perf.work), r = (x) => x.toFixed(1);
+      if (perf.at) console.log(`perf ${canvas.width}x${canvas.height} ${pic.preset}${crtPerf.level ? ` crt-level ${crtPerf.level}` : ''}: ${f.fps} fps, frame p50 ${r(f.p50)} p99 ${r(f.p99)} ms, work p50 ${r(w.p50)} p99 ${r(w.p99)} ms, ${ents.length} players`);
+      perf.gaps.length = 0; perf.work.length = 0; perf.at = now;
+    }
+  }
 }
 
 let chosenTeam = null, token = null; // token: the latest RESUME_TOKEN, in memory only, so a reload is a new player

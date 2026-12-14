@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PRESETS, Crt, degrade, drawBezel, frameInset } from '../js/pixel/crt.js';
+import { PRESETS, Crt, degrade, drawBezel, frameInset, frameStats } from '../js/pixel/crt.js';
 
 // a context that records every method call by name, and a makeCanvas that counts the canvases it makes
 const recorder = (ops) => {
@@ -71,4 +71,14 @@ test('drawBezel fills one ring around the window', () => {
 test('frameInset clears the bezel plus a 3% curve allowance', () => {
   assert.equal(frameInset(800), 20 + 24);
   assert.equal(frameInset(1600), 40 + 48);
+});
+
+test('frameStats gives fps over the window and the frame ms at p50 and p99 (the ?perf=1 probe)', () => {
+  const ms = [...Array(98).fill(16), 40, 100]; // 100 frames: 98 smooth, two hitches
+  const s = frameStats(ms);
+  assert.equal(s.fps, Math.round(100000 / (98 * 16 + 140)));
+  assert.equal(s.p50, 16);
+  assert.equal(s.p99, 40); // nearest rank: the 99th of 100 sorted samples
+  assert.deepEqual(ms.slice(-2), [40, 100], 'the samples are not reordered');
+  assert.deepEqual(frameStats([]), { fps: 0, p50: 0, p99: 0 });
 });

@@ -158,7 +158,7 @@ const DIRECTOR = [ // in priority order; each gives its line, or null when it do
   (st) => st.gift && `Deliver: ${goalFor(st) === 'queen' ? `Queen ${Math.round(dist(st, st.queen) / SPEED)} s away` : "meet your Queen at Santa's ring"}` // as the arrow says
     + ` · melts ${fmtClock(left(st.pickedAt, MELT_TICKS, st.tick))}${passOption(st)}`,
   (st) => st.foeYeti && (st.role === ROLE.QUEEN ? `Enemy Yeti ${Math.round(dist(st, st.foeYeti) / SPEED)} s away: it topples you, keep moving`
-    : st.role === ROLE.ELF && !st.gift ? `Splat that Yeti (white ring): +100${st.crownsAll?.[st.foeYeti.team] === st.crownsToWin - 1 ? ' · one topple from winning!' : ''}` : null),
+    : st.role === ROLE.ELF && !st.gift ? `Splat that Yeti (green arrow): +100${st.crownsAll?.[st.foeYeti.team] === st.crownsToWin - 1 ? ' · one topple from winning!' : ''}` : null),
   (st) => st.role === ROLE.ELF && !st.gift && st.share && st.ring && liftIn(st.tick) <= 200 && liftLoads(st.tick + liftIn(st.tick), st.start, st.end)
     && dist(st, st.ring) <= st.ring.r + 120 && rushText(st.share, st.team, liftIn(st.tick)), // the last 10 s before a lift-off that loads a sleigh
   (st) => st.role === ROLE.ELF && st.lastPick != null && st.tick - st.lastPick < PICK && `Next present in ${fmtClock(st.lastPick + PICK - st.tick)}${st.volunteer ? '' : ' · or press C to be Queen'}`,

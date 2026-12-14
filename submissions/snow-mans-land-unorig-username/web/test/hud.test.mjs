@@ -304,7 +304,7 @@ test('director: the first true condition of the nine: out, truce, carrying, Yeti
   const rush = { tick: 2240, x: 5000, team: 3, share: [25, 31, 18, 26], start: 600, end: 6600 };
   assert.equal(line(rush), "Lift-off 0:08: splat Santa's ring! Frostbites 26% vs Evergreens 31%", 'beats Press C');
   assert.equal(line({ ...rush, lastPick: 2200 }), "Lift-off 0:08: splat Santa's ring! Frostbites 26% vs Evergreens 31%", 'beats Next present');
-  assert.equal(line({ ...rush, foeYeti: { x: 5050, y: 5000, team: 1 } }), 'Splat that Yeti (white ring): +100', 'a Yeti beats it');
+  assert.equal(line({ ...rush, foeYeti: { x: 5050, y: 5000, team: 1 } }), 'Splat that Yeti (green arrow): +100', 'a Yeti beats it');
   assert.equal(director(me({ x: 4600 })).cond, 7);
   assert.equal(director(me(rush)).cond, 5);
   assert.equal(director(me({ x: 499 })).cond, 8);
@@ -351,10 +351,10 @@ test('director: an Elf without a present whose goal is over 20 s away is told to
 test('director: an enemy Yeti in view tells a Queen to keep moving and an Elf to splat it, at match point too', () => {
   const yeti = { x: 700, y: 5000, team: 1 }, line = (o) => director(me({ foeYeti: yeti, crownsAll: [1, 0, 0, 0], ...o }));
   assert.equal(line({ role: ROLE.QUEEN, x: 5000, volunteer: true, foeYeti: { x: 5180, y: 5000, team: 1 } }).text, 'Enemy Yeti 2 s away: it topples you, keep moving', 'over her stocking line');
-  assert.deepEqual([line({}).cond, line({}).text], [4, 'Splat that Yeti (white ring): +100'], 'right after carrying');
-  assert.equal(line({ crownsAll: [1, 2, 0, 0] }).text, 'Splat that Yeti (white ring): +100 · one topple from winning!', 'its team is at match point');
-  assert.equal(line({ crownsAll: [2, 1, 0, 0] }).text, 'Splat that Yeti (white ring): +100', 'your own team at match point is not its');
-  assert.equal(line({ lastPick: 1440, x: 5000 }).text, 'Splat that Yeti (white ring): +100', 'beats Next present');
+  assert.deepEqual([line({}).cond, line({}).text], [4, 'Splat that Yeti (green arrow): +100'], 'right after carrying');
+  assert.equal(line({ crownsAll: [1, 2, 0, 0] }).text, 'Splat that Yeti (green arrow): +100 · one topple from winning!', 'its team is at match point');
+  assert.equal(line({ crownsAll: [2, 1, 0, 0] }).text, 'Splat that Yeti (green arrow): +100', 'your own team at match point is not its');
+  assert.equal(line({ lastPick: 1440, x: 5000 }).text, 'Splat that Yeti (green arrow): +100', 'beats Next present');
   assert.equal(line({ gift: true, pickedAt: 1140, x: 3900, pass: null }).text, "Deliver: meet your Queen at Santa's ring · melts 0:42", 'a carrier delivers first');
   assert.equal(line({ role: ROLE.YETI, x: 5000 }).text, 'Hunt enemy Queens (gold halos): 1/3 topples', 'a Yeti fears no Yeti');
   assert.equal(line({ out: true, outAt: 1482 }).text, 'Frozen: thaw in 2.1 s');
@@ -488,7 +488,7 @@ test('Hud.offerCrown: the crown offer after your first delivery, 6 s, with the C
 test('promptKey: a pixel keycap for "Press C", "Hold Space" and "Splat", none for a line that only mentions C', () => {
   assert.deepEqual(promptKey("Press C: be your team's Queen"), { key: 'C', text: "be your team's Queen" });
   assert.deepEqual(promptKey('Hold Space as you walk: your splats paint snow for the Frostbites'), { key: 'SPACE', text: 'Hold as you walk: your splats paint snow for the Frostbites' });
-  assert.deepEqual(promptKey('Splat that Yeti (white ring): +100'), { key: 'SPACE', text: 'Splat that Yeti (white ring): +100' });
+  assert.deepEqual(promptKey('Splat that Yeti (green arrow): +100'), { key: 'SPACE', text: 'Splat that Yeti (green arrow): +100' });
   assert.deepEqual(promptKey('Next present in 0:07 · or press C to be Queen'), { key: null, text: 'Next present in 0:07 · or press C to be Queen' });
 });
 

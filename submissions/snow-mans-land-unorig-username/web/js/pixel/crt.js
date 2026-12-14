@@ -90,6 +90,13 @@ export function degrade(state, fps, dtMs) {
   return slowMs >= 3000 ? { level: state.level + 1, slowMs: 0 } : { level: state.level, slowMs };
 }
 
+// the ?perf=1 probe: fps over a window of frame times (ms), plus the median and 99th percentile (nearest rank)
+export function frameStats(ms) {
+  if (!ms.length) return { fps: 0, p50: 0, p99: 0 };
+  const s = [...ms].sort((a, b) => a - b), at = (q) => s[Math.ceil(q * s.length) - 1];
+  return { fps: Math.round(1000 * s.length / s.reduce((a, b) => a + b, 0)), p50: at(0.5), p99: at(0.99) };
+}
+
 const bezelWidth = (h) => Math.max(4, Math.round(h * 0.025));
 // how far the HUD keeps in from the window edge with the frame on: the bezel plus 3% for its black gap, the tube's
 // rounded corners and the barrel bend (which squeezes the corners up to 3% of the window)
