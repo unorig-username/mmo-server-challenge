@@ -29,8 +29,8 @@
 //!     (1, 2, 2, 4), refreshed on ticks that are multiples of 40, so it lags by up to 39 ticks; 0 until
 //!     your first ranking.
 //! - **SCORES events:** what happened in the 40 ticks since this player's previous SCORES, that is ticks
-//!   (tick - 40, tick]. At most 3, in priority order: WIN, then TOPPLE (newest first), then SLEIGH, then
-//!   big throws (newest first). Each is `(u32 id, u8 kind, u8 team, u16 x, u16 y)`:
+//!   (tick - 40, tick]. At most 3, in priority order: WIN, then BLIZZARD, then TOPPLE (newest first), then SLEIGH, then
+//!   big throws (newest first). WIN and BLIZZARD each come at most once a round, so every player's SCORES carries them. Each is `(u32 id, u8 kind, u8 team, u16 x, u16 y)`:
 //!   - Throws: kind = USE outcome + 1 (5 Avalanche, 6 Snowmageddon), id = the thrower's player id,
 //!     team = the thrower's team, x and y = the landing point.
 //!   - SLEIGH (7): id = the departing period (tick / 1200 - 1), team = the team that got the load,
@@ -40,6 +40,9 @@
 //!   - WIN (9): id = the player whose action won (0 for a sleigh or Snow Day win), team =
 //!     the winning team, x = the path (0 Snowdown, 1 Stocking, 2 Sleigh, 3 Snow Day, sent on the wipe tick), y = the
 //!     wipe tick's low 16 bits: win + 200 for an instant win, the wipe tick itself for Snow Day.
+//!   - BLIZZARD (10): the shared meter (every team's deliveries plus topples this round) reached
+//!     max(10, live players / 6), once per round (`game::royal`); cosmetic only. id = the round number,
+//!     team = 0, x = the meter (saturating), y = the target (saturating).
 //!
 //!   Positions are whole world units (fraction dropped, clamped to 0..=65535; the world is 0..=10000).
 //! - **GAME_HELLO round fields:** `round_offset` is the current round's first tick and `round_len` its
@@ -77,6 +80,7 @@ pub const VERSION: u8 = 2;
 pub const SLEIGH: u8 = 7;
 pub const TOPPLE: u8 = 8;
 pub const WIN: u8 = 9;
+pub const BLIZZARD: u8 = 10;
 pub const MAX_EVENTS: usize = 3;
 pub const BOARD: usize = 10;
 pub const SCORES_EVERY: u32 = 40;

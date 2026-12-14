@@ -84,11 +84,12 @@ export const fmtClock = (ticks) => { const s = Math.max(0, Math.ceil(ticks / 20)
 export const clockLine = (n, left) => `${n === 0 ? 'Warm-up · ' : n ? `Round ${n} · ` : ''}${fmtClock(left)} left`;
 const short = (i) => TEAMS[i & 3].name.replace(/^(Team|The) /, '');
 const mid = (i) => TEAMS[i & 3].name.replace(/^The /, 'the '); // mid-sentence
-// One SCORES event as a ticker line (kinds 5-9). names(id) -> player name or ''.
+// One SCORES event as a ticker line (kinds 5-10). names(id) -> player name or ''.
 export function eventText(e, names) {
   const who = `${names(e.id) || 'Someone'} (${short(e.team)})`;
   if (e.kind === 7) return `Santa's sleigh loads up for ${mid(e.team)}!`;
   if (e.kind === 8) { const q = mid(e.team >> 4); return `${who} toppled ${q}${q.endsWith('s') ? "'" : "'s"} Queen!`; }
+  if (e.kind === 10) return `BLIZZARD! Everyone made it snow: ${e.x} presents and topples`;
   if (e.kind === 9) { const n = e.id ? names(e.id) : ''; return `${TEAMS[e.team & 3].name} win by ${PATHS[e.x & 3]}${n ? `, thanks to ${n}` : ''}!`; }
   return `${who} triggered ${(TIER_NAMES[e.kind - 1] || 'a throw').toUpperCase()}!`;
 }
@@ -216,7 +217,7 @@ const keep = (old, text) => (old?.text === text ? old : { text, k: 0, w: 0 });
 // ---- the announcer: a banner and a sting for round-defining beats, worked out from SCORES and the round clock (0 wire
 // bytes). Kinds, commonest first: of beats that fire together the rarest wins, and the rarest queued shows first. The round
 // win's banner is the truce banner, so the win gets only its sting (Hud.think).
-const BEATS = ['topple', 'sleigh', 'lead', 'match', 'final'];
+const BEATS = ['topple', 'sleigh', 'lead', 'match', 'blizzard', 'final'];
 const SHOW = 50, STALE = 100, LEAD_GAP = 400, FINAL = 600, CAP = 3; // ticks: a banner's 2.5 s, the oldest beat still shown, a lead change's quiet time, the last 30 s; the queue's size
 const rarity = (b) => BEATS.indexOf(b.kind);
 export class Announcer {
@@ -245,13 +246,14 @@ export class Announcer {
 }
 const is = (t, one, many) => (TEAMS[t].name.startsWith('The ') ? many : one);
 const say = (kind, t, big, small) => ({ kind, color: TEAMS[t].color, lines: [big, small] });
-// The beats in SCORES m: topples and sleigh loads, a team's first match point of the round, and a new stocking leader
+// The beats in SCORES m: topples, sleigh loads and the shared Blizzard, a team's first match point of the round, and a new stocking leader
 // (not the round's first) on a quarter of the target, LEAD_GAP after the last. a: the Announcer, whose round state it keeps.
 export function scoreBeats(a, m, targets, names) {
   const out = [], s = m.stocking, top = Math.max(...s), lead = top > 0 && s.indexOf(top) === s.lastIndexOf(top) ? s.indexOf(top) : null;
   for (const e of m.events) {
     if (e.kind === 8) out.push(say('topple', e.team & 3, 'QUEEN TOPPLED!', eventText(e, names)));
     if (e.kind === 7) out.push(say('sleigh', e.team & 3, 'SLEIGH LOADED!', eventText(e, names)));
+    if (e.kind === 10) out.push({ kind: 'blizzard', color: INK, lines: ['BLIZZARD!', `Everyone made it snow: ${e.x} presents and topples from every team`] });
   }
   for (const t of matchPoint(m, targets)) {
     if (a.seen.has(t)) continue;

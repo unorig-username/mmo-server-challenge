@@ -1,9 +1,9 @@
 //! One tick's apply phase (worker 0) and send phase (each worker), and the absolute-deadline clock.
 
 use crate::actions::{apply_layer, apply_move, apply_use, step, UseReply};
-use crate::ext::{self, due, Event, BOARD, MAX_EVENTS, SLEIGH, TOPPLE, WIN, MINIMAP, PAINT_WINDOW, ROUND_BOARD, SCORES, SCORES_EVERY};
+use crate::ext::{self, due, Event, BLIZZARD, BOARD, MAX_EVENTS, SLEIGH, TOPPLE, WIN, MINIMAP, PAINT_WINDOW, ROUND_BOARD, SCORES, SCORES_EVERY};
 use crate::game::{
-    assign_team, beats, for_each_near, land_tick, landing, leader, nearest_enemy, paint_cell, ping_allowed, ranks, relay, ring_leader, stocking_target, team_pick_allowed, throw_flags, Paint, Queen,
+    assign_team, beats, for_each_near, land_tick, landing, leader, nearest_enemy, paint_cell, ping_allowed, ranks, relay, ring_leader, blizzard_target, stocking_target, team_pick_allowed, throw_flags, Paint, Queen,
     Round, Royal, Scores, Tele, Win, Zone, AIM_FRESH, CONSCRIPT_EVERY, STRAY, DELIVER_RANGE, EFFECT_RANGE, FREEZE_TICKS, MELT_TICKS, MERIT_COLLECT, MERIT_DELIVER, MERIT_FREEZE, MERIT_FREEZE_CARRIER, MERIT_SUIT, MERIT_TOPPLE, MERIT_WIN, MERIT_WRAP, PAINT_CELL,
     PASS_RANGE, PASS_REFILL_AT, PASS_SUITS, SLEIGH_RIDE, SNOWDOWN, SNOW_DAY, SPLAT_R, STOCKING, TEAMS, THROW_HOLD, Kept, Taken, Tokens, TEAM_PICK_WINDOW,
 };
@@ -98,7 +98,7 @@ pub(crate) struct Game {
     royal: Royal,
     /// The newest Avalanche and Snowmageddon landings (at most 3), with their ticks.
     big_throws: std::collections::VecDeque<(u32, Event)>,
-    /// SLEIGH, TOPPLE and WIN events, with their ticks; those older than 40 ticks are dropped on push.
+    /// SLEIGH, TOPPLE, WIN and BLIZZARD events, with their ticks; those older than 40 ticks are dropped on push.
     royal_events: Vec<(u32, Event)>,
     /// Points (Fresh Tracks / 10 plus merit) ranks by slot, and the ROUND_BOARD frame, both from the last tick that is a multiple of 40.
     ranks: Vec<u16>,
@@ -191,12 +191,12 @@ impl Game {
         self.game_hello(out, team);
     }
 
-    /// The SCORES events for `tick`'s window (see `ext`): WIN, TOPPLE, SLEIGH, then big throws, each
+    /// The SCORES events for `tick`'s window (see `ext`): WIN, BLIZZARD, TOPPLE, SLEIGH, then big throws, each
     /// newest first, at most 3.
     fn events(&self, tick: u32, out: &mut Vec<Event>) {
         out.clear();
         let recent = |e: &&(u32, Event)| tick.wrapping_sub(e.0) < SCORES_EVERY;
-        for kind in [WIN, TOPPLE, SLEIGH] {
+        for kind in [WIN, BLIZZARD, TOPPLE, SLEIGH] {
             out.extend(self.royal_events.iter().rev().filter(recent).map(|e| e.1).filter(|e| e.kind == kind));
         }
         out.extend(self.big_throws.iter().rev().filter(recent).map(|e| e.1));
@@ -436,6 +436,12 @@ impl Game {
         self.grid.sort(&self.players);
         self.land_throws(tick);
         self.deliver(tick);
+        // the shared Blizzard: this tick's deliveries and topples are in; the meter restarts with the round
+        if let Some(n) = self.royal.blizzard(self.live) {
+            let sat = |v: u32| v.min(u16::MAX as u32) as u16;
+            self.tele.blizzard = Some(tick - self.round.start);
+            self.push_royal(tick, Event { id: self.round.n, kind: BLIZZARD, team: 0, x: sat(n), y: sat(blizzard_target(self.live)) });
+        }
         // the ring Santa leaves loads the sleigh, except in a truce (a win earlier this tick starts one) or in
         // a round's first 600 ticks; then the zone follows `hot`
         if jump && self.round.loads(tick) {
@@ -1792,7 +1798,7 @@ mod tests {
         assert_eq!((g.royal.stocking[0], g.royal.won), (30, Some(Win { team: 0, path: STOCKING, id })));
         let mut ev = Vec::new();
         g.events(3, &mut ev);
-        assert_eq!(ev, [Event { id, kind: WIN, team: 0, x: STOCKING as u16, y: 203 }]);
+        assert_eq!(ev, [Event { id, kind: WIN, team: 0, x: STOCKING as u16, y: 203 }, Event { id: 0, kind: BLIZZARD, team: 0, x: 30, y: 10 }]);
     }
 
     #[test]
@@ -2026,6 +2032,49 @@ mod tests {
         q
     }
 
+    /// The shared Blizzard: one team's delivery tops up a meter that other teams' deliveries and topples
+    /// filled; one BLIZZARD a round, in the SCORES of every player (phased by id) exactly once; the wipe
+    /// restarts the meter and the next round can fire again.
+    #[test]
+    fn blizzard_once_per_round_in_every_scores() {
+        let mut g = game_at(3000);
+        let q = put(&mut g, 3000, (5000.0, 5000.0), 1, ELF);
+        g.make_queen(q, true);
+        let c = put(&mut g, 3000, (5020.0, 5000.0), 1, ELF);
+        (g.royal.stocking, g.royal.crowns) = ([4, 2, 0, 0], [0, 0, 3, 0]); // 9 of the floor, 10
+        run(&mut g, 3000..3001);
+        assert!(!g.royal.blizzard && g.royal_events.is_empty());
+        (g.players.gift[c], g.players.picked[c]) = (true, 3001);
+        run(&mut g, 3001..3002);
+        assert_eq!((g.royal.stocking[1], g.royal.won), (3, None));
+        let e = Event { id: 1, kind: BLIZZARD, team: 0, x: 10, y: 10 };
+        assert_eq!(g.royal_events, [(3001, e)]);
+        let mut ev = Vec::new();
+        for id in 0..SCORES_EVERY {
+            let at = |t: u32| {
+                let mut ev = Vec::new();
+                g.events(t, &mut ev);
+                ev.contains(&e)
+            };
+            let first = (3001..3001 + SCORES_EVERY).find(|&t| (t + id) % SCORES_EVERY == 0).unwrap();
+            assert!(at(first) && !at(first - SCORES_EVERY) && !at(first + SCORES_EVERY), "id {id}: one SCORES at {first}");
+        }
+        // more snow, and three topples that fill another 3 big events, never fire it again or push it out
+        g.royal.stocking[0] = 40;
+        g.royal_events.extend([3010, 3011, 3012].map(|t| (t, Event { id: t, kind: TOPPLE, team: 0, x: 0, y: 0 })));
+        run(&mut g, 3002..3020);
+        g.events(3020, &mut ev);
+        assert_eq!(ev.iter().map(|e| e.kind).collect::<Vec<_>>(), [BLIZZARD, TOPPLE, TOPPLE]);
+        assert_eq!(g.royal_events.iter().filter(|e| e.1.kind == BLIZZARD).count(), 1);
+        run(&mut g, 3020..6600);
+        assert_eq!(g.tele.blizzard, Some(2401));
+        g.advance(6600);
+        assert_eq!((g.royal.blizzard, g.tele.blizzard, g.tele.ended.unwrap().blizzard), (false, None, Some(2401)), "the wipe restarts it");
+        g.royal.crowns[3] = 10;
+        run(&mut g, 6601..6602);
+        assert_eq!(g.royal_events.last(), Some(&(6601, Event { id: 2, kind: BLIZZARD, team: 0, x: 10, y: 10 })));
+    }
+
     /// The midpoint of drops k and k + 1: the pass jump k + 1 sets.
     fn pass_at(g: &Game, k: u64) -> (f32, f32) {
         let (mut a, mut b) = (HotspotPath::new(42, &g.map), HotspotPath::new(42, &g.map));
@@ -2205,7 +2254,7 @@ mod tests {
         g.tele.suits_out(2430);
         g.tele.end_round(1, 10, None, [1, 2, 3, 4], 30);
         let e = g.tele.ended.take().unwrap();
-        assert!(e.line().ends_with(&format!(" stocking=1,2,3,4 target=30 topples=105/32 vol=0,0,0,0 picks=1 melts=1 suits_out={},30", first.unwrap())), "{}", e.line());
+        assert!(e.line().ends_with(&format!(" stocking=1,2,3,4 target=30 topples=105/32 vol=0,0,0,0 picks=1 melts=1 suits_out={},30 blizzard=-", first.unwrap())), "{}", e.line());
         assert!(e.line().contains(" team=- "));
         g.tele.jump(Some(1), &[3, 2, 0, 0]);
         assert!(g.game_line(1).contains(" ring=1:60%/40% "), "{}", g.game_line(1));
@@ -2221,7 +2270,7 @@ mod tests {
         assert_eq!(g.tele.ended, None);
         g.advance(3210);
         let e = g.tele.ended.take().unwrap();
-        assert_eq!(e.line(), format!("[round] n=1 len=2610 path=stocking team=0 winner={} stocking=30,0,0,0 target=30 topples=1/1 vol=1,0,0,0 picks=0 melts=0 suits_out=-", g.players.id[q]));
+        assert_eq!(e.line(), format!("[round] n=1 len=2610 path=stocking team=0 winner={} stocking=30,0,0,0 target=30 topples=1/1 vol=1,0,0,0 picks=0 melts=0 suits_out=- blizzard=2410", g.players.id[q]));
         assert_eq!((g.tele.topples, g.tele.vol, g.tele.ended), (0, [0; 4], None), "the next round counts afresh");
     }
 

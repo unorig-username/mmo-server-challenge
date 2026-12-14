@@ -13,7 +13,7 @@ import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
 import { Hud, fmtClock, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, meltedBy, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone } from './hud.js';
 import { sound, sting, jingle, mute, unlock } from './audio.js';
-import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, SPIRIT_MS, SLEIGH_MS } from './juice.js';
+import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, drawBlizzard, SPIRIT_MS, SLEIGH_MS } from './juice.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange, refillIn } from './roles.js';
 import { Reconnect } from './reconnect.js';
 import { pingKind, addPing, drawPings, pingReady, WAIT_MS } from './pings.js';
@@ -62,6 +62,7 @@ const volunteer = () => isVolunteer(!!ctx.scores?.volunteer, ctx.self.role, crow
 let mine = null, hitSoundTick = -1;
 const toppleAt = [-Infinity, -Infinity, -Infinity, -Infinity]; // by the toppled Queen's team: your last TOPPLED! pop-up for her
 // payoff juice (juice.js): the camera shake (none under reduced motion), the hit and delivery ladders, and spirits in flight
+let blizzardAt = -Infinity, blizzardRound = -1; // the shared Blizzard's start (ms) and the round it was for
 const sh = { amp: 0, at: 0 }, combo = { n: 0, at: -Infinity }, chain = { n: 0, at: -Infinity }, spirits = [], still = matchMedia('(prefers-reduced-motion: reduce)');
 const HURT = { 'Frozen 3s': 'freeze', 'Frozen 3s · present dropped': 'freeze', 'Wrapped! Back to Elf': 'wrap', 'Melted! 10s': 'topple' }; // your own pop-ups that shake the screen
 const loud = (x, y) => Math.max(0, 1 - Math.hypot(x - ctx.self.x, y - ctx.self.y) / 300); // a sound's volume by its distance from you
@@ -209,6 +210,7 @@ Object.assign(ctx.handlers, {
     for (const e of m.events) {
       if (e.kind === 8 && e.id === ctx.self.id) toppled(m.tick, e.team >> 4); // shown already if detected locally
       if (e.kind === 9 && e.id === ctx.self.id) hud.popup('You sealed it! +500', performance.now());
+      if (e.kind === 10 && e.id !== blizzardRound) { blizzardRound = e.id; blizzardAt = performance.now(); } // the announcer plays its sting
     }
   },
   // a window or minimap from before the wipe would repaint the old round
@@ -235,6 +237,7 @@ ctx.overlays.push((g, v) => {
     g.globalAlpha = 1;
   }
   drawSpirits(g, v, spirits, now);
+  drawBlizzard(g, v, blizzardAt, now, still.matches);
   if (mouse && ctx.predictor) {
     // every throw is aimed, and an aimed throw only hits within RULES.effect of you: a faint ring there, and a dashed cursor past it
     const cd = throws.cooldown(), near = !aimWorld || inEffectRange(ctx.self, aimWorld);

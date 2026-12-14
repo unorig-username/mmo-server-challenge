@@ -32,6 +32,11 @@ pub const MERIT_DELIVER: u32 = 20;
 pub const MERIT_COLLECT: u32 = 5;
 /// To the player whose action won the round (not a sleigh or Snow Day win).
 pub const MERIT_WIN: u32 = 500;
+/// The shared Blizzard (design 14.12): all teams' deliveries plus topples this round fill a meter of
+/// max(10, live players / 6). Cosmetic only. 1,000-bot full rounds deliver 0.25-0.28 presents per player and
+/// 6,000-19,000-player lab rounds 0.18-0.35, so / 6 fills most full rounds in their second half.
+pub const BLIZZARD_MIN: u32 = 10;
+pub const BLIZZARD_PER: u32 = 6;
 
 pub const SNOWDOWN: u8 = 0;
 pub const STOCKING: u8 = 1;
@@ -62,6 +67,11 @@ pub fn stocking_target(live: u64) -> u32 {
     STOCKING_MIN.max((live / STOCKING_PER as u64) as u32)
 }
 
+/// The Blizzard meter's target for `live` players (see BLIZZARD_MIN).
+pub fn blizzard_target(live: u64) -> u32 {
+    BLIZZARD_MIN.max((live / BLIZZARD_PER as u64) as u32)
+}
+
 pub struct Royal {
     pub queen: [Option<Queen>; TEAMS],
     pub stocking: [u32; TEAMS],
@@ -73,11 +83,13 @@ pub struct Royal {
     pub won: Option<Win>,
     /// This tick's stocking target, set from the live players before anything is delivered.
     pub target: u32,
+    /// Set once the shared Blizzard meter has filled this round.
+    pub blizzard: bool,
 }
 
 impl Royal {
     pub fn new() -> Self {
-        Royal { queen: [None; TEAMS], stocking: [0; TEAMS], crowns: [0; TEAMS], loads: [0; TEAMS], suits: 0, pass: None, won: None, target: STOCKING_MIN }
+        Royal { queen: [None; TEAMS], stocking: [0; TEAMS], crowns: [0; TEAMS], loads: [0; TEAMS], suits: 0, pass: None, won: None, target: STOCKING_MIN, blizzard: false }
     }
 
     /// Round end: the pass and its suits carry on with the drop clock, and the target with the live players.
@@ -109,6 +121,17 @@ impl Royal {
         }
         self.won = Some(Win { team, path, id });
         self.won
+    }
+
+    /// The shared meter (every team's deliveries plus topples): Some(its value) only on the call where it first
+    /// reaches the target for `live` players this round.
+    pub fn blizzard(&mut self, live: u64) -> Option<u32> {
+        let n = self.stocking.iter().chain(&self.crowns).sum::<u32>();
+        if self.blizzard || n < blizzard_target(live) {
+            return None;
+        }
+        self.blizzard = true;
+        Some(n)
     }
 
     /// Team t's crowns in bits 4t..4t+1 and loads in bits 4t+2..4t+3, each capped at 3.
@@ -163,6 +186,25 @@ mod tests {
     #[test]
     fn stocking_target_scales() {
         assert_eq!([0, 180, 1000, 19_000].map(stocking_target), [30, 45, 250, 4750]);
+    }
+
+    /// Deliveries and topples of every team fill one meter; it fires once, and again only after the wipe.
+    #[test]
+    fn blizzard_fills_once_per_round() {
+        assert_eq!([0, 59, 60, 1000, 19_000].map(blizzard_target), [10, 10, 10, 166, 3166]);
+        let mut r = Royal::new();
+        (r.stocking, r.crowns) = ([50, 40, 30, 40], [1, 3, 0, 1]);
+        assert_eq!(r.blizzard(1000), None, "165 of 166");
+        r.crowns[2] = 1;
+        assert_eq!(r.blizzard(1000), Some(166));
+        r.stocking[0] += 10;
+        assert_eq!((r.blizzard(1000), r.blizzard(10)), (None, None), "once per round");
+        r.reset_round();
+        assert!(!r.blizzard);
+        r.stocking[3] = 9;
+        assert_eq!(r.blizzard(0), None);
+        r.stocking[3] = 10;
+        assert_eq!(r.blizzard(0), Some(10), "the floor, 10");
     }
 
     #[test]

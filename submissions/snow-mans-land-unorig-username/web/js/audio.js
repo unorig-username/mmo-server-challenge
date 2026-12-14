@@ -62,10 +62,15 @@ const STINGS = {
   lead: [[659.3, 0], [987.8, 0.12]], // E5 B5
   match: [[784, 0], [784, 0.15], [1046.5, 0.3]], // G5 G5 C6
   final: [[880, 0], [659.3, 0.3], [880, 0.6], [659.3, 0.9]], // A5 E5 twice: the clock
+  blizzard: [[1318.5, 0], [1174.7, 0.15], [987.8, 0.3], [1318.5, 0.6]], // E6 D6 B5 E6, over a gust
   win: [[523.3, 0], [659.3, 0.12], [784, 0.24], [1046.5, 0.36]], // C5 E5 G5 C6: a fanfare
 };
 export function sting(kind) {
-  try { if (wake()) for (const [f, at] of STINGS[kind]) tone('triangle', f, f, 0.45, 0.3, at); } catch { /* no audio is fine */ }
+  try {
+    if (!wake()) return;
+    for (const [f, at] of STINGS[kind]) tone('triangle', f, f, 0.45, 0.3, at);
+    if (kind === 'blizzard') burst(2.5, 900, 0.35, 'bandpass', 250); // the gust: once a round, paced by the announcer like every sting
+  } catch { /* no audio is fine */ }
 }
 // kind: 'throw' | 'splat' | 'avalanche' | 'ping', or a hit you caused: 'freeze' | 'wrap' | 'topple' (played at full volume); vol 0..1 (distance).
 // own: your own throw's sound, never capped.

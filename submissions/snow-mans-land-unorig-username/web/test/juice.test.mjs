@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { penta, climb, CHAIN_MS, TOP, SHAKE, SHAKE_MS, shakeAt, kick, addSpirit, wispAt, drawSpirits, queenFor, WISPS, GAP_MS, SPIRIT_MS, KEEP } from '../js/juice.js';
+import { penta, climb, CHAIN_MS, TOP, SHAKE, SHAKE_MS, shakeAt, kick, addSpirit, wispAt, drawSpirits, queenFor, blizzardAlpha, drawBlizzard, BLIZZARD_MS, FLAKES, WISPS, GAP_MS, SPIRIT_MS, KEEP } from '../js/juice.js';
 import { ROLE } from '../js/roles.js';
 import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
@@ -70,4 +70,17 @@ test('queenFor: the carrier\'s own team\'s nearest Queen in reach, not out; samp
   assert.equal(queenFor(qs.slice(0, 4), 1, 0, 0), null, 'none in reach: the present melted');
   const me = { team: 2, role: ROLE.QUEEN, out: false, x: 3, y: 4 };
   assert.equal(queenFor([me], 2, 0, 0), me, 'you, the Queen');
+});
+
+test('blizzard: up in 0.5 s, held, faded out by BLIZZARD_MS; a tint and FLAKES flakes, the tint only under reduced motion', () => {
+  assert.deepEqual([-1, 0, 250, 500, 3000, BLIZZARD_MS - 750, BLIZZARD_MS, BLIZZARD_MS + 1].map(blizzardAlpha), [0, 0, 0.5, 1, 1, 0.5, 0, 0]);
+  const spy = () => { const g = { n: 0, alphas: [], fillRect() { g.n++; } }; return new Proxy(g, { set: (o, k, v) => { if (k === 'globalAlpha') o.alphas.push(v); o[k] = v; return true; } }); };
+  const v = { w: 800, h: 600 }, at = 1000;
+  for (const now of [at - 1, at + BLIZZARD_MS + 1]) { const g = spy(); drawBlizzard(g, v, at, now, false); assert.equal(g.n, 0); }
+  const g = spy();
+  drawBlizzard(g, v, at, at + 3000, false);
+  assert.deepEqual([g.n, g.alphas.at(-1)], [1 + FLAKES, 1], 'alpha restored');
+  const h = spy();
+  drawBlizzard(h, v, at, at + 3000, true);
+  assert.equal(h.n, 1);
 });
