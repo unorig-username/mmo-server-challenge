@@ -41,3 +41,11 @@ test('title: the Queen > Elf > Yeti > Queen strip, the move, throw and crown pil
   assert.deepEqual(blurbs, TEAMS.map((t) => t.blurb));
   assert.doesNotMatch(root.innerHTML + blurbs, /stripes|chevrons|dots|rings/);
 });
+
+test('title: the remembered name and team start filled in, and the shelf shows under Play', async () => {
+  const { root } = dom();
+  const pick = titleScreen(root, { name: 'Lee88', team: 2, shelf: '<div class="shelf">S</div>' });
+  assert.match(root.innerHTML, /class="play">Play<\/button><div class="shelf">S<\/div>/);
+  root.querySelector('#nm').onkeydown({ key: 'Enter' });
+  assert.deepEqual(await pick, { name: 'Lee88', team: 2 });
+});

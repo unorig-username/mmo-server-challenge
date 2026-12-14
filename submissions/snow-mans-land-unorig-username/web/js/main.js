@@ -18,6 +18,7 @@ import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange, refillIn } fro
 import { Reconnect } from './reconnect.js';
 import { pingKind, addPing, drawPings, pingReady, WAIT_MS } from './pings.js';
 import { plateText, popAlpha } from './render.js';
+import { load, save, earn, roundEnd, shelfHtml, browserStore, stampName } from './stamps.js';
 
 const TICK_MS = 50, HOTSPOT_EVERY = 1200, DIRS = 64, MAX_CATCHUP = 200;
 const AHEAD = RULES.effect - 1; // a throw without the mouse lands this far along your last heading: AIM rounds to whole units, and 80 on a diagonal rounds to 80.6, out of hit range
@@ -67,7 +68,15 @@ const HURT = { 'Frozen 3s': 'freeze', 'Frozen 3s · present dropped': 'freeze', 
 const loud = (x, y) => Math.max(0, 1 - Math.hypot(x - ctx.self.x, y - ctx.self.y) / 300); // a sound's volume by its distance from you
 // TOPPLED! from local detection or your TOPPLE event, whichever comes first (a SCORES covers 40 ticks). One per toppled
 // Queen: a team's Queen melts for 200 ticks, so a topple of another team's Queen right after gets its own.
-const toppled = (tick, team) => { if (tick - toppleAt[team & 3] >= RULES.melt) { toppleAt[team & 3] = tick; hud.popup('TOPPLED!', performance.now()); } };
+const toppled = (tick, team) => { if (tick - toppleAt[team & 3] >= RULES.melt) { toppleAt[team & 3] = tick; hud.popup('TOPPLED!', performance.now()); stamp({ kind: 'topple' }); } };
+// The snow-globe shelf (stamps.js): a NEW pop-up and a chime for each stamp an event unlocks
+const store = browserStore(), shelf = load(store);
+function stamp(ev) {
+  if (!ev) return;
+  const got = earn(shelf, ev);
+  save(store, shelf);
+  for (const id of got) { hud.popup(`NEW snow globe: ${stampName(id)}`, performance.now()); jingle(1046.5, 1, true); }
+}
 function landed(tick, tier, from, to, aimed) {
   mine = null;
   if (aimed && Math.hypot(to[0] - from[0], to[1] - from[1]) > RULES.effect) return; // beyond 80 units it only paints
@@ -180,8 +189,10 @@ Object.assign(ctx.handlers, {
       for (const t of selfPopups(selfWas, cur, far, meltedBy(s.pickedAt, m.tick))) { // s.pickedAt: still the pickup tick here
         hud.popup(t, performance.now());
         if (HURT[t]) kick(sh, HURT[t], performance.now());
+        if (t === "Suit up! You're a Yeti") stamp({ kind: 'suit' });
         if (t === 'Delivered!') { // the first of the round offers the crown when no volunteer holds it
           delivered(s.team, m.x, m.y, true);
+          stamp({ kind: 'deliver', round: hud.start });
           if (!deliveredYet && !volunteer()) hud.offerCrown(m.tick, s.team);
           deliveredYet = true;
         }
@@ -204,6 +215,7 @@ Object.assign(ctx.handlers, {
     wiped(hud.onScores(m, performance.now(), ctx.self.id, new Set(m.events.map((e) => e.id).filter(near))));
     if (m.tick >= hud.start) { // not a late one from before the wipe
       ctx.scores = m;
+      stamp(roundEnd(m, hud, ctx.self.team));
       for (const e of m.events) if (e.kind === 7) lifted(e.team & 3, e.x, e.y, m.loads[e.team & 3]);
     }
     for (const e of m.events) {
@@ -411,8 +423,9 @@ function frame(now) {
 
 let chosenTeam = null, token = null; // token: the latest RESUME_TOKEN, in memory only, so a reload is a new player
 const rc = new Reconnect();
-const pick = await titleScreen(document.getElementById('title'));
+const pick = await titleScreen(document.getElementById('title'), { name: shelf.name, team: shelf.team, shelf: shelfHtml(shelf) });
 chosenTeam = pick.team;
+shelf.name = pick.name; shelf.team = pick.team; save(store, shelf);
 // The first join and every try after a drop. A rejoin sends the name from your WELCOME, so INFO matches the restore.
 // The pick and a rejoin's token ride with HELLO: the server takes them in the join's tick, so its first TICK_END already
 // has your team. The token goes after the pick, so a good token's team wins.

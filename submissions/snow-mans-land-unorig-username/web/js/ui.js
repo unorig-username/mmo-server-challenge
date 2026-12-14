@@ -18,9 +18,10 @@ const ICONS = {
 const role = (name) => `<span><svg viewBox="4 5 32 33" aria-hidden="true">${ICONS[name]}</svg><b>${name}</b></span>`;
 
 // Resolves with {name, team} (team is null when the player picks nothing: the server assigns one).
-export function titleScreen(root) {
+// mem: {name, team, shelf} remembered in this browser (stamps.js): the name and team to start from, the shelf's HTML.
+export function titleScreen(root, mem = {}) {
   return new Promise((resolve) => {
-    let team = null;
+    let team = mem.team ?? null;
     root.innerHTML = `<div class="card">
       <h1>Snow Man's Land</h1>
       <p class="tag">No man's land? Snow man's land.</p>
@@ -36,13 +37,13 @@ export function titleScreen(root) {
       <li><b>Snow Day:</b> most snow painted when time runs out.</li></ul>
       <input id="nm" type="text" maxlength="16" placeholder="Your name" autocomplete="off">
       <div class="teams"></div>
-      <button class="play">Play</button>
+      <button class="play">Play</button>${mem.shelf ?? ''}
       <p class="tip">Never eat the yellow snow.</p></div>`;
     const grid = root.querySelector('.teams');
     const btns = TEAMS.map((t, i) => {
       const b = document.createElement('button');
       b.className = 'team';
-      b.setAttribute('aria-pressed', 'false');
+      b.setAttribute('aria-pressed', String(i === team));
       const sw = document.createElement('span');
       sw.className = 'sw';
       sw.style.background = t.color;
@@ -62,6 +63,7 @@ export function titleScreen(root) {
     const go = () => { document.activeElement?.blur(); root.hidden = true; resolve({ name: root.querySelector('#nm').value.trim(), team }); };
     root.querySelector('.play').onclick = go;
     root.querySelector('#nm').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+    root.querySelector('#nm').value = mem.name ?? '';
     root.querySelector('#nm').focus();
   });
 }
