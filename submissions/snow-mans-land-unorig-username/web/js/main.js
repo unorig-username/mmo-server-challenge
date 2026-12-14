@@ -8,6 +8,7 @@ import { Predictor, creditTicks } from './predict.js';
 import { HotspotForecast } from './forecast.js';
 import { World, observe, isSnowman, matchHits, ROLE_WINDOW } from './world.js';
 import { draw, pxPerUnit } from './render.js';
+import { PixelScreen } from './pixel/screen.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
@@ -34,6 +35,7 @@ export const ctx = {
 
 const canvas = document.getElementById('game');
 const g = canvas.getContext('2d');
+const screen = new PixelScreen(() => document.createElement('canvas')); // the world in art pixels, scaled up by a whole number
 const keys = new Set();
 const KEYMAP = { w: 'u', arrowup: 'u', s: 'd', arrowdown: 'd', a: 'l', arrowleft: 'l', d: 'r', arrowright: 'r' };
 const typing = (e) => !ctx.predictor || /^(INPUT|TEXTAREA)$/.test(e.target?.tagName) || e.ctrlKey || e.metaKey;
@@ -238,8 +240,10 @@ ctx.onTick.push((t) => {
   if (leavesTracks(ctx.self.out, t, hud.end)) paint.footprint(x, y, ctx.self.team, t, prevSelf);
   prevSelf = [x, y];
 });
-// overlays: throw arcs and splats, the cursor with its cooldown ring, then the HUD
+// overlays inside the pixel buffer: throw arcs and splats, pings, the wait plate, spirits, the blizzard
+let bufView = null; // this frame's buffer view, scaled up for the full-resolution cursor and HUD
 ctx.overlays.push((g, v) => {
+  bufView = v;
   const now = performance.now();
   throws.draw(g, v, now, TEAMS.map((t) => t.color));
   drawPings(g, v, pings, now);
@@ -251,6 +255,10 @@ ctx.overlays.push((g, v) => {
   }
   drawSpirits(g, v, spirits, now);
   drawBlizzard(g, v, blizzardAt, now, still.matches);
+});
+// at full resolution over the presented buffer: the cursor with its cooldown ring, then the HUD
+function drawTop(g, v) {
+  const now = performance.now();
   if (mouse && ctx.predictor) {
     // every throw is aimed, and an aimed throw only hits within RULES.effect of you: a faint ring there, and a dashed cursor past it
     const cd = throws.cooldown(), near = !aimWorld || inEffectRange(ctx.self, aimWorld);
@@ -263,7 +271,7 @@ ctx.overlays.push((g, v) => {
     if (cd) { g.strokeStyle = '#e0a800'; g.lineWidth = 5; g.beginPath(); g.arc(mouse[0], mouse[1], 16, -Math.PI / 2, -Math.PI / 2 + cd * 2 * Math.PI); g.stroke(); }
   }
   hud.draw(g, v, { tick: estTick(), time: now, paint: paintCv, self: ctx.predictor ? ctx.self : null, next: v.next, drop: ctx.drop });
-});
+}
 const track = (e) => { mouse = [e.clientX * (devicePixelRatio || 1), e.clientY * (devicePixelRatio || 1)]; };
 canvas.addEventListener('pointermove', track);
 canvas.addEventListener('pointerdown', (e) => { if (e.button === 0) { holding = true; track(e); } });
@@ -416,13 +424,17 @@ function frame(now) {
   const period = Math.floor(renderTick / HOTSPOT_EVERY);
   const next = ctx.forecast && ctx.drop ? { ...ctx.forecast.at(period + 1), r: ctx.drop.r } : null;
   const pass = ctx.forecast && ctx.scores ? passAt(ctx.forecast, period) : null;
-  draw(g, {
-    w: canvas.width, h: canvas.height, cam: [s.x + (Math.random() - 0.5) * shake, s.y + (Math.random() - 0.5) * shake], time: now, paint: paintCv,
+  const px = screen.size(canvas.width, canvas.height), S = px.S;
+  draw(screen.buf, {
+    w: px.W, h: px.H, cam: [s.x + (Math.random() - 0.5) * shake, s.y + (Math.random() - 0.5) * shake], time: now, paint: paintCv,
     self: ctx.predictor ? { ...s, name: s.name } : null,
     ents: ctx.world.entities(renderTick), drop: ctx.drop, next, overlays: ctx.overlays,
     ring: ctx.drop ? { share, label: hud.lift } : null,
     pass: pass && { ...pass, suits: ctx.scores.suits, refill: fmtClock(refillIn(renderTick)) }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
   });
+  screen.present(g, canvas.width, canvas.height);
+  const b = bufView, you = b.you && { x0: b.you.x0 * S, y0: b.you.y0 * S, x1: b.you.x1 * S, y1: b.you.y1 * S };
+  drawTop(g, { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you });
 }
 
 let chosenTeam = null, token = null; // token: the latest RESUME_TOKEN, in memory only, so a reload is a new player

@@ -265,7 +265,7 @@ export function draw(g, s) {
   if (s.paint) { // only the visible part of the 400 x 400 canvas (a 32000 px destination is slow to clip)
     const u = 25 * k, c0 = Math.max(0, Math.floor((-x0) / u)), r0 = Math.max(0, Math.floor((-y0) / u));
     const c1 = Math.min(400, Math.ceil((w - x0) / u)), r1 = Math.min(400, Math.ceil((h - y0) / u));
-    if (c1 > c0 && r1 > r0) { g.imageSmoothingEnabled = true; g.drawImage(s.paint, c0, r0, c1 - c0, r1 - r0, x0 + c0 * u, y0 + r0 * u, (c1 - c0) * u, (r1 - r0) * u); }
+    if (c1 > c0 && r1 > r0) { g.imageSmoothingEnabled = false; g.drawImage(s.paint, c0, r0, c1 - c0, r1 - r0, x0 + c0 * u, y0 + r0 * u, (c1 - c0) * u, (r1 - r0) * u); }
   }
   g.strokeStyle = 'rgba(120,150,170,0.22)'; g.lineWidth = 1; g.beginPath(); // faint grid so motion reads
   const half = Math.max(w, h) / 2 / k + 50;
