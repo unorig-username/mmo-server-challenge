@@ -17,7 +17,7 @@ import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
 import { Hud, fmtClock, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, meltedBy, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone } from './hud.js';
-import { sound, sting, jingle, mute, unlock } from './audio.js';
+import { sound, sting, jingle, mute, chip } from './audio.js';
 import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, drawBlizzard, SPIRIT_MS, SLEIGH_MS } from './juice.js';
 import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange, refillIn } from './roles.js';
 import { Reconnect } from './reconnect.js';
@@ -97,14 +97,15 @@ addEventListener('keydown', (e) => {
     const n = menuRows(pic).length, d = k === 'ArrowUp' || k === 'w' ? -1 : 1;
     menu.sel = (menu.sel + d + n) % n;
     if (menu.sel < n - 1) pickPic(menu.sel); // landing on a preset shows it at once
-  } else if (k === 'Enter' || k === ' ' || k === 'ArrowLeft' || k === 'ArrowRight') pickPic(menu.sel);
+    chip.sfx('select');
+  } else if (k === 'Enter' || k === ' ' || k === 'ArrowLeft' || k === 'ArrowRight') { pickPic(menu.sel); chip.sfx('select'); }
   e.preventDefault(); e.stopPropagation();
 }, true);
 addEventListener('pointerdown', (e) => {
   if (!menu) return;
   const x = e.clientX * (devicePixelRatio || 1), y = e.clientY * (devicePixelRatio || 1);
   const i = menuBoxes.findIndex((b) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
-  if (i >= 0) { menu.sel = i; pickPic(i); }
+  if (i >= 0) { menu.sel = i; pickPic(i); chip.sfx('select'); }
   e.preventDefault(); e.stopPropagation();
 }, true);
 function stamp(ev) {
@@ -242,14 +243,16 @@ Object.assign(ctx.handlers, {
       for (const t of selfPopups(selfWas, cur, far, meltedBy(s.pickedAt, m.tick))) { // s.pickedAt: still the pickup tick here
         hud.popup(t, performance.now());
         if (HURT[t]) kick(sh, HURT[t], performance.now());
-        if (t === "Suit up! You're a Yeti") stamp({ kind: 'suit' });
+        if (t === "Suit up! You're a Yeti") { stamp({ kind: 'suit' }); chip.sfx('suit'); }
         if (t === 'Delivered!') { // the first of the round offers the crown when no volunteer holds it
           delivered(s.team, m.x, m.y, true);
+          chip.sfx('deliver');
           stamp({ kind: 'deliver', round: hud.start });
           if (!deliveredYet && !volunteer()) hud.offerCrown(m.tick, s.team);
           deliveredYet = true;
         }
       }
+      if (selfWas && selfWas.role !== ROLE.QUEEN && cur.role === ROLE.QUEEN) chip.sfx('crown'); // crowned, by C or conscripted
     }
     const at = pickedAtNext(selfWas, cur, m.tick, s.pickedAt ?? null);
     if (at !== s.pickedAt) s.meltWarned = false; // a new present: warn again before it melts
@@ -345,7 +348,7 @@ addEventListener('keydown', (e) => { // 1-4: a quick-ping to everyone within 150
   pingAt = estTick();
   ctx.net.send(enc.ping(k));
 });
-for (const ev of ['click', 'pointerup', 'keydown']) addEventListener(ev, unlock); // gestures, from the title's Play on: WebKit starts audio only in one
+for (const ev of ['click', 'pointerup', 'keydown']) addEventListener(ev, () => chip.start()); // gestures, from the title's Play on: WebKit starts audio only in one; the first starts the music
 addEventListener('keydown', (e) => { // M: sound off or on
   if (e.key.toLowerCase() === 'm' && !e.repeat && !typing(e)) toast(mute() ? 'Sound off (M)' : 'Sound on (M)', 1500);
 });
