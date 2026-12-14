@@ -12,6 +12,7 @@ const RING = 64; // transitions kept for hit confirmation
 const SIGHT_GAP = 8; // ticks without a sample after which a change happened out of sight
 export const OUT_WINDOW = 4, ROLE_WINDOW = 8; // ticks after your landing (spec 14.9): out shows at once (it beats a throw), a role change can hide behind a showing throw
 const MERIT = { freeze: 10, carrier: 30, wrap: 100, topple: 500 }; // the server's merit (spec 14.9 score-roles)
+const KNOWN = 4096; // names kept for players out of view
 
 // e: {stillSince, runStart, snow}. stillSince = tick the player came to rest (null while moving),
 // runStart = tick the current unbroken run of motion began (null while still), snow = latched snowman.
@@ -94,6 +95,7 @@ export class World {
     this.ringAt = 0;
     this.drops = []; // {team, x, y}: carriers who lost the present as Elves, not out, in the last onState (delivered, or melted)
     this.names = new Map(); // id -> name from an INFO still waiting for its first STATE (reliable frames come first in a tick)
+    this.known = new Map(); // id -> name from every INFO, kept after LEAVE (ids are never reused), so far players stay named
   }
   // track: false on the round's wipe, where every Queen and Yeti changes role. A change seen after a gap of more than
   // SIGHT_GAP ticks happened out of sight, so it is never recorded (it must not count as your hit), nor is a drop.
@@ -120,9 +122,11 @@ export class World {
       if (Math.hypot(r.x - last.x, r.y - last.y) > SNAP) e.s.splice(0, e.s.length - 1); // drop the samples before the jump
     }
   }
-  // The server sends INFO again when a player comes back into view, so no name outlives its player.
+  // The server sends INFO again when a player comes back into view, so no name outlives its player here (known keeps it).
   onLeave(ids) { for (const id of ids) { this.players.delete(id); this.names.delete(id); } }
   onInfo(id, name) {
+    this.known.delete(id); this.known.set(id, name); // the least recently seen first
+    if (this.known.size > KNOWN) this.known.delete(this.known.keys().next().value);
     const e = this.players.get(id);
     if (e) e.name = name;
     else this.names.set(id, name);

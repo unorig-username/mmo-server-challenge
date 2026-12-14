@@ -117,7 +117,7 @@ test('draw: a guess waits at its landing with no splat until the server shows it
 test('draw: a tier label sits on a plate edged in the team colour, full for 1.2 s after landing, then fades', () => {
   const colors = ['#a', '#b', '#c', '#d'], v = { h: 1080, k: 3.2, sx: (x) => x, sy: (y) => y };
   const t = new Throws({ send() {}, now: () => 0 });
-  t.addFx({ from: [0, 0], to: [100, 100], team: 1, tier: 4 }, 0);
+  t.addFx({ from: [0, 0], to: [100, 100], team: 1, tier: 4, own: true }, 0);
   const g = stubContext();
   t.draw(g, v, FLIGHT_MS + 1100, colors);
   assert.deepEqual([g.rec.texts, g.rec.ops.includes('stroke #b 2.5'), g.rec.alphas.at(-2)], [['Boulder!'], true, 1], 'the label at full opacity');
@@ -126,4 +126,31 @@ test('draw: a tier label sits on a plate edged in the team colour, full for 1.2 
   assert.ok(h.rec.alphas.includes(0.5), 'half way through its fade');
   t.draw(stubContext(), v, FLIGHT_MS + 1600, colors);
   assert.equal(t.fx.length, 0, 'gone');
+});
+
+test('throwAt keeps the aim as an offset from you, as the server lands it', () => {
+  const t = new Throws({ send() {}, now: () => 50, pos: () => [400, 400] });
+  t.throwAt(470, 360);
+  assert.deepEqual(t.lastAim, { dx: 70, dy: -40, t: 50 });
+});
+
+test('draw: a landed splat gets its ring and tier label only for your own throw or anyone\'s Avalanche and up', () => {
+  const colors = ['#a', '#b', '#c', '#d'], v = { h: 1080, k: 3.2, sx: (x) => x, sy: (y) => y };
+  const landed = (e) => {
+    const t = new Throws({ send() {}, now: () => 0 }), g = stubContext();
+    t.addFx({ from: [0, 0], to: [100, 100], team: 1, ...e }, 0);
+    t.draw(g, v, FLIGHT_MS + 100, colors);
+    return [g.rec.ops.length > 0, g.rec.texts];
+  };
+  assert.deepEqual(landed({ own: false, tier: 4 }), [false, []], 'another player\'s Boulder: nothing once it lands');
+  assert.deepEqual(landed({ tier: 3 }), [false, []], 'others\' by default');
+  assert.deepEqual(landed({ own: true, tier: 4 }), [true, ['Boulder!']], 'your own');
+  assert.deepEqual(landed({ own: false, tier: 5 }), [true, ['Avalanche!']], 'anyone\'s Avalanche');
+  assert.deepEqual(landed({ own: false, tier: 6 }), [true, ['Snowmageddon!']]);
+  const t = new Throws({ send() {}, now: () => 0 }), g = stubContext();
+  t.addFx({ from: [0, 0], to: [100, 100], team: 1, tier: 2 }, 0);
+  t.draw(g, v, FLIGHT_MS / 2, colors);
+  assert.deepEqual(g.rec.ops, ['fill #fff', 'stroke #b 3'], 'its ball still flies');
+  t.guess(arc(0), 0);
+  assert.equal(t.pending.own, true, 'a guess is your own throw');
 });

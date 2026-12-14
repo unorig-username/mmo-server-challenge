@@ -11,15 +11,16 @@ import { draw, pxPerUnit } from './render.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
-import { Hud, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, meltedBy, crownRefusal } from './hud.js';
+import { Hud, fmtClock, selfPopups, leavesTracks, pickedAtNext, meltWarnDue, meltedBy, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone } from './hud.js';
 import { sound, sting, jingle, mute, unlock } from './audio.js';
 import { penta, climb, kick, shakeAt, addSpirit, drawSpirits, queenFor, SPIRIT_MS, SLEIGH_MS } from './juice.js';
-import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange } from './roles.js';
+import { ROLE, RULES, THREAT, decodeFlags, passAt, inEffectRange, refillIn } from './roles.js';
 import { Reconnect } from './reconnect.js';
 import { pingKind, addPing, drawPings, pingReady, WAIT_MS } from './pings.js';
-import { plateText } from './render.js';
+import { plateText, popAlpha } from './render.js';
 
 const TICK_MS = 50, HOTSPOT_EVERY = 1200, DIRS = 64, MAX_CATCHUP = 200;
+const AHEAD = RULES.effect - 1; // a throw without the mouse lands this far along your last heading: AIM rounds to whole units, and 80 on a diagonal rounds to 80.6, out of hit range
 
 export const ctx = {
   net: null, world: new World(), predictor: null, forecast: null,
@@ -48,18 +49,25 @@ const dirVec = (i) => (i < 0 ? [0, 0] : [Math.cos((i * 2 * Math.PI) / DIRS), Mat
 // ---- game layer: paint, throws, HUD, sound ----
 const paintCv = Object.assign(document.createElement('canvas'), { width: 400, height: 400 });
 const paint = new PaintCanvas(paintCv.getContext('2d'));
-const hud = new Hud((id) => (id === ctx.self.id ? ctx.self.name : ctx.world.players.get(id)?.name || ''), sting);
+const hud = new Hud((id) => (id === ctx.self.id ? ctx.self.name : ctx.world.players.get(id)?.name || ctx.world.known.get(id) || ''), sting);
 const estTick = () => ctx.serverTick + (performance.now() - ctx.serverTickAt) / TICK_MS;
 let useSeq = 0, curStart = null, holding = false, mouse = null, aimWorld = null; // curStart: the round's start at the last TICK_END
 let selfWas = null; // your {role, gift, out} at the previous TICK_END, for pop-ups
+let selfAt = null, crownAt = -Infinity; // your position at the last TICK_END (where the server lands your throw); the tick your last C went
+// The crown across a drop: the round start when you dropped as your team's volunteer Queen, else null; true from the C
+// a restore sends until your TICK_END shows it worked or a SCORES shows a teammate holds it. armedAt: a carrier's first C (ms).
+let crownBack = null, crownWait = false, armedAt = -Infinity, deliveredYet = false; // deliveredYet: this round
+const volunteer = () => isVolunteer(!!ctx.scores?.volunteer, ctx.self.role, crownAt, ctx.scores?.tick ?? hud.start);
 // Your latest landing that can still confirm hits: one is enough, since the 20-tick cooldown outlasts the 8-tick window.
-let mine = null, hitSoundTick = -1, toppleAt = -Infinity;
+let mine = null, hitSoundTick = -1;
+const toppleAt = [-Infinity, -Infinity, -Infinity, -Infinity]; // by the toppled Queen's team: your last TOPPLED! pop-up for her
 // payoff juice (juice.js): the camera shake (none under reduced motion), the hit and delivery ladders, and spirits in flight
 const sh = { amp: 0, at: 0 }, combo = { n: 0, at: -Infinity }, chain = { n: 0, at: -Infinity }, spirits = [], still = matchMedia('(prefers-reduced-motion: reduce)');
-const HURT = { 'Frozen 3s': 'freeze', 'Wrapped! Back to Elf': 'wrap', 'Melted! 10s': 'topple' }; // your own pop-ups that shake the screen
+const HURT = { 'Frozen 3s': 'freeze', 'Frozen 3s · present dropped': 'freeze', 'Wrapped! Back to Elf': 'wrap', 'Melted! 10s': 'topple' }; // your own pop-ups that shake the screen
 const loud = (x, y) => Math.max(0, 1 - Math.hypot(x - ctx.self.x, y - ctx.self.y) / 300); // a sound's volume by its distance from you
-// TOPPLED! from local detection or your TOPPLE event, whichever comes first (a SCORES covers 40 ticks)
-const toppled = (tick) => { if (tick - toppleAt > 40) { toppleAt = tick; hud.popup('TOPPLED!', performance.now()); } };
+// TOPPLED! from local detection or your TOPPLE event, whichever comes first (a SCORES covers 40 ticks). One per toppled
+// Queen: a team's Queen melts for 200 ticks, so a topple of another team's Queen right after gets its own.
+const toppled = (tick, team) => { if (tick - toppleAt[team & 3] >= RULES.melt) { toppleAt[team & 3] = tick; hud.popup('TOPPLED!', performance.now()); } };
 function landed(tick, tier, from, to, aimed) {
   mine = null;
   if (aimed && Math.hypot(to[0] - from[0], to[1] - from[1]) > RULES.effect) return; // beyond 80 units it only paints
@@ -84,7 +92,7 @@ function confirmHits(tick) {
     if (e) e.flashAt = now;
     hud.hit(mine.tick, h, now);
     kick(sh, h.kind, now);
-    if (h.kind === 'topple') toppled(mine.tick);
+    if (h.kind === 'topple') toppled(mine.tick, e?.team);
   }
   if (hits.length && tick !== hitSoundTick) { hitSoundTick = tick; sound(hits[0].kind); jingle(penta(climb(combo, now)), 0.6, true); } // one per tick, whatever the victim count
 }
@@ -107,35 +115,47 @@ const throws = new Throws({
   send: (...f) => ctx.net.send(...f), now: estTick, seq: () => ++useSeq,
   pos: () => (ctx.predictor ? ctx.predictor.position() : [NaN, NaN]),
   onFire(e) {
-    const isSelf = e.id === ctx.self.id, p = isSelf ? ctx.predictor?.position() : ctx.world.players.get(e.id)?.s?.at(-1);
+    const isSelf = e.id === ctx.self.id, p = isSelf ? selfAt : ctx.world.players.get(e.id)?.s?.at(-1); // yours fires on its landing tick's TICK_END
     if (!p) return;
-    const from = Array.isArray(p) ? p : [p.x, p.y], aim = isSelf && throws.lastAim && estTick() - throws.lastAim.t < 12 ? [throws.lastAim.x, throws.lastAim.y] : null;
+    const from = Array.isArray(p) ? p : [p.x, p.y], a = throws.lastAim, aim = isSelf && a && estTick() - a.t < 12 ? [from[0] + a.dx, from[1] + a.dy] : null;
     const to = landing(from, e.octant, aim), now = performance.now();
     if (isSelf) landed(e.tick, e.tier, from, to, !!aim);
     paint.splat(to[0], to[1], SPLAT_R[e.tier - 1], e.team, e.tick);
-    const fx = { from, to, team: e.team, tier: e.tier, name: ctx.world.players.get(e.id)?.name }, f = isSelf ? throws.confirm(fx, now) : throws.addFx(fx, now);
+    const fx = { from, to, team: e.team, tier: e.tier, name: ctx.world.players.get(e.id)?.name, own: isSelf }, f = isSelf ? throws.confirm(fx, now) : throws.addFx(fx, now);
     const vol = loud(to[0], to[1]);
-    if (!f.guessed) sound('throw', vol * 0.6, isSelf); // a guess played it at the key press
-    setTimeout(() => sound(e.tier >= 5 ? 'avalanche' : 'splat', vol, isSelf), Math.max(0, f.t + FLIGHT_MS - now)); // as its ball lands
+    // others' whooshes and small splats are crowd noise: you hear your own throw, and anyone's Boulder and up as it lands
+    if (!f.guessed && isSelf) sound('throw', vol * 0.6, true); // a guess played it at the key press
+    if (isSelf || e.tier >= 4) setTimeout(() => sound(e.tier >= 5 ? 'avalanche' : 'splat', vol, isSelf), Math.max(0, f.t + FLIGHT_MS - now));
     if (e.tier === 6 && vol > 0.3) kick(sh, 'topple', now);
   },
 });
 const last = new Map(); // id -> [x, y, tick] of the previous STATE sample, to fill footprints between samples
 const pings = []; // live quick-pings (pings.js)
 // Fresh Snowfall, from whichever frame first shows the round changed (see Hud.roll)
-const wiped = (changed) => { if (changed) { paint.wipe(); ctx.scores = null; mine = null; ctx.self.lastPick = null; } };
+const wiped = (changed) => { if (changed) { paint.wipe(); ctx.scores = null; mine = null; ctx.self.lastPick = null; deliveredYet = crownWait = false; } };
 // What now (hud.think: the goal, arrow labels, director line, badge and top-centre slot) from your state, every 10th TICK_END
 function think(tick) {
   if (tick < hud.thinkAt) return;
   const s = ctx.self, sc = ctx.scores, t = s.team, f = ctx.forecast, period = Math.floor(tick / HOTSPOT_EVERY);
+  if (ctx.drop) share = paint.ringShare(ctx.drop.x, ctx.drop.y, ctx.drop.r); // one scan for the bar and the rush line, so their % agree
+  let foeYeti = null, fd = 155; // the nearest enemy Yeti in view, for the director line
+  for (const p of ctx.world.players.values()) {
+    const q = p.s?.at(-1), d = q && p.role === ROLE.YETI && !p.out && p.team !== t ? Math.hypot(q.x - s.x, q.y - s.y) : Infinity;
+    if (d <= fd) { fd = d; foeYeti = { x: q.x, y: q.y, team: p.team }; }
+  }
   hud.think({
     tick, role: s.role, team: t, gift: s.gift, out: s.out, outAt: s.outAt, pickedAt: s.pickedAt, lastPick: s.lastPick, x: s.x, y: s.y,
     ring: ctx.drop, next: f ? f.at(period + 1) : null, pass: f && sc ? passAt(f, period) : null, queen: sc?.queen ?? null, suits: sc?.suits ?? 0,
-    volunteer: !!sc?.volunteer, stocking: sc?.stocking[t] ?? 0, target: sc?.target || '-', crowns: sc?.crowns[t] ?? 0, crownsToWin: hud.targets.crowns,
+    volunteer: volunteer(), stocking: sc?.stocking[t] ?? 0, target: sc?.target || '-', crowns: sc?.crowns[t] ?? 0, crownsToWin: hud.targets.crowns,
+    foeYeti, crownsAll: sc?.crowns, share,
   });
 }
 Object.assign(ctx.handlers, {
-  0xa0: (m) => hud.hello(m),
+  0xa0: (m) => { // a rejoin into a newer round moves the start without a wipe: its first delivery offers the crown again
+    const was = hud.start;
+    hud.hello(m);
+    if (hud.start !== was) deliveredYet = crownWait = false;
+  },
   0x82: (m) => { // dispatch already rolled the round, before the World update
     for (const r of m.recs) {
       const prev = last.get(r.id);
@@ -150,6 +170,7 @@ Object.assign(ctx.handlers, {
   0x85: (m) => { throws.onResult(ctx.serverTick + 1, m.outcome); hud.onResult(m); }, // RESULT comes before that tick's TICK_END
   0x88: (m) => { if (m.opcode === 0x03) throws.reject(); }, // a USE too soon: no throw, so your guessed arc goes
   0x87: (m) => {
+    selfAt = [m.x, m.y];
     throws.onFlags(ctx.self.id, m.flags, m.tick);
     wiped(hud.roll(m.tick));
     const s = ctx.self, cur = { role: s.role, gift: s.gift, out: s.out };
@@ -159,7 +180,11 @@ Object.assign(ctx.handlers, {
       for (const t of selfPopups(selfWas, cur, far, meltedBy(s.pickedAt, m.tick))) { // s.pickedAt: still the pickup tick here
         hud.popup(t, performance.now());
         if (HURT[t]) kick(sh, HURT[t], performance.now());
-        if (t === 'Delivered!') delivered(s.team, m.x, m.y, true);
+        if (t === 'Delivered!') { // the first of the round offers the crown when no volunteer holds it
+          delivered(s.team, m.x, m.y, true);
+          if (!deliveredYet && !volunteer()) hud.offerCrown(m.tick, s.team);
+          deliveredYet = true;
+        }
       }
     }
     const at = pickedAtNext(selfWas, cur, m.tick, s.pickedAt ?? null);
@@ -168,6 +193,9 @@ Object.assign(ctx.handlers, {
     if (s.pickedAt != null) s.lastPick = s.pickedAt; // the next present comes 200 ticks after it
     s.outAt = cur.out ? (selfWas?.out ? s.outAt : m.tick) : null;
     if (!s.meltWarned && meltWarnDue(s.pickedAt, m.tick, hud.end)) { s.meltWarned = true; hud.popup('Present melts 0:15', performance.now()); }
+    if (selfWas && selfWas.role !== cur.role) hud.thinkAt = -Infinity; // a new role: its badge and director line at once
+    const done = crownWait && crownWaitDone(cur.role, decodeFlags(m.flags).throwing, !!ctx.scores?.volunteer, ctx.scores?.tick, crownAt);
+    if (done) { if (done === 'taken') toast('A teammate took the crown while you were away'); crownWait = false; }
     selfWas = cur; curStart = hud.start;
     think(m.tick);
   },
@@ -178,7 +206,10 @@ Object.assign(ctx.handlers, {
       ctx.scores = m;
       for (const e of m.events) if (e.kind === 7) lifted(e.team & 3, e.x, e.y, m.loads[e.team & 3]);
     }
-    if (m.events.some((e) => e.kind === 8 && e.id === ctx.self.id)) toppled(m.tick); // shown already if detected locally
+    for (const e of m.events) {
+      if (e.kind === 8 && e.id === ctx.self.id) toppled(m.tick, e.team >> 4); // shown already if detected locally
+      if (e.kind === 9 && e.id === ctx.self.id) hud.popup('You sealed it! +500', performance.now());
+    }
   },
   // a window or minimap from before the wipe would repaint the old round
   0xa2: (m) => { wiped(hud.roll(m.tick)); if (m.tick >= hud.start) paint.applyWindow(m); },
@@ -197,10 +228,10 @@ ctx.overlays.push((g, v) => {
   const now = performance.now();
   throws.draw(g, v, now, TEAMS.map((t) => t.color));
   drawPings(g, v, pings, now);
-  if (now - waitAt < WAIT_MS && ctx.predictor) { // a greyed "wait" under your feet: a ping pressed inside its cooldown
+  if (now - waitAt < WAIT_MS && ctx.predictor) { // "wait" on an ink plate under your feet: a ping pressed inside its cooldown
     const u = Math.max(0.8, v.h / 1080);
-    g.globalAlpha = 1 - (now - waitAt) / WAIT_MS;
-    plateText(g, 'wait', v.sx(ctx.self.x), v.sy(ctx.self.y) + 13 * v.k + 16 * u, 14 * u, u, '#7d8b96', '#fff');
+    g.globalAlpha = popAlpha(now - waitAt);
+    plateText(g, 'wait', v.sx(ctx.self.x), v.sy(ctx.self.y) + 13 * v.k + 16 * u, 14 * u, u);
     g.globalAlpha = 1;
   }
   drawSpirits(g, v, spirits, now);
@@ -212,10 +243,10 @@ ctx.overlays.push((g, v) => {
     g.globalAlpha = 1; g.setLineDash(near ? [] : [5, 5]);
     g.strokeStyle = cd || !near ? 'rgba(18,32,43,0.5)' : '#12202b'; g.lineWidth = 3;
     g.beginPath(); g.arc(mouse[0], mouse[1], 16, 0, 7); g.stroke(); g.setLineDash([]);
-    if (!near) { g.font = `600 ${Math.round(12 * Math.max(0.8, v.h / 1080))}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = 'rgba(18,32,43,0.7)'; g.fillText('too far', mouse[0], mouse[1] + 32); }
+    if (!near) { g.font = `600 ${Math.round(12 * Math.max(0.8, v.h / 1080))}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = 'rgba(18,32,43,0.7)'; g.fillText('paints only', mouse[0], mouse[1] + 32); }
     if (cd) { g.strokeStyle = '#e0a800'; g.lineWidth = 5; g.beginPath(); g.arc(mouse[0], mouse[1], 16, -Math.PI / 2, -Math.PI / 2 + cd * 2 * Math.PI); g.stroke(); }
   }
-  hud.draw(g, v, { tick: estTick(), time: now, paint: paintCv, self: ctx.predictor ? ctx.self : null, next: v.next });
+  hud.draw(g, v, { tick: estTick(), time: now, paint: paintCv, self: ctx.predictor ? ctx.self : null, next: v.next, drop: ctx.drop });
 });
 const track = (e) => { mouse = [e.clientX * (devicePixelRatio || 1), e.clientY * (devicePixelRatio || 1)]; };
 canvas.addEventListener('pointermove', track);
@@ -223,11 +254,11 @@ canvas.addEventListener('pointerdown', (e) => { if (e.button === 0) { holding = 
 addEventListener('pointerup', () => { holding = false; });
 addEventListener('keydown', (e) => { if (e.code === 'Space' && !typing(e)) { holding = true; e.preventDefault(); } });
 addEventListener('keyup', (e) => { if (e.code === 'Space') holding = false; });
-addEventListener('keydown', (e) => { // C: take your team's crown, or keep it as its conscript Queen
+addEventListener('keydown', (e) => { // C: take your team's crown, or keep it as its conscript Queen; a carrier presses twice
   if (e.key.toLowerCase() !== 'c' || e.repeat || typing(e)) return;
-  const no = crownRefusal(ctx.self.role, !!ctx.scores?.volunteer, ctx.self.out);
-  if (no) toast(no, 2000);
-  else ctx.net.send(enc.crown());
+  const s = ctx.self, now = performance.now(), no = crownRefusal(s.role, volunteer(), s.out, s.gift, now - armedAt < 2000);
+  if (no) { toast(no, 2000); if (no.startsWith('C again')) armedAt = now; }
+  else { ctx.net.send(enc.crown()); crownAt = estTick(); armedAt = -Infinity; hud.put('offer', null); hud.thinkAt = -Infinity; } // a conscript Queen's line turns at once
 });
 let pingAt = -Infinity, waitAt = -Infinity; // your last sent ping (estimated server tick); a press inside its cooldown (ms)
 addEventListener('keydown', (e) => { // 1-4: a quick-ping to everyone within 150 units; the server takes one per 2 s
@@ -242,8 +273,8 @@ addEventListener('keydown', (e) => { // M: sound off or on
   if (e.key.toLowerCase() === 'm' && !e.repeat && !typing(e)) toast(mute() ? 'Sound off (M)' : 'Sound on (M)', 1500);
 });
 
-let seq = 0, sentDir = -1, localTick = 0, lastTickAt = 0, disp = null, firstSnowmanShown = false;
-let frameNo = 0, share = [0, 0, 0, 0]; // the ring share scans ~200 cells: every 10th frame is enough
+let seq = 0, sentDir = -1, lastDir = 0, localTick = 0, lastTickAt = 0, disp = null, firstSnowmanShown = false;
+let share = [0, 0, 0, 0]; // painted cells in Santa's ring by team, scanned (~200 cells) on the think cadence
 // Leaving the window lets go of every key and a held throw, and stops you now: a hidden tab gets no frames, so pumpTicks
 // would not send the stop, and the server keeps the last MOVE until you come back.
 function letGo() {
@@ -301,7 +332,13 @@ function dispatch(op, view) {
       break;
     case 0xa5: // RESUME_TOKEN: in the join bundle, and again when a RESUME brought your team and merit back
       token = m.token;
-      if (m.restored) toast('Welcome back! Team and merit kept; paint points restart.'); // Fresh Tracks are not kept
+      if (m.restored) { // Fresh Tracks are not kept
+        // a volunteer Queen back in the round she dropped in (GAME_HELLO has set it) presses C again, as she did before
+        crownWait = recrown(crownBack, hud.start);
+        if (crownWait) { ctx.net.send(enc.crown()); crownAt = estTick(); }
+        crownBack = null;
+        toast(`Welcome back! ${crownWait ? 'Crown, team' : 'Team'} and merit kept; paint points restart.`);
+      }
       break;
   }
   ctx.handlers[op]?.(m);
@@ -320,6 +357,7 @@ function pumpTicks(now) {
         ctx.net.send(enc.move(++seq, vx, vy));
         ctx.predictor.move(seq, vx, vy);
         sentDir = d;
+        if (d >= 0) lastDir = d; // where Space throws before the mouse moves
       }
     }
     ctx.predictor.tick();
@@ -347,9 +385,9 @@ function frame(now) {
     s.snowman = isSnowman(s.e, localTick);
     if (s.snowman && !firstSnowmanShown) { firstSnowmanShown = true; toast("You're a snowman. Move to thaw."); }
   }
-  if (ctx.predictor && mouse) { // the cursor in world units, then auto-throw while held (throwAt checks the cooldown)
-    const k = pxPerUnit(canvas.height);
-    aimWorld = [s.x + (mouse[0] - canvas.width / 2) / k, s.y + (mouse[1] - canvas.height / 2) / k];
+  if (ctx.predictor && (mouse || holding)) { // the cursor in world units (else ahead of you), then auto-throw while held (throwAt checks the cooldown)
+    const k = pxPerUnit(canvas.height), [ux, uy] = dirVec(lastDir);
+    aimWorld = mouse ? [s.x + (mouse[0] - canvas.width / 2) / k, s.y + (mouse[1] - canvas.height / 2) / k] : [s.x + ux * AHEAD, s.y + uy * AHEAD];
     if (holding && throws.throwAt(aimWorld[0], aimWorld[1]) && !s.out) { // your arc and whoosh at once; the server's throw adopts the arc
       const to = landing([s.x, s.y], 0, aimWorld);
       throws.guess({ from: [s.x, s.y], to, team: s.team }, now);
@@ -361,14 +399,13 @@ function frame(now) {
   const renderTick = ctx.serverTick + (now - ctx.serverTickAt) / TICK_MS;
   const period = Math.floor(renderTick / HOTSPOT_EVERY);
   const next = ctx.forecast && ctx.drop ? { ...ctx.forecast.at(period + 1), r: ctx.drop.r } : null;
-  if (ctx.drop && frameNo++ % 10 === 0) share = paint.ringShare(ctx.drop.x, ctx.drop.y, ctx.drop.r);
   const pass = ctx.forecast && ctx.scores ? passAt(ctx.forecast, period) : null;
   draw(g, {
     w: canvas.width, h: canvas.height, cam: [s.x + (Math.random() - 0.5) * shake, s.y + (Math.random() - 0.5) * shake], time: now, paint: paintCv,
     self: ctx.predictor ? { ...s, name: s.name } : null,
     ents: ctx.world.entities(renderTick), drop: ctx.drop, next, overlays: ctx.overlays,
     ring: ctx.drop ? { share, label: hud.lift } : null,
-    pass: pass && { ...pass, suits: ctx.scores.suits }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
+    pass: pass && { ...pass, suits: ctx.scores.suits, refill: fmtClock(refillIn(renderTick)) }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
   });
 }
 
@@ -388,6 +425,7 @@ function join() {
   ctx.net.send(...f);
 }
 function dropped() {
+  crownBack = crownBackAt(ctx.self.role, volunteer(), ctx.self.out, hud.start);
   ctx.predictor = null; // no input and no local movement until the next WELCOME
   const wait = rc.closed(performance.now());
   if (wait !== null) setTimeout(join, wait);

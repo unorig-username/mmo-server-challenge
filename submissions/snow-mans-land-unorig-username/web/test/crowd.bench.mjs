@@ -1,5 +1,5 @@
 // Microbench: the JS cost of one draw() frame with n players within 150 units of you, on a context that draws nothing.
-// You are a Queen (most of the crowd is prey) or a Yeti (most enemies within 60 are threats). Rasterising is the
+// You are a Queen (only enemy carriers within 80 are prey, every enemy Yeti a threat) or a Yeti (most enemies within 60 are threats). Rasterising is the
 // browser's share and is not in it.
 //   node web/test/crowd.bench.mjs [n] [js dir, default ../js/] [queen | yeti]
 import { pathToFileURL } from 'node:url';

@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, meltedBy, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, Hud,
-  goalFor, director, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, Announcer, scoreBeats } from '../js/hud.js';
+import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, meltedBy, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, labelAlpha, Hud,
+  goalFor, director, rushText, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone, Announcer, scoreBeats } from '../js/hud.js';
 import { decodeFlags, ROLE } from '../js/roles.js';
+import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
 
 const names = (id) => ({ 7: 'Kai' })[id] || '';
@@ -48,7 +49,7 @@ test('selfPopups: your own flags, previous then current', () => {
   assert.deepEqual(selfPopups(carrier, elf), ['Delivered!']);
   assert.deepEqual(selfPopups(carrier, elf, false, true), ['Present melted'], 'a melt is no delivery');
   assert.deepEqual(selfPopups(elf, carrier, false, true), ['+1 present']);
-  assert.deepEqual(selfPopups(carrier, frozen), ['Frozen 3s'], 'a frozen carrier drops the present, nothing was delivered');
+  assert.deepEqual(selfPopups(carrier, frozen), ['Frozen 3s · present dropped'], 'a frozen carrier drops the present, nothing was delivered');
   assert.deepEqual(selfPopups(elf, queen), ["Crowned! You're the Queen"]);
   assert.deepEqual(selfPopups(yeti, elf), ['Wrapped! Back to Elf']);
   assert.deepEqual(selfPopups(queen, elf, true), ["Crown passed on: stay near Santa's ring"], 'a stray conscript handed on, over 400 from the ring (main.js drops it at the wipe)');
@@ -156,8 +157,8 @@ test('Hud: a late SCORES or GAME_HELLO from before the wipe changes nothing (new
 });
 
 test('bannerText: the celebration and the Snow Day truce', () => {
-  assert.deepEqual(bannerText({ kind: 'truce', team: 0, path: 1, id: 7 }, 140, 'Lee88'), ['Team Candy Cane win by Stuffed Stocking, sealed by Lee88 · Fresh Snowfall in 0:07', '']);
-  assert.deepEqual(bannerText({ kind: 'truce', team: 0, path: 2 }, 140, ''), ['Team Candy Cane win by Sleigh Ride · Fresh Snowfall in 0:07', '']);
+  assert.deepEqual(bannerText({ kind: 'truce', team: 0, path: 1, id: 7 }, 140, 'Lee88'), ['Team Candy Cane win by Stuffed Stocking!', 'Sealed by Lee88 · Fresh Snowfall in 0:07']);
+  assert.deepEqual(bannerText({ kind: 'truce', team: 0, path: 2 }, 140, ''), ['Team Candy Cane win by Sleigh Ride!', 'Fresh Snowfall in 0:07']);
   assert.deepEqual(bannerText({ kind: 'truce', team: 2, path: 3 }, 140, ''), ['Team Yellow Snow win by Snow Day!', 'Christmas Truce: scores are frozen. Fresh Snowfall in 0:07.']);
   assert.deepEqual(bannerText({ kind: 'truce' }, 140, ''), ['Christmas Truce', 'Scores are frozen. Fresh Snowfall in 0:07.']);
 });
@@ -244,13 +245,14 @@ test('Hud.hit: no bump when a SCORES at or after the landing tick is already in'
 });
 
 // What now (spec 14.9). Tick 1500: 300 ticks since the jump at 1200, 900 (45 s) to lift-off at 2400.
-const ring = { x: 5000, y: 5000, r: 200 }, next = { x: 8000, y: 5000 };
+const ring = { x: 5000, y: 5000, r: 200 }, next = { x: 8000, y: 5000 }, bounce = { x: 5300, y: 5200 }; // bounce: the next drop on the ring's rooftop
 const me = (o) => ({ tick: 1500, role: ROLE.ELF, team: 0, gift: false, out: false, outAt: null, pickedAt: null, lastPick: null, x: 500, y: 5000,
   ring, next, pass: { x: 3000, y: 3000 }, queen: { x: 5100, y: 5000 }, suits: 5, volunteer: false, stocking: 33, target: 250, crowns: 1, crownsToWin: 3, held: null, ...o });
 
 test('goalFor: an Elf heads for the ring she can reach before lift-off, else the next; a carrier for her Queen, or the ring after a recent jump when she is far; a Yeti or Queen for the ring', () => {
   assert.equal(goalFor(me({ x: 500 })), 'ring', '4,500 away: 45 s, just in time');
   assert.equal(goalFor(me({ x: 499 })), 'next', '45.01 s: Santa lifts off first');
+  assert.equal(goalFor(me({ x: 499, next: bounce })), 'ring', 'he lands on the same rooftop again: one place, one arrow');
   assert.equal(goalFor(me({ x: 4999, tick: 2390 })), 'ring', 'inside the ring');
   assert.equal(goalFor(me({ gift: true, x: 5300 })), 'queen', 'she is 200 away');
   assert.equal(goalFor(me({ gift: true, x: 5500 })), 'ring', '400 away, 15 s after a jump: meet her at the ring she is heading for');
@@ -261,41 +263,111 @@ test('goalFor: an Elf heads for the ring she can reach before lift-off, else the
   assert.equal(goalFor(me({ role: ROLE.QUEEN, x: 0 })), 'ring');
 });
 
-test('director: the first true condition of the six', () => {
+test('director: the first true condition of the nine: out, truce, carrying, Yeti, rush, next present, Press C, walk, role hint', () => {
   const line = (o) => director(me(o)).text;
   assert.equal(line({ out: true, outAt: 1482 }), 'Frozen: thaw in 2.1 s');
   assert.equal(line({ out: true, role: ROLE.QUEEN, outAt: 1440 }), 'Melted: back in 7 s');
   const carry = (o) => line({ tick: 1900, gift: true, pickedAt: 1540, ...o }); // 700 ticks after the jump; melts in 840
-  assert.equal(carry({ x: 3900 }), 'Deliver: Queen 12 s away · melts 0:42');
-  assert.equal(carry({ x: 3900, suits: 0 }), 'Deliver: Queen 12 s away · melts 0:42', 'the empty pass is further than the Queen');
-  assert.equal(carry({ suits: 0 }), 'Deliver: Queen 46 s away · melts 0:42 · Yeti Pass empty', 'the empty pass is nearer');
-  assert.equal(carry({ suits: 0, pass: null }), 'Deliver: Queen 46 s away · melts 0:42', 'no pass in the first minute');
-  assert.equal(line({ gift: true, pickedAt: 1140, x: 3900 }), "Deliver: meet your Queen at Santa's ring · melts 0:42", 'she is 1,200 away just after a jump: as the arrow says');
-  assert.equal(line({ gift: true, pickedAt: 1140, queen: null }), "Deliver: meet your Queen at Santa's ring · melts 0:42", 'no Queen yet');
+  assert.equal(carry({ x: 4500 }), 'Deliver: Queen 6 s away · melts 0:42', 'the pass is over twice as far as the Queen: no offer');
+  assert.equal(carry({ x: 3900, pass: null }), 'Deliver: Queen 12 s away · melts 0:42', 'no pass in the first minute');
+  // the pass 9 s off, the Queen 12 s: both uses of the present (design 14.11)
+  const pass = { x: 3000, y: 5000 }, offer = (o) => carry({ x: 3900, pass, ...o });
+  assert.equal(offer({ suits: 7 }), 'Deliver: Queen 12 s away · melts 0:42 · or Yeti Pass 9 s (7 suits)');
+  assert.equal(offer({ suits: 1 }), 'Deliver: Queen 12 s away · melts 0:42 · or Yeti Pass 9 s (1 suit)');
+  assert.equal(offer({ suits: 0 }), 'Deliver: Queen 12 s away · melts 0:42 · Yeti Pass refills in 0:25', 'empty at 1900: it refills at the jump');
+  assert.equal(line({ tick: 1560, gift: true, pickedAt: 1200, x: 3900, pass, suits: 0 }), "Deliver: meet your Queen at Santa's ring · melts 0:42 · Yeti Pass refills in 0:12", 'empty at 1560: the mid refill at 1800');
+  assert.equal(offer({ suits: 7, wipeIn: 579 }), 'Deliver: Queen 12 s away · melts 0:42 · too late to suit up', 'the round ends under 20 s after the 9 s walk');
+  assert.equal(offer({ suits: 7, wipeIn: 580 }), 'Deliver: Queen 12 s away · melts 0:42 · or Yeti Pass 9 s (7 suits)', '20 s to spare');
+  assert.equal(offer({ suits: 7, queen: null }), "Deliver: meet your Queen at Santa's ring · melts 0:42 · or Yeti Pass 9 s (7 suits)", 'no Queen yet: weighed against the ring, 11 s off');
+  assert.equal(line({ gift: true, pickedAt: 1140, x: 3900, pass: null }), "Deliver: meet your Queen at Santa's ring · melts 0:42", 'she is 1,200 away just after a jump: as the arrow says');
+  assert.equal(line({ gift: true, pickedAt: 1140, queen: null, pass: null }), "Deliver: meet your Queen at Santa's ring · melts 0:42", 'no Queen yet');
   assert.equal(line({ gift: true, pickedAt: 1140, wipeIn: 140 }), 'Truce: Fresh Snowfall in 0:07', 'deliveries are frozen in the truce');
   assert.equal(line({ x: 4600, wipeIn: 200 }), 'Truce: Fresh Snowfall in 0:10', 'beats Press C: nothing scores in the truce');
   assert.equal(line({ x: 4600, wipeIn: 201 }), "Press C: be your team's Queen");
   assert.equal(line({ out: true, outAt: 1482, wipeIn: 140 }), 'Frozen: thaw in 2.1 s', 'out beats the truce');
-  assert.equal(line({ lastPick: 1440, x: 5000 }), 'Next present in 0:07', 'beats Press C in the ring');
+  assert.equal(line({ lastPick: 1440, x: 5000 }), 'Next present in 0:07 · or press C to be Queen', 'beats Press C in the ring, and offers it');
+  assert.equal(line({ lastPick: 1440, x: 5000, volunteer: true }), 'Next present in 0:07', 'a volunteer holds the crown: no offer');
   assert.equal(line({ lastPick: 1300, x: 4600 }), "Press C: be your team's Queen", 'the next present is due; 400 from the ring');
   assert.equal(line({ x: 4600, volunteer: true }), "Grab a present in Santa's ring", 'a volunteer holds the crown');
   assert.equal(line({ x: 4599 }), "Grab a present in Santa's ring", '401 away');
+  assert.equal(line({ x: 499 }), 'Hold Space as you walk: your splats paint snow for Team Candy Cane', 'the next rooftop, 75 s off');
+  assert.equal(line({ x: 499, next: bounce }), 'Hold Space as you walk: your splats paint snow for Team Candy Cane', 'a bounce: the ring, 45 s off');
+  // tick 2390: Santa lifts off in 0.5 s, so the 3 s to his ring is too late; his next rooftop is 18 s off
+  assert.equal(line({ tick: 2390, x: 4700, next: { x: 6500, y: 5000 }, volunteer: true }), "Head for Santa's next rooftop (big arrow)", 'the goal arrow points at the next rooftop');
   assert.equal(line({ role: ROLE.QUEEN, x: 5000, volunteer: true }), 'Walk into teammates carrying gift boxes: stocking 33/250');
   assert.equal(line({ role: ROLE.QUEEN, x: 5000 }), "Stay near Santa's ring, or press C to keep the crown", 'a conscript Queen');
   assert.equal(line({ role: ROLE.YETI, x: 5000 }), 'Hunt enemy Queens (gold halos): 1/3 topples');
-  assert.equal(director(me({ x: 4600 })).cond, 5);
+  const rush = { tick: 2240, x: 5000, team: 3, share: [25, 31, 18, 26], start: 600, end: 6600 };
+  assert.equal(line(rush), "Lift-off 0:08: splat Santa's ring! Frostbites 26% vs Evergreens 31%", 'beats Press C');
+  assert.equal(line({ ...rush, lastPick: 2200 }), "Lift-off 0:08: splat Santa's ring! Frostbites 26% vs Evergreens 31%", 'beats Next present');
+  assert.equal(line({ ...rush, foeYeti: { x: 5050, y: 5000, team: 1 } }), 'Splat that Yeti (white ring): +100', 'a Yeti beats it');
+  assert.equal(director(me({ x: 4600 })).cond, 7);
+  assert.equal(director(me(rush)).cond, 5);
+  assert.equal(director(me({ x: 499 })).cond, 8);
+});
+
+test('rushText: your share of the painted ring against the best rival, leading, trailing or tied', () => {
+  assert.equal(rushText([25, 26, 18, 31], 3, 160), "Lift-off 0:08: you lead Santa's ring 31% to 26%, keep splatting");
+  assert.equal(rushText([25, 31, 18, 26], 3, 160), "Lift-off 0:08: splat Santa's ring! Frostbites 26% vs Evergreens 31%");
+  assert.equal(rushText([25, 31, 13, 31], 3, 160), "Lift-off 0:08: splat Santa's ring! Frostbites 31% vs Evergreens 31%", 'a tie loads no sleigh');
+  assert.equal(rushText([0, 0, 0, 0], 0, 40), "Lift-off 0:02: splat Santa's ring! Candy Cane 0% vs Evergreens 0%", 'all snow');
+  assert.equal(rushText([0, 0, 1, 0], 2, 200), "Lift-off 0:10: you lead Santa's ring 100% to 0%, keep splatting");
+});
+
+test('director: the lift-off rush only in the last 10 s before a loading lift-off, in or near the ring, without a present', () => {
+  const rush = (o) => director(me({ tick: 2240, x: 5000, team: 3, share: [25, 31, 18, 26], start: 600, end: 6600, volunteer: true, ...o })).text;
+  const go = "Lift-off 0:08: splat Santa's ring! Frostbites 26% vs Evergreens 31%";
+  assert.equal(rush({}), go);
+  assert.equal(rush({ tick: 2200 }), "Lift-off 0:10: splat Santa's ring! Frostbites 26% vs Evergreens 31%", '10 s left');
+  assert.equal(rush({ tick: 2199 }), "Grab a present in Santa's ring", '10.05 s left');
+  assert.equal(rush({ x: 4680 }), go, '320 units out: the radius and 120');
+  assert.equal(rush({ x: 4679 }), "Grab a present in Santa's ring", '321 units out');
+  assert.equal(rush({ start: 1900, end: 7900 }), "Grab a present in Santa's ring", "no sleigh in a round's first 30 s");
+  assert.equal(rush({ end: 2400, wipeIn: 160 }), 'Truce: Fresh Snowfall in 0:08', 'the truce');
+  assert.equal(rush({ end: 2500, wipeIn: 260 }), "Grab a present in Santa's ring", 'a lift-off in the truce loads none');
+  assert.equal(rush({ gift: true, pickedAt: 2200, pass: null }), 'Deliver: Queen 1 s away · melts 0:58', 'a carrier delivers');
+  assert.equal(rush({ role: ROLE.QUEEN }), 'Walk into teammates carrying gift boxes: stocking 33/250', 'Elves only');
+  assert.equal(rush({ role: ROLE.YETI }), 'Hunt enemy Queens (gold halos): 1/3 topples', 'Elves only');
+  assert.equal(rush({ share: undefined }), "Grab a present in Santa's ring", 'no share yet');
+  assert.equal(rush({ ring: null }), "Grab a present in Santa's ring", 'no ring yet');
+});
+
+test('director: an Elf without a present whose goal is over 20 s away is told to paint as she walks', () => {
+  const walk = (o) => director(me({ volunteer: true, ...o })).text;
+  assert.equal(walk({ x: 2999 }), 'Hold Space as you walk: your splats paint snow for Team Candy Cane', 'the ring 20.01 s off');
+  assert.equal(walk({ x: 3000 }), "Grab a present in Santa's ring", '20 s off');
+  assert.equal(walk({ x: 0, team: 3 }), 'Hold Space as you walk: your splats paint snow for the Frostbites', 'the next rooftop, 80 s off');
+  assert.equal(walk({ x: 0, volunteer: false }), 'Hold Space as you walk: your splats paint snow for Team Candy Cane', 'Press C is for the ring');
+  assert.equal(walk({ x: 4600, volunteer: false }), "Press C: be your team's Queen", 'at the ring');
+  assert.equal(walk({ x: 0, role: ROLE.YETI }), 'Hunt enemy Queens (gold halos): 1/3 topples');
+  assert.equal(walk({ x: 0, role: ROLE.QUEEN }), 'Walk into teammates carrying gift boxes: stocking 33/250');
+  assert.equal(walk({ x: 0, ring: null }), "Grab a present in Santa's ring", 'no ring yet');
+});
+
+test('director: an enemy Yeti in view tells a Queen to keep moving and an Elf to splat it, at match point too', () => {
+  const yeti = { x: 700, y: 5000, team: 1 }, line = (o) => director(me({ foeYeti: yeti, crownsAll: [1, 0, 0, 0], ...o }));
+  assert.equal(line({ role: ROLE.QUEEN, x: 5000, volunteer: true, foeYeti: { x: 5180, y: 5000, team: 1 } }).text, 'Enemy Yeti 2 s away: it topples you, keep moving', 'over her stocking line');
+  assert.deepEqual([line({}).cond, line({}).text], [4, 'Splat that Yeti (white ring): +100'], 'right after carrying');
+  assert.equal(line({ crownsAll: [1, 2, 0, 0] }).text, 'Splat that Yeti (white ring): +100 · one topple from winning!', 'its team is at match point');
+  assert.equal(line({ crownsAll: [2, 1, 0, 0] }).text, 'Splat that Yeti (white ring): +100', 'your own team at match point is not its');
+  assert.equal(line({ lastPick: 1440, x: 5000 }).text, 'Splat that Yeti (white ring): +100', 'beats Next present');
+  assert.equal(line({ gift: true, pickedAt: 1140, x: 3900, pass: null }).text, "Deliver: meet your Queen at Santa's ring · melts 0:42", 'a carrier delivers first');
+  assert.equal(line({ role: ROLE.YETI, x: 5000 }).text, 'Hunt enemy Queens (gold halos): 1/3 topples', 'a Yeti fears no Yeti');
+  assert.equal(line({ out: true, outAt: 1482 }).text, 'Frozen: thaw in 2.1 s');
+  assert.equal(line({ wipeIn: 140 }).text, 'Truce: Fresh Snowfall in 0:07');
+  assert.equal(line({ foeYeti: null, x: 4600, volunteer: true }).text, "Grab a present in Santa's ring", 'none in view');
 });
 
 test('director: a line holds at least 3 s, a more urgent one shows at once, and a held line keeps counting down', () => {
   const c = director(me({ tick: 1500, x: 4600 }));
-  assert.equal(c.cond, 5);
+  assert.equal(c.cond, 7);
   assert.equal(director(me({ tick: 1550, x: 0, held: c })), c, 'out of reach, but held');
-  assert.equal(director(me({ tick: 1560, x: 0, held: c })).cond, 6, 'after 3 s');
+  assert.equal(director(me({ tick: 1560, x: 0, held: c })).cond, 8, 'after 3 s');
   const f = director(me({ tick: 1510, x: 4600, out: true, outAt: 1505, held: c }));
   assert.deepEqual([f.cond, f.at, f.text], [1, 1510, 'Frozen: thaw in 2.8 s'], 'frozen beats the held line at once');
   const n = director(me({ tick: 1500, lastPick: 1400 }));
   const n2 = director(me({ tick: 1520, lastPick: 1400, held: n }));
-  assert.deepEqual([n.text, n2.text, n2.at], ['Next present in 0:05', 'Next present in 0:04', 1500]);
+  assert.deepEqual([n.text, n2.text, n2.at], ['Next present in 0:05 · or press C to be Queen', 'Next present in 0:04 · or press C to be Queen', 1500]);
   assert.equal(director(me({ tick: 1530, lastPick: 1400, held: n2 })), n2, 'same text: the same object, so it is not measured again');
 });
 
@@ -303,19 +375,54 @@ test('Hud.think: every 10 ticks; the badge names your team; the lift-off label s
   const h = new Hud(names);
   h.hello({ roundLen: 6000, roundOffset: 600, targets: { crowns: 3, loads: 3 } });
   h.think(me({ tick: 1500, x: 4600 }));
-  assert.equal(h.line.cond, 5);
+  assert.equal(h.line.cond, 7);
   h.think(me({ tick: 1509, out: true, outAt: 1505 }));
-  assert.equal(h.line.cond, 5, 'not due until 1510');
+  assert.equal(h.line.cond, 7, 'not due until 1510');
   h.think(me({ tick: 1510, out: true, outAt: 1505 }));
   assert.equal(h.line.cond, 1);
-  assert.equal(h.badge.text, 'You: ELF (Candy Cane, frozen), beats YETI, fears QUEEN');
+  assert.equal(h.badge.text, 'You: ELF (Candy Cane, frozen), beats YETI, fears enemy QUEENS');
   assert.equal(h.lift.text, 'Santa lifts off 0:45');
-  assert.deepEqual([h.goal, h.arrows.ring.text, h.arrows.next.text, h.arrows.queen.text, h.arrows.pass.text],
-    ['next', "Santa's ring: 45 s", "Santa's next rooftop: 75 s (lands 0:45)", 'Your Queen: 46 s', 'Yeti Pass: 32 s'], '45 s away with 44.5 s left: the next ring');
+  assert.deepEqual([h.goal, h.arrows.ring.text, h.arrows.next.text, h.arrows.queen.text, h.arrows.pass],
+    ['next', "Santa's ring: 45 s", "Santa's next rooftop: 75 s (lands 0:45)", 'Your Queen: 46 s', null], '45 s away with 44.5 s left: the next ring; no pass arrow without a present');
   const r = new Hud(names);
   r.hello({ roundLen: 6000, roundOffset: 1900, targets: {} });
   r.think(me({ tick: 2000 }));
   assert.equal(r.lift.text, 'Santa lifts off 0:20 (no sleigh this time)', "the jump at 2400 is in the round's first 30 s");
+  const b = new Hud(names);
+  b.think(me({ x: 0, next: bounce }));
+  assert.deepEqual([b.goal, b.arrows.ring.text], ['ring', "Santa's ring: 50 s (lands again 0:45)"], 'a bounce: the ring arrow says when Santa is back');
+  b.think(me({ tick: 1510, x: 4000, next: bounce }));
+  assert.equal(b.arrows.ring.text, "Santa's ring: 10 s", 'there before he lifts off');
+});
+
+test("Hud.think: the rush line reads the round's start and end, as the lift-off label does", () => {
+  const h = new Hud(names), st = me({ tick: 2240, x: 5000, team: 3, share: [25, 31, 18, 26] });
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
+  h.think(st);
+  assert.equal(h.line.text, "Lift-off 0:08: splat Santa's ring! Frostbites 26% vs Evergreens 31%");
+  const r = new Hud(names);
+  r.hello({ roundLen: 6000, roundOffset: 1900, targets: {} });
+  r.think(st);
+  assert.equal(r.line.text, "Press C: be your team's Queen", 'no sleigh this time');
+});
+
+test("Hud.think: only an Elf gets the Queen arrow; a Queen's own SCORES position is up to 2 s old", () => {
+  for (const role of [ROLE.QUEEN, ROLE.YETI]) {
+    const h = new Hud(names);
+    h.think(me({ role }));
+    assert.equal(h.arrows.queen, null, `role ${role}`);
+  }
+});
+
+test('Hud.think: the Yeti Pass arrow only for a carrier who can still suit up (design 14.11)', () => {
+  const arrow = (o, end = 6600) => { const h = new Hud(names); h.hello({ roundLen: end - 600, roundOffset: 600, targets: {} }); h.think(me(o)); return h.arrows.pass?.text ?? null; };
+  assert.equal(arrow({ gift: true }), 'Yeti Pass: 32 s', '5 suits left');
+  for (const o of [{}, { role: ROLE.QUEEN }, { role: ROLE.YETI }]) assert.equal(arrow(o), null, `no present: ${JSON.stringify(o)}`);
+  assert.equal(arrow({ gift: true, suits: 0 }), 'Yeti Pass: 32 s', 'empty, but the refill at 1800 lands before her 32 s walk ends');
+  assert.equal(arrow({ gift: true, suits: 0, x: 2900, y: 3000 }), null, 'empty, and she would be there 14 s before the refill');
+  assert.equal(arrow({ gift: true, suits: 0, tick: 1900 }), null, 'empty after the mid refill: the next one is at the jump, at the next pass');
+  assert.equal(arrow({ gift: true }, 2540), 'Yeti Pass: 32 s', 'the round lasts 20 s past her arrival');
+  assert.equal(arrow({ gift: true }, 2539), null, 'too late to suit up');
 });
 
 test('liftLoads: no sleigh in a truce or in the first 600 ticks of a round', () => {
@@ -328,12 +435,16 @@ test('liftLoads: no sleigh in a truce or in the first 600 ticks of a round', () 
 });
 
 test('badgeText and first-orders text: Elf, conscripted Queen, unreachable ring', () => {
-  assert.equal(badgeText(ROLE.ELF, 0, false), 'You: ELF (Candy Cane), beats YETI, fears QUEEN');
-  assert.equal(badgeText(ROLE.QUEEN, 1, true), 'You: QUEEN (Evergreens, melted), beats ELF, fears YETI');
+  assert.equal(badgeText(ROLE.ELF, 0, false), 'You: ELF (Candy Cane), beats YETI, fears enemy QUEENS');
+  assert.equal(badgeText(ROLE.QUEEN, 1, true), 'You: QUEEN (Evergreens, melted), beats ELF, fears enemy YETIS');
+  assert.equal(badgeText(ROLE.YETI, 2, false), 'You: YETI (Yellow Snow), beats QUEEN, fears enemy ELVES');
   assert.deepEqual(ordersText(ROLE.ELF, 0), ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's ring and grab a present"]);
   assert.deepEqual(ordersText(ROLE.QUEEN, 1), ["You're a QUEEN on the Evergreens", "Santa crowned you Queen! Stay near Santa's ring to meet your carriers"]);
   assert.deepEqual(ordersText(ROLE.ELF, 0, true), ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's next rooftop"], 'the arrow points at the next ring');
-  assert.equal(calloutText(2088.4, 460), "Santa's next rooftop: 2,088 away, lands in 0:23. Go!");
+  const go = calloutText(88, 160, false), again = calloutText(88, 160, true);
+  assert.equal(go, "Santa's next rooftop: 88 s walk, lands in 0:08. Follow the big arrow");
+  assert.equal(again, 'Santa lands on this rooftop again in 0:08: 88 s walk', 'a bounce');
+  assert.ok(![go, again].some((t) => /away|\d,\d/.test(t)), 'seconds, as every arrow, never raw units');
 });
 
 test("crownRefusal: C sends CROWN unless a volunteer holds the crown or you are out; a conscript Queen's C keeps her crown", () => {
@@ -343,6 +454,95 @@ test("crownRefusal: C sends CROWN unless a volunteer holds the crown or you are 
   assert.equal(crownRefusal(ROLE.YETI, true, false), 'Your crown is taken by a volunteer');
   assert.equal(crownRefusal(ROLE.QUEEN, false, true), 'Thaw out first');
   assert.equal(crownRefusal(ROLE.ELF, false, true), 'Thaw out first');
+  // carrying: the first C warns that the present goes, a second C within 2 s (armed) sends
+  assert.equal(crownRefusal(ROLE.ELF, false, false, true), 'C again to be Queen: you lose your present');
+  assert.equal(crownRefusal(ROLE.ELF, false, false, true, true), null, 'armed: send');
+  assert.equal(crownRefusal(ROLE.ELF, true, false, true), 'Your crown is taken by a volunteer', 'a volunteer holds it: no warning');
+  assert.equal(crownRefusal(ROLE.ELF, false, true, true), 'Thaw out first', 'out: no warning');
+});
+
+test('Hud.offerCrown: the crown offer after your first delivery, 6 s, with the C keycap and your team chip', () => {
+  const h = new Hud(names);
+  h.offerCrown(2000, 1);
+  const c = slotTop(h.slot, 2000);
+  assert.deepEqual([c.lines, c.keyC, c.chip], [["Be your team's Queen: press C", "Walk into carriers to fill the stocking. You're the one who wins it"], true, TEAMS[1].color]);
+  assert.equal(slotTop(h.slot, 2119), c);
+  assert.equal(slotTop(h.slot, 2120), null, 'gone after 6 s');
+  const g = stubContext();
+  h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 2000, time: 0, paint: null, self: null, next: null });
+  assert.deepEqual(g.rec.texts.filter((t) => t === 'C' || t.includes('Queen')), ["Be your team's Queen: press C", 'C'], 'drawn with its keycap');
+  // think() drops the first-orders card once it ends: the offer is its own kind and stays
+  const w = new Hud(names);
+  w.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
+  w.arm(1500, true);
+  w.think(me({ tick: 1500, x: 4000 }));
+  w.offerCrown(1700, 0);
+  w.think(me({ tick: 1700, x: 4000 }));
+  assert.equal(slotTop(w.slot, 1700).kind, 'offer', 'the card ended at 1660');
+});
+
+test('Hud.draw: the C keycap on a director line that starts with "Press C", not on the waiting line that offers the crown', () => {
+  const keycaps = (o) => {
+    const h = new Hud(names), g = stubContext();
+    h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
+    h.think(me(o));
+    h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
+    return [h.line.text, g.rec.texts.filter((t) => t === 'C').length];
+  };
+  assert.deepEqual(keycaps({ x: 4600 }), ["Press C: be your team's Queen", 1]);
+  assert.deepEqual(keycaps({ lastPick: 1440, x: 5000 }), ['Next present in 0:07 · or press C to be Queen', 0]);
+});
+
+test('Hud.draw: the director line is the big line, the badge the small one', () => {
+  const h = new Hud(names), g = stubContext();
+  h.think(me({ x: 4000 }));
+  h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
+  const font = (t) => g.rec.at[g.rec.texts.indexOf(t)][2];
+  assert.deepEqual([font(h.line.text), font(h.badge.text)], ['800 18px system-ui, sans-serif', '700 14px system-ui, sans-serif']);
+});
+
+test('Hud.draw: the minimap marks the current ring (a white dot on an ink edge) and the next drop', () => {
+  const h = new Hud(names), g = stubContext(), arcs = [];
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: {} }); // not the truce: the map in its corner
+  g.arc = (x, y, r) => arcs.push([x, y, r]);
+  h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: null, next: { x: 8000, y: 5000 }, drop: ring });
+  assert.deepEqual(arcs.filter(([x]) => x >= 1754), [[1874, 989, 5], [1829, 989, 6], [1829, 989, 4]], 'the map spans 1754-1904 at 1080p');
+  assert.deepEqual(g.rec.ops.slice(-2), ['fill #12202b', 'fill #fff']);
+});
+
+test("Hud.draw: after Fresh Snowfall the board says it is last round's until the new round's board comes", () => {
+  const v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, rows = [{ name: 'Kai', team: 1, points: 90 }];
+  const board = (h, tick) => { const g = stubContext(); h.draw(g, v, { tick, time: 0, paint: null, self: null, next: null }); return g.rec.texts.filter((t) => /final|Kai/.test(t)); };
+  const h = new Hud(names);
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.onBoard({ round: 1, rows }, 700);
+  assert.deepEqual(board(h, 700), ['1. Kai  90']);
+  h.roll(6600);
+  assert.deepEqual(board(h, 6600), ['Round 1 final', '1. Kai  90']);
+  h.onBoard({ round: 2, rows }, 6640);
+  assert.deepEqual(board(h, 6640), ['1. Kai  90'], "the new round's board");
+  const w = new Hud(names);
+  w.hello({ roundLen: 600, roundOffset: 0, targets: T3 });
+  w.onBoard({ round: 0, rows }, 100);
+  w.roll(600);
+  assert.deepEqual(board(w, 600), ['Warm-up final', '1. Kai  90']);
+});
+
+test('the crown across a drop: a volunteer Queen, not melted, presses C again on a restore into the same round, then waits to see it work', () => {
+  assert.equal(crownBackAt(ROLE.QUEEN, true, false, 600), 600);
+  assert.equal(crownBackAt(ROLE.QUEEN, false, false, 600), null, 'a conscript');
+  assert.equal(crownBackAt(ROLE.QUEEN, true, true, 600), null, 'melted: an automatic C must not end the melt');
+  assert.equal(crownBackAt(ROLE.ELF, true, false, 600), null, "a teammate's crown");
+  assert.equal(recrown(600, 600), true, 'the same round');
+  assert.equal(recrown(600, 6600), false, 'the round changed while she was away');
+  assert.equal(recrown(null, 600), false, 'not a volunteer Queen at the drop');
+  // the C went at tick 1000
+  assert.equal(crownWaitDone(ROLE.ELF, false, true, 980, 1000), null, 'the SCORES from before the drop still has her bit: no alarm');
+  assert.equal(crownWaitDone(ROLE.ELF, false, false, undefined, 1000), null, 'no SCORES yet');
+  assert.equal(crownWaitDone(ROLE.ELF, false, false, 1020, 1000), null, 'a newer SCORES, nobody crowned yet: wait on');
+  assert.equal(crownWaitDone(ROLE.QUEEN, false, false, 980, 1000), 'ok', 'Queen again');
+  assert.equal(crownWaitDone(ROLE.ELF, false, true, 1020, 1000), 'taken', "a newer SCORES with the bit, and she is not Queen: a teammate's crown");
+  assert.equal(crownWaitDone(ROLE.ELF, true, true, 1020, 1000), null, 'a throw showing keeps the old role: her own crown may be that bit');
 });
 
 test('slotTop: one item at a time, the highest priority still live', () => {
@@ -357,10 +557,16 @@ test('Hud: the first-orders card after WELCOME and after Fresh Snowfall, the joi
   h.arm(1500, true); // WELCOME
   h.think(me({ tick: 1500, x: 400 })); // Santa's ring is out of reach
   assert.equal(slot(1500).kind, 'callout');
-  assert.deepEqual(slot(1500).lines, ["Santa's next rooftop: 7,600 away, lands in 0:45. Go!", '']);
+  assert.deepEqual(slot(1500).lines, ["Santa's next rooftop: 76 s walk, lands in 0:45. Follow the big arrow", '']);
   assert.equal(slot(1560).kind, 'card', 'the callout lasts 3 s');
   assert.deepEqual(slot(1560).lines, ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's next rooftop"]);
   assert.equal(slot(1660), null, 'the card lasts 8 s');
+  const b = new Hud(names); // a bounce: the callout and card point at the ring, as the one arrow does
+  b.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
+  b.arm(1500, true);
+  b.think(me({ tick: 1500, x: 0, next: bounce }));
+  assert.deepEqual(slotTop(b.slot, 1500).lines, ['Santa lands on this rooftop again in 0:45: 50 s walk', '']);
+  assert.deepEqual(slotTop(b.slot, 1560).lines, ["You're an ELF on Team Candy Cane", "Follow the big arrow to Santa's ring and grab a present"]);
   const w = new Hud(names);
   w.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
   w.arm(1500, true);
@@ -373,7 +579,7 @@ test('Hud: the first-orders card after WELCOME and after Fresh Snowfall, the joi
   // a win: the celebration hides everything until the wipe, then the card; a conscript's card says so
   w.onScores({ ...S0, tick: 3040, win: { team: 0, path: 1 }, events: [{ id: 7, kind: 9, team: 0, x: 1, y: 3200 }] }, 0, 3, new Set());
   w.think(me({ tick: 3040, x: 4900 }));
-  assert.deepEqual(slotTop(w.slot, 3040).lines, ['Team Candy Cane win by Stuffed Stocking, sealed by Kai · Fresh Snowfall in 0:08', '']);
+  assert.deepEqual(slotTop(w.slot, 3040).lines, ['Team Candy Cane win by Stuffed Stocking!', 'Sealed by Kai · Fresh Snowfall in 0:08']);
   assert.equal(w.roll(3200), true);
   w.think(me({ tick: 3200, x: 4900 }));
   assert.equal(slotTop(w.slot, 3200).kind, 'card', 'in the ring at the wipe: shown');
@@ -470,13 +676,13 @@ test('scoreBeats: match point once a round for each team, saying why', () => {
   const a = new Announcer(), mp = (tick, o) => scoreBeats(a, full(tick, o), T3, names).map((b) => [b.kind, b.color, ...b.lines]);
   mp(700, {});
   assert.deepEqual(mp(740, { crowns: [2, 0, 0, 0], loads: [0, 2, 0, 0], stocking: [0, 0, 249, 0] }), [
-    ['match', '#D55E00', 'MATCH POINT!', 'Team Candy Cane is one topple from winning'],
-    ['match', '#009E73', 'MATCH POINT!', 'The Evergreens are one sleigh load from winning'],
-    ['match', '#D99A00', 'MATCH POINT!', 'Team Yellow Snow is 1 present from winning'],
+    ['match', '#D55E00', 'MATCH POINT!', 'Team Candy Cane is one topple from winning: Elves, splat their Yeti! Queens, keep moving'],
+    ['match', '#009E73', 'MATCH POINT!', "The Evergreens are one sleigh load from winning: out-paint them in Santa's ring before lift-off"],
+    ['match', '#D99A00', 'MATCH POINT!', 'Team Yellow Snow is 1 present from winning: Queens, freeze their carriers'],
   ], 'the first stocking leader of a round is no lead change');
-  assert.deepEqual(mp(780, { crowns: [2, 0, 0, 0], stocking: [0, 0, 249, 230] }), [['match', '#2F5BD3', 'MATCH POINT!', 'The Frostbites are 20 presents from winning']], 'once a team');
+  assert.deepEqual(mp(780, { crowns: [2, 0, 0, 0], stocking: [0, 0, 249, 230] }), [['match', '#2F5BD3', 'MATCH POINT!', 'The Frostbites are 20 presents from winning: Queens, freeze their carriers']], 'once a team');
   a.round();
-  assert.deepEqual(mp(820, { crowns: [2, 0, 0, 0] }).map((b) => b[3]), ['Team Candy Cane is one topple from winning'], 'a new round: again');
+  assert.deepEqual(mp(820, { crowns: [2, 0, 0, 0] }).map((b) => b[3]), ['Team Candy Cane is one topple from winning: Elves, splat their Yeti! Queens, keep moving'], 'a new round: again');
 });
 
 test('scoreBeats: a lead change in the stocking race, to a leader on a quarter of the target, at most every 20 s', () => {
@@ -552,4 +758,55 @@ test('Hud.draw: a pop-up sits on a plate at full opacity for 1.2 s, fades over 0
     assert.ok(r.alphas.includes(alpha), `${time} ms: alpha ${alpha}`);
   }
   assert.ok(!at(1600).texts.includes("Crowned! You're the Queen"), 'gone at 1.6 s');
+});
+
+test('Hud.onScores: the next think rebuilds the director line, so it never lags the pips', () => {
+  const h = new Hud(names), yeti = (crowns) => me({ tick: 1500, role: ROLE.YETI, x: 5000, crowns });
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.think(yeti(2));
+  assert.equal(h.line.text, 'Hunt enemy Queens (gold halos): 2/3 topples');
+  h.onScores(full(1500), 0, 3, new Set());
+  assert.equal(h.thinkAt, -Infinity);
+  h.think(yeti(3));
+  assert.equal(h.line.text, 'Hunt enemy Queens (gold halos): 3/3 topples', 'the same tick');
+});
+
+test('labelAlpha: TOPPLED holds 1.5 s before its fade; FROZEN and WRAPPED fade right after the pop', () => {
+  assert.equal(labelAlpha('topple', 1600), 1);
+  assert.ok(labelAlpha('freeze', 1600) < 1);
+  assert.deepEqual([labelAlpha('freeze', 180), labelAlpha('wrap', 630), labelAlpha('topple', 2130), labelAlpha('topple', 2580)], [1, 0.5, 0.5, 0]);
+});
+
+test('Hud.draw: an instant win keeps the minimap in its corner, under the TOPPLED label and the haloed two-line banner; only Snow Day enlarges it', () => {
+  const v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y };
+  const grab = (h, tick, time) => {
+    const g = stubContext(), maps = [], halos = [];
+    g.drawImage = (img, x, y, w) => { maps.push(w); g.rec.texts.push('<map>'); };
+    g.strokeText = (t) => halos.push(t);
+    h.draw(g, v, { tick, time, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
+    return { maps, halos, texts: g.rec.texts };
+  };
+  const h = new Hud(names);
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.hit(3000, hitOf('topple', 500), 0);
+  h.onScores(full(3000, { win: { team: 3, path: 0 }, events: [{ id: 7, kind: 9, team: 3, x: 0, y: 3200 }] }), 0, 3, new Set());
+  h.think(me({ tick: 3000 }));
+  const w = grab(h, 3007, 350);
+  assert.deepEqual(w.maps, [150], 'the corner size');
+  assert.ok(w.texts.indexOf('TOPPLED +500') > w.texts.indexOf('<map>'), 'the label over the map');
+  assert.deepEqual(w.halos, ['TOPPLED +500', 'The Frostbites win by Snowdown!', 'Sealed by Kai · Fresh Snowfall in 0:10'], 'both banner lines haloed');
+  assert.ok(grab(h, 3040, 2500).texts.includes('TOPPLED +500'), 'held');
+  assert.ok(!grab(h, 3060, 2580).texts.includes('TOPPLED +500'), 'gone after its fade');
+  const d = new Hud(names);
+  d.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  d.onScores(full(6420, { territory: [1, 2, 0, 9] }), 0, 3, new Set());
+  assert.deepEqual(grab(d, 6460, 0).maps, [1080 * 0.6], 'the Snow Day reveal');
+});
+
+test('isVolunteer: the SCORES bit, or a Queen whose C went after the latest SCORES', () => {
+  assert.equal(isVolunteer(true, ROLE.ELF, -Infinity, 700), true);
+  assert.equal(isVolunteer(false, ROLE.QUEEN, 710, 700), true, 'crowned by C before a SCORES says so');
+  assert.equal(isVolunteer(false, ROLE.QUEEN, 700, 700), false, 'that SCORES came after the C: it is the truth');
+  assert.equal(isVolunteer(false, ROLE.ELF, 710, 700), false, 'C sent, not crowned yet');
+  assert.equal(isVolunteer(false, ROLE.QUEEN, -Infinity, 700), false, 'a conscript');
 });

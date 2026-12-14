@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PINGS, PING_MS, KEEP, PING_EVERY, pingKind, pingReady, addPing, pingMarks, drawPings } from '../js/pings.js';
+import { PINGS, PING_MS, KEEP, PING_EVERY, WAIT_MS, pingKind, pingReady, addPing, pingMarks, drawPings } from '../js/pings.js';
+import { HOLD_MS, OUT_MS } from '../js/render.js';
 import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
 
@@ -57,4 +58,8 @@ test('drawPings: a label moves up clear of the placed labels (your label, the ar
   const free = { ...view(600, 1080), placed: [] };
   drawPings(stubContext(), free, [ping(5000, 4900, 4900, 1, 0)], 5000);
   assert.ok(Math.abs(free.placed[0].y - 117.6) < 1e-9, 'nothing in the way: at its spot');
+});
+
+test('WAIT_MS: the wait plate holds and fades like a pop-up', () => {
+  assert.equal(WAIT_MS, HOLD_MS + OUT_MS);
 });

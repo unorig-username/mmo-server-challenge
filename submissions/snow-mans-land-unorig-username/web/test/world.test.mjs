@@ -232,3 +232,13 @@ test('a step over 120 units between two records is drawn as a jump, not a slide'
   assert.ok(y > 126 && y < 136, `after the jump it slides again: x=${y}`);
   assert.equal(isSnowman(w.players.get(1), 5), false, 'the motion state still saw every record');
 });
+
+test('World.known: a name outlives LEAVE, for far sealers and Yetis; past 4,096 the least recently seen goes', () => {
+  const w = new World();
+  w.onInfo(1, 'Ann'); w.onInfo(2, 'Bo'); w.onLeave([1, 2]);
+  assert.deepEqual([w.known.get(1), w.players.has(1)], ['Ann', false]);
+  w.onInfo(1, 'Ann'); // back in view: seen again
+  for (let id = 3; id <= 4097; id++) w.onInfo(id, `p${id}`);
+  assert.equal(w.known.size, 4096);
+  assert.deepEqual([w.known.has(2), w.known.get(1), w.known.get(4097)], [false, 'Ann', 'p4097']);
+});
