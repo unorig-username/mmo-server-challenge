@@ -412,3 +412,12 @@ test('draw: a lift-off label too wide for the gaps steps down past your sprite, 
   const { at } = lift(0, 0, { avoid, text: 'Santa lifts off 0:32 (no sleigh this time)' });
   assert.ok(at[1] > 134, `under your feet (at 133.5): ${at}`);
 });
+
+test('draw: an arrow label never stacks off screen', () => {
+  for (const dy of [0.3, -0.3]) { // a wide label on a sideways arrow goes away from the middle; the edge margin turns it back
+    const margin = [{ x: 213, y: 267, w: 427, h: 12 }, { x: 213, y: 12, w: 427, h: 12 }, { x: 380, y: 255, w: 70, h: 90 }, { x: 380, y: 102, w: 70, h: 90 }]; // edges, a minimap, a board
+    const { placed } = arrows({ w: 427, h: 267, drop: { x: 6000, y: 5000 + 1000 * dy, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 91 s (lands again 0:15)") }, avoid: margin });
+    const l = placed.at(-1);
+    assert.ok(l.y <= 267 && l.y - l.h >= 0, `${dy}: ${JSON.stringify(l)}`);
+  }
+});

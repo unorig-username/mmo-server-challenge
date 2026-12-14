@@ -257,8 +257,15 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time, avoid) {
   const away = sideways && !side ? (dy < 0 ? -1 : 1) : 0; // -1: above it
   const my = side ? y : away ? y + away * (gap + lh / 2) : y - Math.sign(dy) * (gap + lh / 2), step = away ? away * (lh + ts) : (y > cy ? -1 : 1) * (lh + ts);
   placed.push({ x, y: y + box, w: 2 * box, h: 2 * box }); // the triangle
-  const ly = placeLabel(placed, lx, Math.round(my + lh / 2), lab.w, lh, step); // centred on my
-  drawText(g, lab.text, lx, ly - lh + ts, { scale: ts, color: INK, outline: goal ? '#fff' : null, align: 'center' });
+  // centred on my, stacking by step; one that would stack off screen tries the other way, then the screen's middle column
+  let ly = 0, at = lx;
+  for (const [x, st] of [[lx, step], [lx, -step], [Math.round(cx), step], [Math.round(cx), -step], [lx, 0]]) {
+    ly = st ? placeLabel(placed, x, Math.round(my + lh / 2), lab.w, lh, st) : placed[placed.push({ x, y: Math.round(my + lh / 2), w: lab.w, h: lh }) - 1].y;
+    at = x;
+    if (!st || (ly <= h && ly - lh >= 0)) break;
+    placed.pop();
+  }
+  drawText(g, lab.text, at, ly - lh + ts, { scale: ts, color: INK, outline: goal ? '#fff' : null, align: 'center' });
   g.restore();
 }
 
