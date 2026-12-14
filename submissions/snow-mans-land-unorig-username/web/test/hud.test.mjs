@@ -911,3 +911,47 @@ test('Hud.draw: an inset (the TV frame) moves every corner panel in by that much
   const [x0, y0, x1, y1] = edges(0), [X0, Y0, X1, Y1] = edges(44);
   assert.deepEqual([X0 - x0, Y0 - y0, x1 - X1, y1 - Y1], [44, 44, 44, 44]);
 });
+
+// The INK rect (a panel's edge) that holds a text's top-left corner, smallest first: [x, y, w, h].
+const panelOf = (g, t) => {
+  const [x, y] = g.rec.at[g.rec.texts.indexOf(t)];
+  return g.rec.rects.filter((r) => r[4] === '#12202b' && r[0] <= x && x < r[0] + r[2] && r[1] <= y && y < r[1] + r[3]).sort((a, b) => a[2] * a[3] - b[2] * b[3])[0];
+};
+
+test('Hud.draw: a slot panel at 0.30h rises clear of the director line, and goes under you when there is no room above it', () => {
+  const plate = (vh, youY) => {
+    const h = new Hud(names), g = pixelStub();
+    h.think(me({ x: 2999, volunteer: true })); // the warm-up line: Hold Space as you walk
+    h.put('callout', { pri: 9, end: 1e9, lines: ['Santa lands on this rooftop again in 0:44: 87 s walk', ''] });
+    const v = { w: 1280 * (vh / 800), h: vh, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 600, y0: youY, x1: 680, y1: youY + 40 } };
+    h.draw(g, v, { tick: 1500, time: 0, paint: null, self: { x: 640, y: youY + 60, team: 0 }, next: null });
+    return [panelOf(g, 'Santa lands on this rooftop again in 0:44: 87 s walk'), panelOf(g, h.line.text)];
+  };
+  for (const [vh, youY] of [[800, 330], [1600, 640], [800, 200]]) {
+    const [c, d] = plate(vh, youY);
+    assert.ok(c[1] + c[3] <= d[1] || d[1] + d[3] <= c[1], `${vh} px tall, you at ${youY}: callout ${c}, director ${d}`);
+  }
+  const [low] = plate(800, 200);
+  assert.ok(low[1] > 240, `no room above the line: under you (${low})`);
+});
+
+test('Hud.draw: a low announcer banner sits over the ticker, never on it', () => {
+  const h = new Hud(names), g = pixelStub(), v = { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y };
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.ticker = Array.from({ length: 6 }, (_, i) => ({ text: `ticker line ${i}`, team: 0, at: 0 }));
+  h.pa.cur = { kind: 'blizzard', lines: ['BLIZZARD!', 'Everyone made it snow'], color: '#12202b', at: 1540, k: 0, w: 0, up: true };
+  h.draw(g, v, { tick: 1541, time: 0, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
+  const at = (t) => g.rec.at[g.rec.texts.indexOf(t)], q = at('ticker line 0')[2];
+  assert.ok(at('Everyone made it snow')[1] + 8 * q <= at('ticker line 0')[1], `banner ${at('Everyone made it snow')}, ticker ${at('ticker line 0')}`);
+});
+
+test('Hud.draw: boxes holds the panels it drew, for world labels and arrows to keep clear of', () => {
+  const h = new Hud(names), g = pixelStub();
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 }); // mid-round: the minimap in its corner
+  h.draw(g, { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
+  for (const t of ['LAND', 'Points 0', "YOU'RE AN"]) {
+    const [x, y] = g.rec.at[g.rec.texts.indexOf(t)];
+    assert.ok(h.boxes.some(([bx, by, bw, bh]) => bx <= x && x < bx + bw && by <= y && y < by + bh), `${t} at ${x}, ${y} in ${JSON.stringify(h.boxes)}`);
+  }
+  assert.equal(h.boxes.length, 4, 'team panel, badge, role card, minimap (no board, no director line yet)');
+});

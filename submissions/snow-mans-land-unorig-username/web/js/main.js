@@ -298,7 +298,6 @@ ctx.onTick.push((t) => {
 });
 // overlays inside the pixel buffer: throw arcs and splats, pings, spirits, the blizzard
 let bufView = null; // this frame's buffer view, scaled up for the full-resolution cursor and HUD
-const top = []; // this frame's full-resolution text from render.js (s.top)
 ctx.overlays.push((g, v) => {
   bufView = v;
   const now = performance.now();
@@ -483,21 +482,24 @@ function frame(now) {
   const next = ctx.forecast && ctx.drop ? { ...ctx.forecast.at(period + 1), r: ctx.drop.r } : null;
   const pass = ctx.forecast && ctx.scores ? passAt(ctx.forecast, period) : null;
   const px = screen.size(canvas.width, canvas.height), S = px.S;
-  top.length = 0;
+  const inset = pic.frame ? frameInset(canvas.height) : 0;
+  // what world labels and arrows keep clear of, in buffer px: the HUD's panels (as last drawn) and the HUD margin round
+  // the edges, TV edge included
+  const cw = canvas.width, ch = canvas.height, e = inset + Math.round(16 * Math.max(0.8, ch / 1080));
+  const avoid = [...hud.boxes, [0, 0, cw, e], [0, ch - e, cw, e], [0, 0, e, ch], [cw - e, 0, e, ch]].map(([x, y, bw, bh]) => ({ x: (x + bw / 2) / S, y: (y + bh) / S, w: bw / S, h: bh / S }));
   const me = ctx.predictor ? { ...s, name: s.name } : null, ents = ctx.world.entities(renderTick);
   for (const e of ents) e.throwing = decodeFlags(e.flags, e.role, e.roof).throwing;
   const poses = anim.step(me ? [...ents, me] : ents, now);
   draw(screen.buf, {
     w: px.W, h: px.H, cam: [s.x + (Math.random() - 0.5) * shake, s.y + (Math.random() - 0.5) * shake], time: now, paint: paintCv,
-    self: me, ents, drop: ctx.drop, next, overlays: ctx.overlays, top, poses,
+    self: me, ents, drop: ctx.drop, next, overlays: ctx.overlays, avoid, poses,
     lift: (HOTSPOT_EVERY - (renderTick % HOTSPOT_EVERY)) * TICK_MS, makeCanvas: newCanvas,
     ring: ctx.drop ? { share, label: hud.lift } : null,
     pass: pass && { ...pass, suits: ctx.scores.suits, refill: fmtClock(refillIn(renderTick)) }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
   });
   screen.present(g, canvas.width, canvas.height);
-  for (const fn of top) fn(g, S); // shortcut: the ring's lift-off label is drawn at full resolution until it gets the pixel font
   const b = bufView, you = b.you && { x0: b.you.x0 * S, y0: b.you.y0 * S, x1: b.you.x1 * S, y1: b.you.y1 * S };
-  drawTop(g, { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you, inset: pic.frame ? frameInset(canvas.height) : 0 });
+  drawTop(g, { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you, inset });
   const dt = lastFrameAt ? now - lastFrameAt : 0, p = PRESETS[pic.preset];
   lastFrameAt = now;
   if (dt > 0 && dt < 250) fps += (1000 / dt - fps) * 0.1;

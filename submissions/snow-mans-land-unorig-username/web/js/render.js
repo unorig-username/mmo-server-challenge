@@ -213,10 +213,12 @@ function youPlate(g, x, bottom, team, z) {
   drawText(g, 'YOU', l + 2 * z, t + 2 * z, { scale: z, color: '#fff' });
 }
 
+// Whether a box (centre x, bottom y, w wide, h tall) overlaps any placed one {x, y, w, h} in the same form.
+const hits = (placed, x, y, w, h) => placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 && y - h < p.y && p.y - p.h < y);
 // A label (centre x, baseline y, width w, lh tall above its baseline) moves by step until it is clear of every placed
 // one {x, y, w, h}; it is then placed. Returns its y. Arrow labels, your label and ping labels share one list a frame.
 export function placeLabel(placed, x, y, w, lh, step) {
-  while (placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 && y - lh < p.y && p.y - p.h < y)) y += step;
+  while (hits(placed, x, y, w, lh)) y += step;
   placed.push({ x, y, w, h: lh });
   return y;
 }
@@ -225,13 +227,21 @@ export function placeLabel(placed, x, y, w, lh, step) {
 // hud.js, in pixel text, measured again only when its text or scale changes. goal: the one goal arrow (spec 14.9), 1.6x
 // in white with a 3-px ink edge, pulsing 1.0-1.1 at 1 Hz, its label edged in white; any other arrow is 0.7x at alpha 0.55. placed: this
 // frame's triangles and labels, so arrows pointing the same way stack their labels instead of overprinting, and no label
-// covers a triangle placed before it.
-function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
+// covers a triangle placed before it. avoid: the HUD's panels and the screen's edge margin (s.avoid); the triangle moves
+// out of them toward the centre.
+function arrow(g, w, h, tx, ty, color, lab, placed, goal, time, avoid) {
   const cx = w / 2, cy = h / 2, dx = tx - cx, dy = ty - cy, d = Math.hypot(dx, dy) || 1, u = Math.max(0.8, h / 1080); // font scale as in hud.js
-  const rad = Math.min(w, h) * 0.42, x = cx + (dx / d) * rad, y = cy + (dy / d) * rad;
+  const box = 16 * (goal ? 1.76 : 0.7); // the triangle's half-size at the pulse's peak, so its label never moves with the pulse
+  const rad = Math.min(w, h) * 0.42;
+  let x = cx + (dx / d) * rad, y = cy + (dy / d) * rad;
+  for (let n = 0; n < 4; n++) { // out of each box it overlaps, by the shorter way toward the centre; it still points at its target
+    const p = avoid.find((q) => hits([q], x, y + box, 2 * box, 2 * box));
+    if (!p) break;
+    const mx = p.x < cx ? p.x + p.w / 2 + box + 1 - x : p.x - p.w / 2 - box - 1 - x, my = p.y - p.h / 2 < cy ? p.y + box + 1 - y : p.y - p.h - box - 1 - y;
+    if (Math.abs(mx) < Math.abs(my)) x += mx; else y += my;
+  }
   const sc = goal ? 1.6 * (1.05 - 0.05 * Math.cos((time / 1000) * 2 * Math.PI)) : 0.7;
   const ts = Math.max(1, Math.round(h / 270)), lh = (GLYPH_H + 2) * ts; // the art's pixel size; the label's height with its edge
-  const box = 16 * (goal ? 1.76 : 0.7); // the triangle's half-size at the pulse's peak, so its label never moves with the pulse
   g.save();
   g.globalAlpha = goal ? 1 : 0.55;
   g.save(); g.translate(x, y); g.rotate(Math.atan2(dy, dx)); g.scale(sc, sc);
@@ -239,11 +249,13 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   g.beginPath(); g.moveTo(16, 0); g.lineTo(-10, -11); g.lineTo(-10, 11); g.closePath(); g.fill(); g.stroke();
   g.restore();
   if (lab.k !== ts) { lab.k = ts; lab.w = measure(lab.text, ts); }
-  // beside the triangle, inward, when it points sideways; else over or under it, held on screen (a wide label pushed
-  // inward along the arrow would cross the middle of the screen, where you are)
-  const gap = Math.max(30 * u, box + 2 * u), side = Math.abs(dy / d) < 0.5;
+  // beside the triangle, inward, when it points sideways and the label ends short of your column; else over or under it,
+  // held on screen (a wide label pushed inward along the arrow would cross the middle of the screen, where you are): a
+  // sideways one away from the middle, stacking further away, an upward or downward one toward it
+  const gap = Math.max(30 * u, box + 2 * u), sideways = Math.abs(dy / d) < 0.5, side = sideways && gap + lab.w < Math.abs(x - cx) - 12 * ts;
   const lx = Math.round(side ? x - Math.sign(dx) * (gap + lab.w / 2) : Math.min(w - lab.w / 2 - ts, Math.max(lab.w / 2 + ts, x)));
-  const my = side ? y : y - Math.sign(dy) * (gap + lh / 2), step = (y > cy ? -1 : 1) * (lh + ts); // stack toward the centre
+  const away = sideways && !side ? (dy < 0 ? -1 : 1) : 0; // -1: above it
+  const my = side ? y : away ? y + away * (gap + lh / 2) : y - Math.sign(dy) * (gap + lh / 2), step = away ? away * (lh + ts) : (y > cy ? -1 : 1) * (lh + ts);
   placed.push({ x, y: y + box, w: 2 * box, h: 2 * box }); // the triangle
   const ly = placeLabel(placed, lx, Math.round(my + lh / 2), lab.w, lh, step); // centred on my
   drawText(g, lab.text, lx, ly - lh + ts, { scale: ts, color: INK, outline: goal ? '#fff' : null, align: 'center' });
@@ -253,27 +265,35 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
 // Team t's share of Santa's painted ring cells (share: cells by team), in whole percent; 0 with none painted.
 export const ringPct = (share, t) => { const sum = share.reduce((a, b) => a + b, 0); return sum ? Math.round((100 * share[t]) / sum) : 0; };
 // The lift-off label ("Santa lifts off m:ss", plus "(no sleigh this time)" when the lift loads none; built in hud.js, and
-// measured again only when its text changes) and the 4-team paint share bar above the drop ring (X, Y, Rp in px), held on
-// screen and below hud.js's team panel (16 + 144 units tall, 556 wide); at the top centre when the ring is off screen.
-// team: yours, whose share shows right of the bar in your colour, or null.
-function ringLabel(g, w, h, X, Y, Rp, fu, ring, team) {
-  const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), vis = Math.hypot(X - clamp(X, 0, w), Y - clamp(Y, 0, h)) < Rp, lab = ring.label;
-  g.font = `700 ${Math.round(18 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#12202b';
-  if (lab.k !== fu) { lab.k = fu; lab.w = g.measureText(lab.text).width; }
-  const lx = vis ? clamp(X, w * 0.25, w * 0.75) : w / 2;
-  let ly = vis ? clamp(Y - Rp - 30 * fu, 40 * fu, h - 80 * fu) : 40 * fu;
-  if (lx - Math.max(90 * fu, lab.w / 2) < 572 * fu) ly = Math.max(ly, 184 * fu); // the text or the bar would reach the panel
-  g.fillText(lab.text, lx, ly);
-  const bw = 180 * fu, bh = 10 * fu, bx = lx - bw / 2, by = ly + 8 * fu, sum = ring.share.reduce((a, b) => a + b, 0);
-  g.fillStyle = '#fff'; g.fillRect(bx, by, bw, bh);
+// measured again only when its text or scale changes) over the 4-team paint share bar, in pixel text and whole art
+// pixels (ts px each): above the drop ring (X, Y, Rp in px) while the ring's top is on screen, else at the top centre,
+// then moved down clear of placed (the HUD's panels, the TV edge and the labels so far). team: yours, whose share shows
+// right of the bar in your colour, or null.
+function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed) {
+  const lab = ring.label, lh = (GLYPH_H + 2) * ts, bw = 60 * ts, bh = 3 * ts, bk = lh + 2 * ts + bh, top = Y - Rp;
+  if (lab.k !== ts) { lab.k = ts; lab.w = measure(lab.text, ts); }
+  const pct = team == null ? '' : `${ringPct(ring.share, team & 3)}%`, pw = pct ? measure(pct, ts) + 3 * ts : 0;
+  const on = top - 2 * ts - bk >= 0 && top < h && X > 0 && X < w; // room for the label over the ring's top
+  const lw = Math.max(lab.w, bw + 2 * pw) + 2 * ts, wide = placed.filter((p) => p.w >= w / 2); // wide: the edge margins
+  let lx = Math.round(on ? Math.min(w * 0.75, Math.max(w * 0.25, X)) : w / 2), by = Math.round(top - 2 * ts);
+  if (!on) { // the top centre, else the bottom centre: in the gap between the side panels there, else down from the top
+    const t0 = Math.max(0, ...wide.filter((p) => p.y - p.h <= 0).map((p) => p.y)) + bk + ts, b0 = Math.min(h, ...wide.filter((p) => p.y >= h).map((p) => p.y - p.h)) - ts;
+    by = t0;
+    for (const y of [t0, b0]) {
+      const band = placed.filter((p) => p.w < w / 2 && y - bk < p.y && p.y - p.h < y);
+      const l = Math.max(0, ...band.filter((p) => p.x < w / 2).map((p) => p.x + p.w / 2)), r = Math.min(w, ...band.filter((p) => p.x >= w / 2).map((p) => p.x - p.w / 2));
+      const x = Math.round(Math.min(r - lw / 2, Math.max(l + lw / 2, w / 2)));
+      if (r - l >= lw && !hits(placed, x, y, lw, bk)) { lx = x; by = y; break; }
+    }
+  }
+  by = placeLabel(placed, lx, by, lw, bk, ts);
+  drawText(g, lab.text, lx, by - bk + ts, { scale: ts, color: INK, outline: '#fff', align: 'center' });
+  const bx = lx - bw / 2, y = by - bh, sum = ring.share.reduce((a, b) => a + b, 0);
+  g.fillStyle = INK; g.fillRect(bx - ts, y - ts, bw + 2 * ts, bh + 2 * ts);
+  g.fillStyle = '#fff'; g.fillRect(bx, y, bw, bh);
   let at = bx;
-  ring.share.forEach((n, i) => { if (sum) { g.fillStyle = TEAMS[i].color; g.fillRect(at, by, (n / sum) * bw, bh); at += (n / sum) * bw; } });
-  g.strokeStyle = '#12202b'; g.lineWidth = 1.5; g.strokeRect(bx, by, bw, bh);
-  if (team == null) return;
-  const pct = `${ringPct(ring.share, team & 3)}%`;
-  g.font = `800 ${Math.round(14 * fu)}px system-ui, sans-serif`; g.textAlign = 'left'; g.lineJoin = 'round';
-  g.lineWidth = 3 * fu; g.strokeStyle = '#fff'; g.strokeText(pct, bx + bw + 6 * fu, by + bh);
-  g.fillStyle = TEAMS[team & 3].color; g.fillText(pct, bx + bw + 6 * fu, by + bh);
+  ring.share.forEach((n, i) => { if (sum) { const cw = Math.round((n / sum) * bw); g.fillStyle = TEAMS[i].color; g.fillRect(at, y, cw, bh); at += cw; } });
+  if (pct) drawText(g, pct, bx + bw + 3 * ts, y + bh / 2 - 3.5 * ts, { scale: ts, color: TEAMS[team & 3].color, outline: '#fff' });
 }
 
 // The label on Santa's next ring when it is on screen: a repeat rooftop is the one the current ring is on.
@@ -281,7 +301,7 @@ export const nextLabel = (drop, next) => (sameRoof(drop, next) ? 'Santa lands he
 
 // s: {w, h, cam: [x, y], self (with role, out), ents, drop: {x, y, r} | null, next: {x, y, r} | null, time (ms),
 //     ring: {share: [4], label: {text}} | null, pass: {x, y, suits, refill ('m:ss' to its next refill), from (null: no lane), to} | null,
-//     queen: {x, y} | null, overlays: [fn(g, view)], top: [] to collect fn(g, S) drawn over the scaled-up picture (optional),
+//     queen: {x, y} | null, overlays: [fn(g, view)], avoid: [{x (centre), y (bottom), w, h}] the HUD's panels and TV edge in px (optional),
 //     lift: ms to Santa's next jump (optional; the sleigh lifts off in the last 2 s), makeCanvas: () => a canvas (optional; the snow tile),
 //     goal: 'ring' | 'next' | 'queen' | null, labels: {ring, next, pass, queen} (arrow labels {text, k, w} or null),
 //     poses: Map id -> {pose, facing, bob} from the Animator (optional; else idle, or out, facing right)}
@@ -437,7 +457,8 @@ export function draw(g, s) {
 
   // markers on top of the fog: Queen halos out to the fog's edge, arrows to what is off screen, the ring countdown
   // your label first in this frame's placed labels, so arrow and ping labels keep clear of it
-  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }] : [];
+  let avoid = s.avoid || [];
+  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }, ...avoid] : [...avoid];
   const px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = Math.floor(s.time / 250) % 2; // a stepped pulse, as pixel art blinks
   for (const e of order) {
     if (e.role !== ROLE.QUEEN || e.out || Math.hypot(e.x - px, e.y - py) > FOG_FAR) continue;
@@ -450,23 +471,20 @@ export function draw(g, s) {
     g.strokeStyle = me && e.team === me.team ? TEAMS[e.team & 3].color : `rgba(255,200,40,${0.45 + 0.4 * pulse})`; g.lineWidth = Math.max(3, R * k * 0.35);
     g.beginPath(); g.arc(X, Y, Math.round(R * k * (1.8 + 0.35 * pulse)), 0, 7); g.stroke();
   }
+  // the lift-off label first, and the arrows keep clear of it
+  if (s.drop && s.ring?.label) { ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, Math.max(1, Math.round(h / 270)), s.ring, s.self?.team, placed); avoid = [...avoid, placed.at(-1)]; }
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
   // one arrow per place: a faint arrow whose target is within 300 units of the goal arrow's is left out
   const gp = s.goal === 'queen' ? s.queen : s.goal === 'next' ? s.next : s.goal === 'ring' ? s.drop : null;
   const shows = (p, kind) => s.goal === kind || !(gp && Math.hypot(p.x - gp.x, p.y - gp.y) <= 300);
-  if (s.drop && lab.ring && far(s.drop, view) && shows(s.drop, 'ring')) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time);
+  if (s.drop && lab.ring && far(s.drop, view) && shows(s.drop, 'ring')) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time, avoid);
   if (s.next) { // its arrow only when it is the goal
     if (!far(s.next, view)) { g.font = `600 ${Math.round(14 * fu)}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = '#4b6070'; g.fillText(nextLabel(s.drop, s.next), sx(s.next.x), sy(s.next.y)); }
-    else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time);
+    else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time, avoid);
   }
   // the gate fades into the fog from FOG_NEAR, well inside the screen's half height
-  if (s.pass && lab.pass && far(s.pass, FOG_NEAR) && shows(s.pass, 'pass')) arrow(g, w, h, sx(s.pass.x), sy(s.pass.y), PASS_COLOR, lab.pass, placed, false, s.time);
+  if (s.pass && lab.pass && far(s.pass, FOG_NEAR) && shows(s.pass, 'pass')) arrow(g, w, h, sx(s.pass.x), sy(s.pass.y), PASS_COLOR, lab.pass, placed, false, s.time, avoid);
   // her halo shows over the fog out to FOG_FAR, the arrow takes over past it
-  if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR) && shows(s.queen, 'queen')) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
-  if (s.drop && s.ring?.label) { // with s.top it waits for the full-resolution pass (S: device px per buffer px), so its text stays readable
-    const X = sx(s.drop.x), Y = sy(s.drop.y), Rp = s.drop.r * k;
-    const lab = (G, S) => ringLabel(G, w * S, h * S, X * S, Y * S, Rp * S, Math.max(0.8, (h * S) / 1080), s.ring, s.self?.team);
-    if (s.top) s.top.push(lab); else lab(g, 1);
-  }
+  if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR) && shows(s.queen, 'queen')) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time, avoid);
   for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next, placed, you });
 }

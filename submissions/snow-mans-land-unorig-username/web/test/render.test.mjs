@@ -6,7 +6,7 @@ import { propsIn } from '../js/pixel/scenery.js';
 import { stubContext } from './canvas-stub.mjs';
 import { TEAMS } from '../js/ui.js';
 import { sprite } from '../js/pixel/sprites.js';
-import { drawText } from '../js/pixel/font.js';
+import { drawText, measure } from '../js/pixel/font.js';
 
 // A stub that also records fillRect as [x, y, w, h, fillStyle] in rec.rects and each drawImage's image in rec.images.
 const pixelStub = () => {
@@ -267,46 +267,51 @@ test('draw: at 1280x800 the goal label holds still through the pulse and clears 
     assert.equal(hi.y, lo.y, `${deg} deg: the label moves with the pulse`);
     const over = lo.x - lo.w / 2 < tx + hw && tx - hw < lo.x + lo.w / 2 && lo.y - lo.h < ty + hw && ty - hw < lo.y;
     assert.ok(!over, `${deg} deg: label ${JSON.stringify(lo)}, tip (${tx}, ${ty})`);
-    if (deg % 180 === 0) assert.ok(Math.abs(lo.y - lo.h / 2 - ty) < 10, `${deg} deg: beside its arrow, not under it`);
+    if (deg % 180 === 0) { // a short label beside its arrow; this wide one would reach your column, so it goes under it
+      const short = arrows({ w: 1280, h: 800, time: 1000, drop: { x: 5000 + 1000 * dx, y: 5000 + 1000 * dy, r: 200 }, goal: 'ring', labels: { ring: lab('Ring: 8 s') } }).placed.at(-1);
+      assert.ok(Math.abs(short.y - short.h / 2 - ty) < 10, `${deg} deg: beside its arrow, not under it`);
+      assert.ok(lo.y - lo.h > ty, `${deg} deg: the wide label under its arrow`);
+    }
   }
 });
 
-test('draw: the lift-off label stays below the team panel', () => {
-  const at = (dx, dy, text = 'Santa lifts off 0:42') => { // 1280x800: font scale 0.8; Santa's ring 200 units across, on screen
-    const g = stubContext(), me = p(1, 5000, 5000, 0);
-    draw(g, { w: 1280, h: 800, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000 + dx, y: 5000 + dy, r: 200 }, next: null, overlays: [], ring: { share: [1, 1, 1, 1], label: lab(text) } });
-    return g.rec.at[g.rec.texts.indexOf(text)];
-  };
-  assert.deepEqual(at(-200, -120).slice(0, 2), [320, 184 * 0.8], 'upper left: under the panel (16 + 144 + margin)');
-  assert.deepEqual(at(200, -120).slice(0, 2), [960, 40 * 0.8], 'upper right: clear of the panel, held at the top');
-  // at x 569 the bar (90 units each side) clears the panel's 572-unit edge, but this label's half width (147 px) does not
-  assert.deepEqual([at(-30, -120)[1], at(-30, -120, 'Santa lifts off 0:20 (no sleigh this time)')[1]], [40 * 0.8, 184 * 0.8], 'a wide label goes under the panel');
+// One 427x267 buffer frame with Santa's ring (r 200) at (dx, dy) units from you; the lift-off label's pixel text [x, y, scale, color, outline].
+const lift = (dx, dy, o = {}) => {
+  const g = stubContext(true, true), me = p(1, 5000, 5000, o.team ?? 0), text = o.text ?? 'Santa lifts off 0:42';
+  draw(g, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: o.self === null ? null : me, ents: [], drop: { x: 5000 + dx, y: 5000 + dy, r: 200 }, next: null, overlays: [], ring: { share: o.share ?? [1, 1, 1, 1], label: lab(text) }, avoid: o.avoid });
+  return { at: g.rec.at[g.rec.texts.indexOf(text)], g };
+};
+
+test('draw: the lift-off label is pixel text in the buffer, over the ring while its top shows, else at the top centre', () => {
+  const k = 3.2 * (267 / 1080); // px per unit in a 267-px buffer
+  const over = lift(0, 120).at; // the ring's top 80 units below you, on screen
+  assert.deepEqual(over.slice(2, 5), [1, '#12202b', '#fff'], 'the pixel font at one art pixel, ink on a white edge');
+  assert.ok(over[1] + 7 < 133.5 + 120 * k - 200 * k + 2 && over[1] > 133.5 + 120 * k - 200 * k - 30, `over the ring's top: ${over[1]}`);
+  const top = lift(0, 0).at; // you stand in the ring: its top is off screen
+  assert.ok(Math.abs(top[0] + measure('Santa lifts off 0:42', 1) / 2 - 427 / 2) <= 1 && top[1] < 20, `at the top centre: ${top}`);
 });
 
-test('draw: with s.top the lift-off label waits for the full-resolution pass, at the size it has there', () => {
-  const me = p(1, 5000, 5000, 0), buf = stubContext(), top = [], ring = { share: [1, 1, 1, 1], label: lab('Santa lifts off 0:42') };
-  draw(buf, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 4800, y: 4880, r: 200 }, next: null, overlays: [], ring, top });
-  assert.ok(!buf.rec.texts.includes('Santa lifts off 0:42') && top.length === 1, 'nothing drawn into the buffer');
-  const full = stubContext();
-  top[0](full, 3); // 1281 x 801 device px
-  const at = full.rec.at[full.rec.texts.indexOf('Santa lifts off 0:42')];
-  assert.equal(at[2], '700 14px system-ui, sans-serif', 'the font of an 801-px-tall window, not of the 267-px buffer');
-  assert.deepEqual(at.slice(0, 2), [1281 * 0.25, 184 * 0.8], 'placed in device px, under the team panel');
+test('draw: the lift-off label moves down clear of s.avoid (the HUD panels and the TV edge)', () => {
+  const free = lift(0, 0).at, avoid = [{ x: 213, y: 40, w: 427, h: 40 }]; // a strip over the whole top 40 px
+  const moved = lift(0, 0, { avoid }).at;
+  assert.ok(free[1] < 40 && moved[1] >= 40, `free ${free[1]}, moved ${moved[1]}`);
+  assert.equal(moved[0], free[0], 'straight down');
 });
 
 test("draw: your team's share of the painted ring, in your colour, right of the share bar", () => {
-  const share = (team, counts) => {
-    const g = stubContext(), me = p(1, 5000, 5000, team), ops = [];
-    g.strokeText = (t) => ops.push(`halo ${t} ${g.strokeStyle}`);
-    draw(g, { w: 1280, h: 800, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5200, y: 5000, r: 200 }, next: null, overlays: [], ring: { share: counts, label: lab('Santa lifts off 0:08') } });
-    const lx = g.rec.at[g.rec.texts.indexOf('Santa lifts off 0:08')][0], i = g.rec.texts.findIndex((t) => t.endsWith('%'));
-    return i < 0 ? null : { text: g.rec.texts[i], right: g.rec.at[i][0] >= lx + 90 * 0.8, color: g.rec.at[i][3], halo: ops.includes(`halo ${g.rec.texts[i]} #fff`) };
-  };
-  assert.deepEqual(share(3, [25, 31, 18, 26]), { text: '26%', right: true, color: TEAMS[3].color, halo: true }, 'as the rush line rounds it');
-  assert.deepEqual(share(1, [0, 0, 0, 0]).text, '0%', 'all snow');
-  const g = stubContext();
-  draw(g, { w: 1280, h: 800, cam: [5000, 5000], time: 1000, self: null, ents: [], drop: { x: 5200, y: 5000, r: 200 }, next: null, overlays: [], ring: { share: [1, 0, 0, 0], label: lab('Santa lifts off 0:08') } });
-  assert.ok(!g.rec.texts.some((t) => t.endsWith('%')), 'no team, no share');
+  const pct = (o) => { const { at, g } = lift(0, 0, o), i = g.rec.texts.findIndex((t) => t.endsWith('%')); return i < 0 ? null : { text: g.rec.texts[i], right: g.rec.at[i][0] > at[0], color: g.rec.at[i][3] }; };
+  assert.deepEqual(pct({ team: 3, share: [25, 31, 18, 26] }), { text: '26%', right: true, color: TEAMS[3].color }, 'as the rush line rounds it');
+  assert.equal(pct({ team: 1, share: [0, 0, 0, 0] }).text, '0%', 'all snow');
+  assert.equal(pct({ self: null, share: [1, 0, 0, 0] }), null, 'no team, no share');
+});
+
+test('draw: an arrow moves out of s.avoid toward the centre, and still points at its target', () => {
+  const at = (avoid) => arrows({ w: 1280, h: 800, drop: { x: 6000, y: 4000, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 88 s") }, avoid }).placed;
+  const tri = (pl, not) => pl.slice(1).find((q) => q.w === q.h && q !== not); // the triangle's square box (after your label)
+  const free = tri(at([])), panel = { x: free.x + 40, y: free.y + 40, w: 120, h: 120 }; // a panel over where it was
+  const moved = tri(at([panel]), panel), hw = moved.w / 2;
+  assert.ok(!(Math.abs(panel.x - moved.x) < (panel.w + moved.w) / 2 && moved.y - moved.h < panel.y && panel.y - panel.h < moved.y), JSON.stringify(moved));
+  assert.ok(moved.x <= free.x && moved.y - hw >= free.y - hw && Math.hypot(moved.x - free.x, moved.y - free.y) <= 120 + hw, 'the short way, toward the centre');
 });
 
 test('draw: a tall prop over a visible player draws see-through, and none fades with no one near', () => {
@@ -364,5 +369,29 @@ test("draw: a marked player's name sits over its marker, not on it", () => {
     const bottom = Math.max(...g.rec.rects.slice(i, i + n).map(([, y, , h]) => y + h));
     const top = Math.min(...marks.filter(([mx]) => Math.abs(mx - x) < 40).map(([, y]) => y));
     assert.ok(i >= 0 && bottom <= top, `${name}: name bottom ${bottom}, marker top ${top}`);
+  }
+});
+
+test('draw: at the top, the lift-off label goes into the gap between the panels before it moves down', () => {
+  const avoid = [{ x: 60, y: 60, w: 120, h: 60 }, { x: 380, y: 50, w: 94, h: 50 }]; // a team panel to x 120, a badge from x 333
+  const { at } = lift(0, 0, { avoid }), wd = measure('Santa lifts off 0:42', 1);
+  assert.ok(at[1] < 40 && at[0] >= 120 && at[0] + wd <= 333, `in the gap at the top: ${at}`);
+  const { at: low } = lift(0, 0, { avoid: [{ x: 100, y: 60, w: 200, h: 60 }, { x: 330, y: 50, w: 200, h: 50 }] }); // no gap wide enough: the bottom
+  const { at: under } = lift(0, 0, { avoid: [...avoid, { x: 213, y: 12, w: 427, h: 12 }] }); // a top margin 12 px deep
+  assert.ok(under[1] >= 12 && under[1] < 40 && under[0] >= 120, `in the gap, under the margin: ${under}`);
+  assert.ok(low[1] > 200, `at the bottom: ${low}`);
+});
+
+test('draw: with no room at the top, the lift-off label goes to the bottom centre', () => {
+  const side = [{ x: 100, y: 60, w: 200, h: 60 }, { x: 330, y: 50, w: 200, h: 50 }, { x: 213, y: 267, w: 427, h: 8 }]; // panels across the top, a bottom margin
+  const { at } = lift(0, 0, { avoid: side });
+  assert.ok(at[1] > 230 && at[1] < 259, `at the bottom: ${at}`);
+});
+
+test("draw: a wide label on a sideways arrow keeps off your label instead of crossing the middle", () => {
+  for (const dx of [1, -1]) {
+    const { placed } = arrows({ w: 427, h: 267, drop: { x: 5000 + 1000 * dx, y: 5000, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 20 s (lands again 0:11)") } });
+    const you = placed[0], l = placed.at(-1);
+    assert.ok(!(Math.abs(you.x - l.x) < (you.w + l.w) / 2 && l.y - l.h < you.y && you.y - you.h < l.y), `${dx}: label ${JSON.stringify(l)}, you ${JSON.stringify(you)}`);
   }
 });
