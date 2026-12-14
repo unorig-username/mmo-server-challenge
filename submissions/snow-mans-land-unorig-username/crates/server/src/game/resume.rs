@@ -66,6 +66,11 @@ impl Tokens {
         self.slot[s]
     }
 
+    /// Tokens held (live players' and leavers'), then leavers' alone, for the `[game]` line.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.map.len(), self.left.len())
+    }
+
     /// Slot `s` leaves at `tick`; its token keeps `k` (a slot without a token keeps nothing).
     pub fn leave(&mut self, s: usize, tick: u32, k: Kept) {
         let t = std::mem::take(&mut self.slot[s]);

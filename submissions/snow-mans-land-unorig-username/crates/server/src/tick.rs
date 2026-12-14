@@ -296,14 +296,13 @@ impl Game {
         wire::tick_end(out, tick, p.move_seq[slot], p.x[slot], p.y[slot], p.flags(slot, tick), p.layer[slot]);
     }
 
-    /// One client message, at the tick boundary; replies go to `out`.
-    fn handle(&mut self, w: usize, slot: &mut Option<usize>, m: Msg, tick: u32, out: &mut Vec<u8>) {
+    /// One client message, at the tick boundary; replies go to `out`. False refuses the session: its HELLO
+    /// found no free slot of the id's residue in the worker range (over 2,048 players of one residue on one worker).
+    fn handle(&mut self, w: usize, slot: &mut Option<usize>, m: Msg, tick: u32, out: &mut Vec<u8>) -> bool {
         match (m, *slot) {
             (Msg::Hello(raw), None) => {
                 let id = self.next_id;
-                // shortcut: no free slot of this id's residue in the worker range ignores the HELLO
-                // (needs over 2,048 players of one residue on one worker); the client times out
-                let Some(s) = self.players.alloc(w, id, tick) else { return };
+                let Some(s) = self.players.alloc(w, id, tick) else { return false };
                 self.next_id += 1;
                 self.live += 1;
                 // Don't spawn into the brawl: the quietest of 8 spots away from the drop.
@@ -342,7 +341,7 @@ impl Game {
                         self.vacate(o);
                         Kept { team: self.players.team[o], merit: std::mem::take(&mut self.players.merit[o]), round: self.round.n, name: self.names[o].clone() }
                     }
-                    None => return,
+                    None => return true,
                 };
                 if k.round == self.round.n {
                     self.players.merit[s] = self.players.merit[s].saturating_add(k.merit);
@@ -369,6 +368,7 @@ impl Game {
             }
             _ => {} // nothing counts before HELLO (CROWN too), only the first HELLO does, and a bad TEAM_PICK, RESUME or PING is ignored
         }
+        true
     }
 
     /// After the messages: the stocking target from the live players; movement; on the wipe tick, the
@@ -569,9 +569,10 @@ impl Game {
 
     /// The `[game]` telemetry line: roles, carriers and players out, counted in one pass over the slots,
     /// then the royal meters with the stocking target, this round's win and the last round's winner (Snow Day
-    /// included).
+    /// included), the resume tokens held and kept for leavers, and each worker's slot high-water mark.
     fn game_line(&self, tick: u32) -> String {
         let p = &self.players;
+        let (held, kept) = self.tokens.counts();
         let (mut queens, mut yetis, mut carriers, mut out) = (0, 0, 0, 0);
         for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
             queens += (p.role[s] == QUEEN) as u32;
@@ -583,7 +584,7 @@ impl Game {
         let list = |a: [u32; TEAMS]| a.map(|v| v.to_string()).join(",");
         let win = |w: Option<Win>| w.map_or("-".into(), |w| format!("{}:{}", w.team, ["snowdown", "stocking", "sleigh", "snowday"][w.path as usize]));
         format!(
-            "[game] tick={tick} round={} rt={} queens={queens} yetis={yetis} carriers={carriers} out={out} stocking={} target={} crowns={} loads={} suits={} won={} last={}{}",
+            "[game] tick={tick} round={} rt={} queens={queens} yetis={yetis} carriers={carriers} out={out} stocking={} target={} crowns={} loads={} suits={} won={} last={} tokens={held}/{kept} hi={}{}",
             self.round.n,
             tick.saturating_sub(self.round.start),
             list(r.stocking),
@@ -593,6 +594,7 @@ impl Game {
             r.suits,
             win(r.won),
             win(self.winner),
+            p.hi.iter().map(|h| h.to_string()).collect::<Vec<_>>().join(","),
             self.tele.fields(),
         )
     }
@@ -699,7 +701,9 @@ pub(crate) fn apply(g: &mut Game, workers: &mut [&mut Vec<Session>], tick: u32, 
                 St::Open if !s.inbox.is_empty() => {
                     out.clear();
                     for m in s.inbox.drain(..) {
-                        g.handle(w, &mut s.slot, m, tick, &mut out);
+                        if !g.handle(w, &mut s.slot, m, tick, &mut out) {
+                            s.st = St::Refused;
+                        }
                     }
                     if !out.is_empty() {
                         s.out.push(&out);
@@ -1082,6 +1086,30 @@ mod tests {
         assert_eq!((p.team[b], p.merit[b], p.flags(b, 1100) & 3), (2, 130, 2));
         assert_eq!((p.team[c], p.merit[c], p.flags(c, 1100) & 3), (3, 0, 3));
         assert_eq!(g.team_n, [0, 0, 1, 1]);
+    }
+
+    /// With every slot of the next id's residue taken, phase 2 refuses a HELLO: the session is marked for the
+    /// next ingest's BYE, gets nothing queued and uses up no id, and a player already in plays on.
+    #[test]
+    fn hello_with_no_free_slot_is_refused() {
+        let mut g = game();
+        let mut sess: Vec<Session> = (0..2).map(|i| Session::new(St::Open, i, ([127, 0, 0, 1], 1).into(), 0, 0, 10)).collect();
+        sess[0].inbox.push(Msg::Hello(b"in".to_vec()));
+        apply(&mut g, &mut [&mut sess], 10, &Stats::default());
+        let a = sess[0].slot.unwrap();
+        g.players.x[a] = 5000.0;
+        while g.players.alloc(0, g.next_id, 10).is_some() {}
+        let (live, next) = (g.live, g.next_id);
+        sess[0].inbox.push(Msg::Move(1, 1.0, 0.0));
+        sess[1].inbox.extend([Msg::Hello(b"late".to_vec()), Msg::Crown, Msg::Hello(b"again".to_vec())]);
+        apply(&mut g, &mut [&mut sess], 11, &Stats::default());
+        assert!(sess[1].st == St::Refused && sess[1].slot.is_none() && sess[1].out.bodies().is_empty());
+        assert_eq!((g.live, g.next_id), (live, next));
+        assert!(sess[0].st == St::Open);
+        assert_eq!(g.players.x[a], 5005.0);
+        // a refused session sits out phase 2 until the ingest drops it
+        apply(&mut g, &mut [&mut sess], 12, &Stats::default());
+        assert!(sess[1].st == St::Refused && g.players.x[a] == 5010.0);
     }
 
     fn painted_cells(g: &Game) -> Vec<usize> {
@@ -2132,9 +2160,11 @@ mod tests {
         let f = put(&mut g, 1, (1000.0, 1000.0), 3, ELF);
         (g.players.gift[c], g.players.out_until[f]) = (true, 61);
         (g.royal.stocking[2], g.royal.won) = (7, Some(Win { team: 2, path: STOCKING, id: 9 }));
+        let gone = put(&mut g, 1, (500.0, 500.0), 0, ELF);
+        leave(&mut g, gone, 1);
         let l = g.game_line(1);
         assert!(l.starts_with("[game] tick=1 round=0 rt=1 queens=1 yetis=1 carriers=1 out=1 stocking=0,0,7,0 target=30 "), "{l}");
-        assert!(l.contains(" suits=0 won=2:stocking last=- ring=-"), "{l}");
+        assert!(l.contains(" suits=0 won=2:stocking last=- tokens=5/1 hi=6 ring=-"), "4 live tokens and 1 kept; ids 1-5 took slots 0-3 and 5: {l}");
         assert!(l.ends_with(" suits_out_last=- topples=0/0 vol=0,0,0,0 picks=0 melts=0 recrown=0"), "{l}");
     }
 

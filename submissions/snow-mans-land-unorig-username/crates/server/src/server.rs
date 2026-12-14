@@ -35,7 +35,7 @@ const RECV_BATCH: usize = 64;
 const RECV_BATCHES: usize = if cfg!(test) { 2 } else { 64 };
 /// The reference server's per-tick limit: a session that sends more DATA datagrams, or more frames (ignored
 /// extension frames too), in one tick gets BYE. Browsers and bots send a few of each per tick.
-const IN_MAX: u32 = 256;
+pub(crate) const IN_MAX: u32 = 256;
 /// 5 s of silence.
 const TIMEOUT_TICKS: u32 = 100;
 /// Cookie epochs of 10 s.
@@ -77,6 +77,8 @@ pub(crate) enum St {
     Open,
     /// Dropped in phase 1 or 3; phase 2 frees its slot and the entry.
     Closing,
+    /// Phase 2 found no slot for its HELLO; the next ingest says BYE (only the worker's `Net` may close).
+    Refused,
 }
 
 /// A client message waiting for phase 2.
@@ -171,14 +173,14 @@ impl Net {
             }
         }
         for i in 0..sess.len() {
-            if sess[i].st == St::Open && tick.wrapping_sub(sess[i].last_rx) > TIMEOUT_TICKS {
+            if sess[i].st == St::Refused || sess[i].st == St::Open && tick.wrapping_sub(sess[i].last_rx) > TIMEOUT_TICKS {
                 self.close(sess, i, true);
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn on_dgram(&mut self, sess: &mut Vec<Session>, k: usize, addr: SocketAddr, d: &[u8], tick: u32, epoch: u64, cookies: &Cookies) {
+    pub(crate) fn on_dgram(&mut self, sess: &mut Vec<Session>, k: usize, addr: SocketAddr, d: &[u8], tick: u32, epoch: u64, cookies: &Cookies) {
         let u64at = |i: usize| u64::from_le_bytes(d[i..i + 8].try_into().unwrap());
         match d.first() {
             // stateless: the reply is shorter than the HELLO and nothing is stored
@@ -235,6 +237,9 @@ impl Net {
                         bad = bad
                             || wire::parse_frames(b, |m| {
                                 s.rx_frames += 1;
+                                if s.rx_frames > IN_MAX {
+                                    return; // dropped below: buffer no more of a flood than one tick allows
+                                }
                                 match m {
                                     ClientMsg::Hello(name) => s.inbox.push(Msg::Hello(name.to_vec())),
                                     ClientMsg::Move { seq, dx, dy } => s.inbox.push(Msg::Move(seq, dx, dy)),
@@ -424,6 +429,33 @@ mod tests {
             net.on_dgram(&mut sess, 0, addr, &data(seq, &unknown(IN_MAX / 3 + 1)), 4, 0, &c);
         }
         assert!(sess[0].st == St::Closing, "258 in one tick, across three datagrams");
+        assert_bye(&peer);
+    }
+
+    #[test]
+    fn a_flood_released_from_held_messages_buffers_no_more_than_a_tick_allows() {
+        let (mut net, mut sess, peer) = worker();
+        let (addr, c) = (peer.local_addr().unwrap(), Cookies::new());
+        let crowns = [1u8, 0, 0xB4].repeat(400);
+        for seq in 2..=65 {
+            net.on_dgram(&mut sess, 0, addr, &data(seq, &crowns), 1, 0, &c); // held: 1 is missing
+        }
+        assert!(sess[0].st == St::Open && sess[0].inbox.is_empty());
+        net.on_dgram(&mut sess, 0, addr, &data(1, &[]), 1, 0, &c); // releases 64 x 400 frames
+        assert!(sess[0].st == St::Closing);
+        assert!(sess[0].inbox.capacity() <= IN_MAX as usize, "inbox grew to {}", sess[0].inbox.capacity());
+        assert_bye(&peer);
+    }
+
+    /// A session whose HELLO phase 2 refused gets BYE from the next ingest and leaves the address map, so a
+    /// later CONNECT from its address can't close whoever reuses the entry.
+    #[test]
+    fn ingest_says_bye_to_a_refused_session() {
+        let (mut net, mut sess, peer) = worker();
+        net.by_addr.insert((0, peer.local_addr().unwrap()), 0);
+        sess[0].st = St::Refused;
+        net.ingest(&mut sess, &mut RecvBatch::new(RECV_BATCH), 1, 0, &Cookies::new());
+        assert!(sess[0].st == St::Closing && net.by_addr.is_empty());
         assert_bye(&peer);
     }
 
