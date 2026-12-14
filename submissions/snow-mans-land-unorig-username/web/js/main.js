@@ -11,6 +11,8 @@ import { draw, pxPerUnit } from './render.js';
 import { PixelScreen } from './pixel/screen.js';
 import { Animator } from './pixel/anim.js';
 import { Fx } from './pixel/fx.js';
+import { Crt, PRESETS, degrade, drawBezel } from './pixel/crt.js';
+import { loadSettings, saveSettings, menuRows, pickRow, drawMenu } from './pixel/settings.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
@@ -80,6 +82,31 @@ const loud = (x, y) => Math.max(0, 1 - Math.hypot(x - ctx.self.x, y - ctx.self.y
 const toppled = (tick, team) => { if (tick - toppleAt[team & 3] >= RULES.melt) { toppleAt[team & 3] = tick; hud.popup('TOPPLED!', performance.now()); stamp({ kind: 'topple' }); } };
 // The snow-globe shelf (stamps.js): a NEW pop-up and a chime for each stamp an event unlocks
 const store = browserStore(), shelf = load(store);
+// Picture settings (Esc or P): the CRT preset and the TV edge, applied live and kept. While the menu is open it takes
+// every key and click first (window capture), so arrows and Space do not move or throw.
+const crt = new Crt(newCanvas);
+let pic = loadSettings(store), menu = null, menuBoxes = []; // menu: the highlighted row while open
+let crtPerf = { level: 0, slowMs: 0 }, fps = 60, lastFrameAt = 0;
+const pickPic = (i) => { pic = pickRow(pic, i); saveSettings(store, pic); };
+addEventListener('keydown', (e) => {
+  const k = e.key;
+  if (!menu && (k === 'Escape' || k.toLowerCase() === 'p') && !e.repeat && !typing(e)) { menu = { sel: Math.max(0, menuRows(pic).indexOf(pic.preset)) }; keys.clear(); holding = false; }
+  else if (!menu) return;
+  else if (k === 'Escape' || k.toLowerCase() === 'p') menu = null;
+  else if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'w' || k === 's') {
+    const n = menuRows(pic).length, d = k === 'ArrowUp' || k === 'w' ? -1 : 1;
+    menu.sel = (menu.sel + d + n) % n;
+    if (menu.sel < n - 1) pickPic(menu.sel); // landing on a preset shows it at once
+  } else if (k === 'Enter' || k === ' ' || k === 'ArrowLeft' || k === 'ArrowRight') pickPic(menu.sel);
+  e.preventDefault(); e.stopPropagation();
+}, true);
+addEventListener('pointerdown', (e) => {
+  if (!menu) return;
+  const x = e.clientX * (devicePixelRatio || 1), y = e.clientY * (devicePixelRatio || 1);
+  const i = menuBoxes.findIndex((b) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
+  if (i >= 0) { menu.sel = i; pickPic(i); }
+  e.preventDefault(); e.stopPropagation();
+}, true);
 function stamp(ev) {
   if (!ev) return;
   merge(shelf, load(store));
@@ -466,6 +493,15 @@ function frame(now) {
   for (const fn of top) fn(g, S); // shortcut: the ring's lift-off label is drawn at full resolution until it gets the pixel font
   const b = bufView, you = b.you && { x0: b.you.x0 * S, y0: b.you.y0 * S, x1: b.you.x1 * S, y1: b.you.y1 * S };
   drawTop(g, { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you });
+  const dt = lastFrameAt ? now - lastFrameAt : 0, p = PRESETS[pic.preset];
+  lastFrameAt = now;
+  if (dt > 0 && dt < 250) fps += (1000 / dt - fps) * 0.1;
+  if (p) { // a slow machine sheds the curve, then the glow, for good
+    crtPerf = degrade(crtPerf, fps, dt);
+    crt.apply(g, canvas.width, canvas.height, S, crtPerf.level ? { ...p, curve: 0, bloom: crtPerf.level > 1 ? 0 : p.bloom } : p, now);
+  }
+  if (pic.frame) drawBezel(g, canvas.width, canvas.height);
+  if (menu) menuBoxes = drawMenu(g, canvas.width, canvas.height, Math.max(2, S - 1), pic, menu.sel, crtPerf.level);
 }
 
 let chosenTeam = null, token = null; // token: the latest RESUME_TOKEN, in memory only, so a reload is a new player
