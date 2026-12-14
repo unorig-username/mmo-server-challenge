@@ -1,6 +1,6 @@
 // HUD (spec 14.7): the team panel (Snow Day territory, stocking to the live target, Snowdown crowns, sleigh loads,
 // MATCH POINT), the Snow Day clock, points and rank, frost points, the event ticker, the round board, the minimap,
-// your role badge and the director line, pop-ups over your player, hit labels over your victims, and the top-centre slot
+// your role card and the director line (a prompt plate over you), role-change banners, pop-ups over your player, hit labels over your victims, and the top-centre slot
 // (the truce banner, the join callout, the first-orders card), and the announcer's banners and stings for big moments.
 // The pure parts are exported for tests.
 // Rounds (game/rounds.rs): each starts where the last ended and runs at most 6,000 ticks; the first win ends it 200
@@ -9,13 +9,19 @@ import { TEAMS } from './ui.js';
 import { TIER_NAMES } from './throws.js';
 import { ROLE, beats, roleName, sameRoof, refillIn, PASS_REFILL_AT } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
-import { plateText, popAlpha, ringPct, HOLD_MS, OUT_MS } from './render.js';
+import { popAlpha, ringPct, HOLD_MS, OUT_MS } from './render.js';
+import { drawText, measure } from './pixel/font.js';
+import { sprite, spriteSize } from './pixel/sprites.js';
+import { teamRamp } from './pixel/palette.js';
+import { pixelScale } from './pixel/screen.js';
 
 const TRUCE = 200, ROUND_CAP = 6000, NO_LOAD = 600, POP_MS = HOLD_MS + OUT_MS; // rules: the last 200 ticks of a round; a round with no win; no sleigh in a round's first 600 ticks
 const JUMP = 1200, PICK = 200, FROZEN = 60, MELTED = 200, SPEED = 100; // rules (ticks): drop jumps, pickups, out timers; walking speed in units/s
 const THINK = 10, HOLD = 60, ORDERS = 160, CALLOUT = 60, REVEAL = 200; // ticks: the what-now cadence, a director line's hold, the card, the callout, no truce map after joining
 const SUIT_UP = 400; // ticks: a suit is worth the walk only if the round lasts this long after you reach the pass
 const INK = '#12202b';
+const NAVY = '#1d2244', NAVY_HI = '#34407a', DIM = '#9fb3d9', GOLD = '#ffd447', OK = '#5df08a', DANGER = '#ff8a9a'; // the pixel mockup's HUD colours
+const SNOW_SH = '#c5d2e7', SNOW_DK = '#a3b4d2', YFACE = '#f4f6fc', BONE = '#efe2bf', RED = '#d7303f', HAT = '#2fa84f';
 export const PATHS = ['Snowdown', 'Stuffed Stocking', 'Sleigh Ride', 'Snow Day']; // the win byte's and WIN event's path
 const ROLES = [ROLE.ELF, ROLE.YETI, ROLE.QUEEN];
 
@@ -37,7 +43,7 @@ export function winBanner(win, last) {
 // id of the player who sealed it when the WIN event agrees. null outside the truce: the result shows once (spec 14.9).
 export function banner(tick, h) {
   if (!clock(tick, h.end).truce) return null;
-  const w = winBanner(h.s?.win ?? h.win, h.s), ev = h.win;
+  const won = winBanner(h.s?.win ?? h.win, h.s), ev = h.win, w = h.n === 0 && won?.path === 3 ? null : won; // no Snow Day in the warm-up; an instant win still celebrates
   return { kind: 'truce', ...(w && ev?.id && ev.team === w.team && ev.path === w.path ? { ...w, id: ev.id } : w) };
 }
 // A banner's [big, small] lines; left: ticks to the wipe; who: the name of the player who sealed it, or ''.
@@ -100,7 +106,6 @@ const LABELS = 8, POP_IN = 180, POP_OUT = 900;
 const LABEL = { freeze: ['FROZEN', 'FROZE', '#6cc4ff', 22, 0], wrap: ['WRAPPED', 'WRAPPED', null, 22, 0], topple: ['TOPPLED', 'TOPPLED', '#ffd23f', 32, 1500] }; // one hit, merged, colour (null: your team's), px, hold ms
 // A label's opacity t ms after its pop starts: 0 once it has faded.
 export const labelAlpha = (kind, t) => Math.max(0, 1 - Math.max(0, (t - POP_IN - LABEL[kind][4]) / POP_OUT));
-const easeOutBack = (t) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2;
 // One confirmed hit h {kind, merit, x, y} into labels: hits with the same key (your landing's tick) merge into one label
 // and restart its pop; at most 8 live, the oldest dropped.
 export function addLabel(labels, key, h, time) {
@@ -179,6 +184,28 @@ const up = (r) => roleName(r).toUpperCase();
 const UPS = { [ROLE.ELF]: 'ELVES', [ROLE.YETI]: 'YETIS', [ROLE.QUEEN]: 'QUEENS' };
 export const badgeText = (r, team, out) =>
   `You: ${up(r)} (${short(team)}${out ? (r === ROLE.QUEEN ? ', melted' : ', frozen') : ''}), beats ${up(ROLES.find((x) => beats(r, x)))}, fears enemy ${UPS[ROLES.find((x) => beats(x, r))]}`;
+const VERB = { [ROLE.ELF]: 'Wrap', [ROLE.YETI]: 'Topple', [ROLE.QUEEN]: 'Freeze' };
+const prey = (r) => ROLES.find((x) => beats(r, x)), foe = (r) => ROLES.find((x) => beats(x, r));
+// The role card's and the role-change banner's beats line.
+export const beatsLine = (r) => `${VERB[r]} ${UPS[prey(r)]} · Run from ${UPS[foe(r)]}`;
+const youAre = (r) => `YOU'RE ${r === ROLE.ELF ? 'AN' : 'A'}`;
+// A director line as a prompt: the key drawn as a pixel keycap (C or SPACE) and the text after it. A line that only
+// mentions C later on (the waiting line's "or press C") gets no keycap.
+export function promptKey(text) {
+  if (text.startsWith('Press C')) return { key: 'C', text: text.replace(/^Press C:?\s*/, '') };
+  if (text.startsWith('Hold Space')) return { key: 'SPACE', text: `Hold${text.slice(10)}` };
+  return { key: /^Splat\b/.test(text) ? 'SPACE' : null, text };
+}
+// The round board's rows {n, name, team, points, you}: the top 5, then your own row when you are lower: your board row,
+// else your rank and points from SCORES. shortcut: the board has no ids, so you are found by name; a namesake can stand in.
+export function boardRows(rows, name, rank, points, team = 0) {
+  const out = rows.slice(0, 5).map((r, i) => ({ n: i + 1, name: r.name, team: r.team, points: r.points, you: !!name && r.name === name }));
+  if (!name || out.some((r) => r.you)) return out;
+  const i = rows.findIndex((r) => r.name === name);
+  if (i >= 0) out.push({ n: i + 1, name, team: rows[i].team, points: rows[i].points, you: true });
+  else if (rank) out.push({ n: rank, name, team, points, you: true });
+  return out;
+}
 const ORDERS_LINE = { [ROLE.ELF]: "Follow the big arrow to Santa's ring and grab a present", [ROLE.QUEEN]: "Santa crowned you Queen! Stay near Santa's ring to meet your carriers", [ROLE.YETI]: 'Hunt enemy Queens (gold halos)' };
 // The first-orders card's two lines; next: the goal arrow points at Santa's next rooftop.
 export const ordersText = (r, team, next = false) =>
@@ -391,6 +418,11 @@ export class Hud {
     this.lift = keep(this.lift, `Santa lifts off ${fmtClock(lift)}${liftLoads(t + lift, this.start, this.end) ? '' : ' (no sleigh this time)'}`);
     this.line = director({ ...st, held: this.line, wipeIn: this.end - t, start: this.start, end: this.end });
     this.badge = keep(this.badge, badgeText(st.role, st.team, st.out));
+    // a role change in this round (not the wipe's reset, nor your first think): the big banner for 2.5 s, unless the
+    // first-orders card is up, whose first line already names your new role
+    const me = this.was;
+    if (me && me.start === this.start && me.role !== st.role && !(this.orders && t < this.orders.end)) this.put('role', { pri: 2.5, end: t + SHOW, lines: [`${youAre(st.role)} ${up(st.role)}!`, beatsLine(st.role)], chip: TEAMS[st.team & 3].color });
+    this.was = { role: st.role, start: this.start };
     const b = banner(t, this);
     this.put('banner', b && { pri: 3, end: this.end, lines: bannerText(b, this.end - t, b.id ? this.names(b.id) : ''), color: b.team === undefined ? INK : TEAMS[b.team].color });
     // the announcer: in the truce only the win's sting, as it starts; else the last 30 s once, and the next banner, low
@@ -414,84 +446,112 @@ export class Hud {
     this.put('callout', t < o.callout && { pri: 2, end: o.callout, lines: [calloutText(secs(same ? st.ring : st.next), lift, same), ''] });
     this.put('card', t < o.end && { pri: 1, end: o.end, lines: ordersText(st.role, st.team, this.goal === 'next'), chip: TEAMS[st.team].color });
   }
-  // overlay: g, view {w, h, k, sx, sy}, ctx2 {tick, time, paint (canvas), self, next, drop}
+  // overlay: g, view {w, h, k, sx, sy, you}, o {tick, time, paint (canvas), self, next, drop, makeCanvas (for the portrait)}.
+  // Pixel style at full resolution: q device px per HUD pixel, the 5x7 font, panels with a 1-pixel ink border.
   draw(g, v, o) {
-    const u = Math.max(0.8, v.h / 1080), tick = o.tick, c = clock(tick, this.end), s = this.s, me = o.self;
-    const font = (px, w = 600) => { g.font = `${w} ${Math.round(px * u)}px system-ui, sans-serif`; };
-    const text = (str, x, y, color = INK, align = 'left') => { g.fillStyle = color; g.textAlign = align; g.fillText(str, x, y); };
-    const halo = (str, x, y, color, lw) => { g.lineJoin = 'round'; g.lineWidth = lw; g.strokeStyle = '#fff'; g.textAlign = 'center'; g.strokeText(str, x, y); text(str, x, y, color, 'center'); };
-    const width = (l, str = l.text) => { if (l.k !== u) { l.k = u; l.w = g.measureText(str).width; } return l.w; }; // once per text and size
-    const plate = (x, y, w, h) => { g.fillStyle = 'rgba(255,255,255,0.78)'; g.fillRect(x, y, w, h); };
-    const pill = (str, x, y, color) => { font(11, 800); g.fillStyle = color; g.fillRect(x, y - 12 * u, g.measureText(str).width + 10 * u, 16 * u); text(str, x + 5 * u, y, '#fff'); };
-    const keycap = (cx, cy) => { // a pulsing C key centred on (cx, cy)
-      const p = 1 + 0.12 * (0.5 + 0.5 * Math.sin((o.time / 1000) * 2 * Math.PI)), cs = 18 * u * p;
-      g.fillStyle = INK; g.fillRect(cx - cs / 2, cy - cs / 2, cs, cs);
-      font(13 * p, 800); text('C', cx, cy + 4.5 * u * p, '#fff', 'center');
+    const u = Math.max(0.8, v.h / 1080), q = Math.max(2, pixelScale(v.h) - 1), tick = o.tick, c = clock(tick, this.end), s = this.s, me = o.self;
+    const R = (col, x, y, w, h) => { g.fillStyle = col; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+    const T = (str, x, y, opt) => drawText(g, str, Math.round(x), Math.round(y), { scale: q, color: '#fff', ...opt });
+    const panel = (x, y, w, h, edge = INK) => { R(edge, x, y, w, h); R(NAVY, x + q, y + q, w - 2 * q, h - 2 * q); R(NAVY_HI, x + q, y + q, w - 2 * q, q); };
+    const fit = (str, want, max) => { let sc = want; while (sc > 1 && measure(str, sc) > max) sc--; return sc; }; // the biggest whole scale that fits
+    const keyW = (k) => measure(k, q) + 4 * q;
+    const keycap = (k, x, y) => { // an 11-pixel key, pressed every other half second
+      const d = Math.floor(o.time / 500) % 2 ? q : 0, w = keyW(k);
+      R(INK, x, y + d, w, 11 * q - d); R('#fff', x + q, y + q + d, w - 2 * q, 8 * q - d);
+      if (!d) R(SNOW_DK, x + q, y + 9 * q, w - 2 * q, q);
+      T(k, x + 2 * q, y + q + d, { color: INK });
     };
-    const pips = (n, of, x, y, color) => {
-      for (let i = 0; i < of; i++) { g.beginPath(); g.arc(x + i * 12 * u, y, 4.5 * u, 0, 7); g.fillStyle = i < n ? color : '#fff'; g.fill(); g.strokeStyle = '#46606f'; g.lineWidth = 1; g.stroke(); }
+    const icon = (r, x, y) => { // a 9-pixel role icon: a Yeti's face, a crown, an Elf's hat
+      const p = (col, a, b, w = 1, h = 1) => R(col, x + a * q, y + b * q, w * q, h * q);
+      if (r === ROLE.YETI) { p(INK, 0, 0, 9, 8); p(YFACE, 1, 1, 7, 6); p(INK, 2, 3); p(INK, 6, 3); p(INK, 3, 5, 3, 1); p(BONE, -1, -2, 2, 3); p(BONE, 8, -2, 2, 3); }
+      else if (r === ROLE.QUEEN) { p(INK, 0, 1, 9, 6); p(INK, 0, -1, 3, 3); p(INK, 3, -2, 3, 3); p(INK, 6, -1, 3, 3); p(GOLD, 1, 2, 7, 4); p(GOLD, 1, 0, 1, 2); p(GOLD, 4, -1, 1, 3); p(GOLD, 7, 0, 1, 2); p(RED, 4, 3); }
+      else { p(INK, 2, 0, 5, 6); p(INK, 5, -2, 4, 3); p(INK, 0, 4, 9, 4); p(HAT, 3, 1, 3, 4); p(HAT, 6, -1, 2, 2); p('#fff', 1, 5, 7, 2); p(GOLD, 8, -2); }
     };
-    const m = 16 * u, X = (n) => m + n * u;
-    // team panel, top left: one row per team under the four ways to win, then the Snow Day clock
-    const mp = matchPoint(s, this.targets);
-    plate(m, m, 540 * u, 144 * u); // wide enough for the WON and MATCH POINT pills at 436
-    font(10); [['Snow Day', 100], ['Stuffed Stocking', 155], ['Snowdown', 325], ['Sleigh (in a row)', 385]].forEach(([h, x]) => text(h, X(x), m + 14 * u, '#46606f'));
+    const m = Math.round(16 * u), X = (n) => m + n * q;
+    // team panel, top left: per team a colour chip, territory %, the stocking bar, crown and load pips, WON / MATCH POINT
+    // tags beside it; the Snow Day clock under the rows
+    const mp = matchPoint(s, this.targets), cr = this.targets.crowns || 0, ld = this.targets.loads || 0, CX = 118, LX = CX + 6 * cr + 3, PW = LX + Math.max(6 * ld + 2, 37);
+    for (let i = 0; i < 4; i++) this.shown[i] += ((s?.territory[i] || 0) - this.shown[i]) * 0.1;
+    const sum = this.shown.reduce((a, b) => a + b, 0);
+    panel(m, m, PW * q, 63 * q);
+    T('LAND', X(12), X(3), { color: DIM }); T('STOCKING', X(39), X(3), { color: DIM }); icon(ROLE.QUEEN, X(CX), X(3)); T('SLEIGH', X(LX), X(3), { color: DIM });
     TEAMS.forEach((t, i) => {
-      const y = m + 24 * u + i * 22 * u, st = s?.stocking[i] || 0;
-      this.shown[i] += ((s?.territory[i] || 0) - this.shown[i]) * 0.1;
-      if (me && (me.team & 3) === i) { g.fillStyle = 'rgba(18,32,43,0.08)'; g.fillRect(X(4), y, 532 * u, 20 * u); } // your team
-      font(13, 700); text(short(i), X(10), y + 15 * u, t.color);
-      font(12); text(String(Math.round(this.shown[i])), X(100), y + 15 * u);
-      g.fillStyle = '#fff'; g.fillRect(X(155), y + 5 * u, 100 * u, 10 * u);
-      g.fillStyle = t.color; g.fillRect(X(155), y + 5 * u, Math.min(1, st / (s?.target || 1)) * 100 * u, 10 * u);
-      g.strokeStyle = '#46606f'; g.lineWidth = 1; g.strokeRect(X(155), y + 5 * u, 100 * u, 10 * u);
-      text(`${st}/${s?.target || '-'}`, X(262), y + 15 * u);
-      pips(s?.crowns[i] || 0, this.targets.crowns, X(335), y + 10 * u, t.color);
-      pips(s?.loads[i] || 0, this.targets.loads, X(390), y + 10 * u, t.color);
-      if (s?.win?.team === i) pill('WON', X(436), y + 15 * u, t.color);
-      else if (mp.includes(i)) pill('MATCH POINT', X(436), y + 15 * u, '#c81e1e');
+      const y = X(13 + 10 * i), st = s?.stocking[i] || 0, ramp = teamRamp(i);
+      if (me && (me.team & 3) === i) R(NAVY_HI, X(2), y - q, (PW - 4) * q, 9 * q); // your team
+      R(INK, X(3), y, 7 * q, 7 * q); R(t.color, X(4), y + q, 5 * q, 5 * q);
+      T(`${sum ? Math.round((100 * this.shown[i]) / sum) : 0}%`, X(35), y, { align: 'right' });
+      R(INK, X(39), y, 32 * q, 7 * q); R(ramp.dark, X(40), y + q, 30 * q, 5 * q); R(t.color, X(40), y + q, Math.round(30 * Math.min(1, st / (s?.target || 1))) * q, 5 * q);
+      T(`${st}/${s?.target || '-'}`, X(74), y, { color: DIM });
+      for (let k = 0; k < cr; k++) { const col = k < (s?.crowns[i] || 0) ? GOLD : NAVY_HI, x = X(CX + 6 * k); R(col, x, y + 3 * q, 5 * q, 3 * q); for (const a of [0, 2, 4]) R(col, x + a * q, y + q, q, 2 * q); }
+      for (let k = 0; k < ld; k++) { const on = k < (s?.loads[i] || 0), x = X(LX + 6 * k); R(on ? t.color : NAVY_HI, x, y + q, 5 * q, 5 * q); if (on) R('#fff', x + 2 * q, y + q, q, 5 * q); }
+      const tag = s?.win?.team === i ? ['WON', t.color] : mp.includes(i) ? ['MATCH POINT', '#c81e1e'] : null;
+      if (tag) { const w = measure(tag[0], q) + 4 * q; R(INK, X(PW + 2), y - q, w, 9 * q); R(tag[1], X(PW + 3), y, w - 2 * q, 7 * q); T(tag[0], X(PW + 4), y, {}); }
     });
-    font(16, 700); text(clockLine(this.n, c.left), X(10), m + 134 * u);
-    // personal stats, top right
-    const rx = v.w - m - 200 * u;
-    plate(rx, m, 200 * u, 108 * u);
-    font(15, 700); text(`Points ${(s?.points ?? 0) + this.bonus}`, rx + 10 * u, m + 24 * u);
-    font(13); text(`Rank ${s?.rank || '-'}`, rx + 10 * u, m + 44 * u);
-    text(`Frost points ${this.frost}`, rx + 10 * u, m + 62 * u, '#46606f');
-    text(`${s ? s.players.reduce((a, b) => a + b, 0) : 0} players`, rx + 10 * u, m + 80 * u, '#46606f');
-    // round board, under a header row while it is still last round's (a new round's board comes up to 200 ticks after the wipe)
-    if (this.board.length) {
-      const old = this.boardRound < this.n ? 1 : 0;
-      plate(rx, m + 116 * u, 200 * u, (14 + (this.board.length + old) * 16) * u);
-      if (old) { font(12, 700); text(`${this.boardRound ? `Round ${this.boardRound}` : 'Warm-up'} final`, rx + 10 * u, m + 134 * u, '#46606f'); }
-      font(12);
-      this.board.forEach((r, i) => text(`${i + 1}. ${r.name}  ${r.points}`, rx + 10 * u, m + 134 * u + (i + old) * 16 * u, TEAMS[r.team & 3].color));
+    T(clockLine(this.n, c.left), X(4), X(54));
+    // corner badge, top right: points, rank, frost points and players; the round board under it (top 5 and you)
+    const BW = 124, rx = v.w - m - BW * q, Rx = (n) => rx + n * q;
+    panel(rx, m, BW * q, 44 * q);
+    T(`Points ${(s?.points ?? 0) + this.bonus}`, Rx(4), X(4), { color: GOLD });
+    T(`Rank ${s?.rank || '-'}`, Rx(4), X(14));
+    T(`Frost ${this.frost}`, Rx(4), X(24), { color: '#a8eaff' });
+    T(`${s ? s.players.reduce((a, b) => a + b, 0) : 0} players`, Rx(4), X(34), { color: DIM });
+    if (this.board.length) { // under a header row while it is still last round's (a new round's board comes up to 200 ticks after the wipe)
+      const old = this.boardRound < this.n ? 1 : 0, rows = boardRows(this.board, me?.name, s?.rank, (s?.points ?? 0) + this.bonus, (me?.team ?? 0) & 3), by = m + 46 * q;
+      panel(rx, by, BW * q, (5 + (rows.length + old) * 10) * q);
+      if (old) T(`${this.boardRound ? `Round ${this.boardRound}` : 'Warm-up'} final`, Rx(4), by + 4 * q, { color: DIM });
+      rows.forEach((r, i) => {
+        const y = by + (4 + (i + old) * 10) * q;
+        if (r.you) R(NAVY_HI, Rx(2), y - q, (BW - 4) * q, 9 * q);
+        T(`${r.n}. ${r.name.slice(0, 10)}`, Rx(4), y, { color: teamRamp(r.team & 3).light });
+        T(String(r.points), Rx(BW - 4), y, { align: 'right' });
+      });
     }
-    // event ticker, bottom left
+    // event ticker, bottom left over the role card
+    const CH = 41 * q, cy = v.h - m - CH;
     this.ticker = this.ticker.filter((e) => o.time - e.at < 9000);
-    font(14, 700);
-    this.ticker.forEach((e, i) => text(e.text, m, v.h - m - (this.ticker.length - 1 - i) * 20 * u, TEAMS[e.team].color));
-    // your role badge, bottom centre: your team and the triangle from where you stand, then the director line (what now),
-    // with a pulsing C keycap on "Press C"
-    const bl = this.badge, dl = this.line;
-    if (me && bl && dl) {
-      const chip = dl.text.startsWith('Press C') ? 26 * u : 0;
-      font(14, 700); const w1 = width(bl); font(18, 800); const w2 = width(dl) + chip;
-      const bw = Math.max(w1, w2) + 28 * u, by = v.h - m - 52 * u, x2 = v.w / 2 - w2 / 2;
-      plate(v.w / 2 - bw / 2, by, bw, 52 * u);
-      font(14, 700); text(bl.text, v.w / 2, by + 22 * u, INK, 'center');
-      font(18, 800); text(dl.text, x2 + chip, by + 43 * u); // the director line is the big one
-      if (chip) keycap(x2 + 9 * u, by + 38 * u);
+    this.ticker.forEach((e, i) => T(e.text, m, cy - (this.ticker.length - i) * 10 * q, { color: teamRamp(e.team).light, shadow: INK }));
+    // the role card, bottom left: your portrait (frozen or melted while out), "YOU'RE AN ELF", and who you beat and run from
+    if (me) {
+      const r = me.role ?? ROLE.ELF, ramp = teamRamp(me.team & 3), [h1, h2] = beatsLine(r).split(' · '), lead = youAre(r), word = up(r), wx = 37 + measure(lead);
+      const cw = Math.max(wx + measure(word, 2), 45 + Math.max(measure(h1), measure(h2))) + 4, C = (n) => m + n * q, Cy = (n) => cy + n * q;
+      panel(m, cy, cw * q, CH, ramp.light);
+      R(INK, C(4), Cy(4), 26 * q, 32 * q); R(ramp.dark, C(5), Cy(5), 24 * q, 30 * q); R(SNOW_SH, C(5), Cy(30), 24 * q, 5 * q);
+      if (o.makeCanvas) {
+        const { w: sw, h: sh } = spriteSize(r), smooth = g.imageSmoothingEnabled;
+        g.imageSmoothingEnabled = false;
+        g.drawImage(sprite(r, me.out ? 'out' : 'idle', me.team & 3, 1, o.makeCanvas), C(17 - sw / 2), Cy(33 - sh), sw * q, sh * q);
+        g.imageSmoothingEnabled = smooth;
+      }
+      T(lead, C(33), Cy(6));
+      T(word, C(wx), Cy(3), { scale: 2 * q, color: ramp.light, shadow: INK });
+      for (let i = 33; i < cw - 4; i += 2) R(NAVY_HI, C(i), Cy(18), q, q);
+      icon(prey(r), C(33), Cy(22)); T(h1, C(45), Cy(22), { color: OK });
+      icon(foe(r), C(33), Cy(31)); T(h2, C(45), Cy(31), { color: DANGER });
     }
-    // pop-ups on ink plates over your label (v.you from render.js), newest lowest, rising a little: 1.2 s at full
-    // opacity, then a 0.4-s fade, so they read over any crowd
+    // the director line as a prompt plate docked over your YOU tag, its key (C or SPACE) as a keycap; pop-ups above it
+    // on ink plates, newest lowest, rising a little: 1.2 s at full opacity, then a 0.4-s fade
+    let popY = 0;
+    if (me) {
+      const top0 = v.you ? v.you.y0 : v.sy(me.y) - 30 * v.k, ax = v.sx(me.x);
+      popY = top0 - 4 * q;
+      if (this.line) {
+        const pk = promptKey(this.line.text), kw = pk.key ? keyW(pk.key) + 3 * q : 0, w = kw + measure(pk.text, q) + 6 * q, h = 15 * q;
+        const bx = Math.max(m, Math.min(v.w - m - w, ax - w / 2)), by = top0 - h - 4 * q;
+        panel(bx, by, w, h);
+        R(INK, ax - q, by + h, 3 * q, q); R(INK, ax, by + h + q, q, q); // the plate's pointer
+        if (pk.key) keycap(pk.key, bx + 3 * q, by + 2 * q);
+        T(pk.text, bx + 3 * q + kw, by + 4 * q);
+        popY = by - 4 * q;
+      }
+    }
     this.pops = this.pops.filter((p) => o.time - p.at < POP_MS);
     if (me) {
-      const x = v.sx(me.x), y0 = (v.you ? v.you.y0 : v.sy(me.y) - 30 * v.k) - 12 * u;
+      const x = v.sx(me.x);
       this.pops.forEach((p, i) => {
-        const t = o.time - p.at;
+        const t = o.time - p.at, w = measure(p.text, q) + 6 * q, y = popY - 11 * q - (this.pops.length - 1 - i) * 14 * q - 3 * q * (t / POP_MS);
         g.globalAlpha = popAlpha(t);
-        plateText(g, p.text, x, y0 - (this.pops.length - 1 - i) * 34 * u - 10 * u * (t / POP_MS), 20 * u, u);
+        R('rgba(18,32,43,0.35)', x - w / 2 + q, y + q, w, 11 * q); R(INK, x - w / 2, y, w, 11 * q);
+        T(p.text, x, y + 2 * q, { align: 'center' });
       });
       g.globalAlpha = 1;
     }
@@ -499,57 +559,52 @@ export class Hud {
     // after an instant win, whose win byte is set, nor in your first 10 s)
     const big = c.truce && !s?.win && tick - this.joinTick >= REVEAL;
     const ms = big ? Math.min(v.w, v.h) * 0.6 : 150 * u, mx = big ? (v.w - ms) / 2 : v.w - m - ms, my = big ? (v.h - ms) / 2 : v.h - m - ms;
-    g.fillStyle = '#eef4f8'; g.fillRect(mx, my, ms, ms);
+    R(INK, mx - q, my - q, ms + 2 * q, ms + 2 * q); R('#eef4f8', mx, my, ms, ms);
     g.drawImage(o.paint, mx, my, ms, ms);
-    g.strokeStyle = '#12202b'; g.lineWidth = 2; g.strokeRect(mx, my, ms, ms);
     g.strokeStyle = '#7f95a5'; g.lineWidth = 1; // the nine rooftops, outlined over the paint
     for (const r of ROOFTOPS) g.strokeRect(mx + (r.x / 10000) * ms, my + (r.y / 10000) * ms, Math.max(3 * u, (r.w / 10000) * ms), Math.max(3 * u, (r.w / 10000) * ms));
-    const mark = (x, y, col, r) => { g.fillStyle = col; g.beginPath(); g.arc(mx + (x / 10000) * ms, my + (y / 10000) * ms, r * u, 0, 7); g.fill(); };
+    const mark = (x, y, col, r) => R(col, mx + (x / 10000) * ms - r * u, my + (y / 10000) * ms - r * u, 2 * r * u, 2 * r * u); // square, as a pixel
     if (o.next) mark(o.next.x, o.next.y, '#7a8fa0', 5);
     if (o.drop) { mark(o.drop.x, o.drop.y, INK, 6); mark(o.drop.x, o.drop.y, '#fff', 4); } // Santa's ring
-    if (me) mark(me.x, me.y, '#12202b', 4);
-    // hit labels over your victims (and over the minimap), haloed with strokeText (no shadowBlur)
+    if (me) mark(me.x, me.y, INK, 4);
+    // hit labels over your victims (and over the minimap), ink-outlined, a size bigger for the pop's first 180 ms
     for (let i = this.labels.length - 1; i >= 0; i--) if (!labelAlpha(this.labels[i].kind, o.time - this.labels[i].at)) this.labels.splice(i, 1);
     for (const l of this.labels) {
-      const t = o.time - l.at, a = labelAlpha(l.kind, t), [, , col, px] = LABEL[l.kind], str = labelText(l), sc = t < POP_IN ? 1.4 - 0.4 * easeOutBack(t / POP_IN) : 1;
-      g.save(); g.translate(v.sx(l.x), v.sy(l.y) - 24 * v.k - 20 * u * (1 - a)); g.scale(sc, sc);
-      font(px, 800); g.textAlign = 'center'; g.lineJoin = 'round'; g.globalAlpha = a;
-      g.lineWidth = 5 * u; g.strokeStyle = '#12202b'; g.strokeText(str, 0, 0);
-      g.fillStyle = col || TEAMS[(me?.team ?? 0) & 3].color; g.fillText(str, 0, 0);
-      g.restore();
+      const t = o.time - l.at, a = labelAlpha(l.kind, t), [, , col, px] = LABEL[l.kind], sc = Math.max(2, Math.round((px * u) / 8)) + (t < POP_IN ? 1 : 0);
+      g.globalAlpha = a;
+      T(labelText(l), v.sx(l.x), v.sy(l.y) - 24 * v.k - 20 * u * (1 - a) - 7 * sc, { scale: sc, color: col || TEAMS[(me?.team ?? 0) & 3].color, outline: INK, align: 'center' });
     }
+    g.globalAlpha = 1;
     // the top-centre slot, one item at a time: the truce banner (a win's celebration up to the wipe, naming who sealed it,
-    // or the frozen result in the Snow Day truce), else the join callout, else the first-orders card or the crown offer
-    const top = slotTop(this.slot, tick);
-    if (top?.kind === 'banner') {
-      const [big, sub] = top.lines;
-      font(40, 800); const fit = Math.min(1, (v.w * 0.94) / width(top, big)); // a narrow window
-      if (fit < 1) font(40 * fit, 800);
-      halo(big, v.w / 2, v.h * 0.16, top.color, 6 * u); // white halos, as the announcer's, so amber reads on pale snow
-      if (sub) { font(18); halo(sub, v.w / 2, v.h * 0.16 + 32 * u, INK, 4 * u); }
-    } else if (top) { // a white plate at (w/2, 0.30h): line 1 at 28 px with your team's chip (and the crown offer's C key), line 2 at 18 px
-      const [l1, l2] = top.lines, chip = (top.chip ? 34 * u : 0) + (top.keyC ? 30 * u : 0);
-      if (top.k !== u) { font(18); top.w1 = g.measureText(l2).width; }
-      font(28, 800); const w1 = width(top, l1) + chip, pw = Math.max(w1, top.w1) + 48 * u, ph = (l2 ? 88 : 56) * u, py = v.h * 0.3 - ph / 2;
-      g.fillStyle = '#fff'; g.fillRect(v.w / 2 - pw / 2, py, pw, ph);
-      g.strokeStyle = INK; g.lineWidth = 2; g.strokeRect(v.w / 2 - pw / 2, py, pw, ph);
-      if (top.chip) { g.fillStyle = top.chip; g.fillRect(v.w / 2 - w1 / 2, py + 16 * u, 24 * u, 24 * u); }
-      text(l1, v.w / 2 - w1 / 2 + chip, py + 38 * u);
-      if (top.keyC) keycap(v.w / 2 - w1 / 2 + chip - 18 * u, py + 28 * u);
-      if (l2) { font(18); text(l2, v.w / 2, py + 72 * u, INK, 'center'); }
+    // or the frozen result in the Snow Day truce), else the role-change banner, the join callout, the first-orders card or
+    // the crown offer
+    const top = slotTop(this.slot, tick), cx = v.w / 2;
+    if (top?.kind === 'banner') { // white outlines, as the announcer's, so amber reads on pale snow
+      const [hi, sub] = top.lines, sc = fit(hi, 3 * q, v.w * 0.94), y = v.h * 0.16;
+      T(hi, cx, y - 7 * sc, { scale: sc, color: top.color, outline: '#fff', align: 'center' });
+      if (sub) T(sub, cx, y + 4 * q, { scale: fit(sub, q, v.w * 0.94), color: INK, outline: '#fff', align: 'center' });
+    } else if (top?.kind === 'role') { // "YOU'RE A YETI!" over its beats line, on a panel edged in your team colour
+      const [hi, sub] = top.lines, sc = fit(hi, 3 * q, v.w * 0.9), w = Math.max(measure(hi, sc), measure(sub, q)) + 12 * q, h = 7 * sc + 21 * q, py = v.h * 0.3 - h / 2;
+      panel(cx - w / 2, py, w, h, top.chip);
+      T(hi, cx, py + 5 * q, { scale: sc, color: GOLD, shadow: INK, align: 'center' });
+      T(sub, cx, py + 9 * q + 7 * sc, { color: OK, align: 'center' });
+    } else if (top) { // a panel at 0.30h: line 1 big after your team's chip (and the crown offer's C key after it), line 2 small
+      const [l1, l2] = top.lines, chip = top.chip ? 11 * q : 0, kw = top.keyC ? keyW('C') + 3 * q : 0, sc = fit(l1, 2 * q, v.w * 0.9 - chip - kw), s2 = l2 ? fit(l2, q, v.w * 0.9) : q;
+      const w1 = chip + measure(l1, sc) + kw, pw = Math.max(w1, l2 ? measure(l2, s2) : 0) + 12 * q, ph = 10 * q + Math.max(7 * sc, 11 * q) + (l2 ? 5 * q + 7 * s2 : 0), py = v.h * 0.3 - ph / 2, x1 = cx - w1 / 2;
+      panel(cx - pw / 2, py, pw, ph);
+      if (top.chip) { R(INK, x1, py + 5 * q, 8 * q, 8 * q); R(top.chip, x1 + q, py + 6 * q, 6 * q, 6 * q); }
+      T(l1, x1 + chip, py + 5 * q, { scale: sc });
+      if (top.keyC) keycap('C', x1 + w1 - kw + 3 * q, py + 4 * q);
+      if (l2) T(l2, cx, py + 10 * q + Math.max(7 * sc, 11 * q), { scale: s2, color: SNOW_SH, align: 'center' });
     }
-    // the announcer's banner for 2.5 s, popping in and fading out: high (clear of the card at 0.30h), or low when the
-    // goal arrow points up; none in the truce, whose banner is the win's
+    // the announcer's banner for 2.5 s, a size bigger as it pops in, fading out: high (clear of the card at 0.30h), or low
+    // when the goal arrow points up; none in the truce, whose banner is the win's
     const a = this.pa.cur, f = a && !c.truce ? (tick - a.at) / SHOW : 1;
     if (f >= 0 && f < 1) {
-      const y = v.h * (a.up ? 0.72 : 0.16), pop = f < 0.08 ? 1.3 - 0.3 * easeOutBack(f / 0.08) : 1;
-      font(40, 800); const sc = Math.min(1, (v.w * 0.94) / width(a, a.lines[0])) * pop;
+      const y = v.h * (a.up ? 0.72 : 0.16), sc = fit(a.lines[0], 3 * q, v.w * 0.94) + (f < 0.08 ? q : 0);
       g.globalAlpha = Math.min(1, (1 - f) * 5); // the last 0.5 s fades
-      g.save(); g.translate(v.w / 2, y); g.scale(sc, sc);
-      g.textAlign = 'center'; g.lineJoin = 'round'; g.lineWidth = 6 * u; g.strokeStyle = '#fff'; g.strokeText(a.lines[0], 0, 0);
-      g.fillStyle = a.color; g.fillText(a.lines[0], 0, 0);
-      g.restore();
-      font(18, 700); text(a.lines[1], v.w / 2, y + 32 * u, INK, 'center');
+      T(a.lines[0], cx, y - 7 * sc, { scale: sc, color: a.color, outline: '#fff', align: 'center' });
+      T(a.lines[1], cx, y + 4 * q, { scale: fit(a.lines[1], q, v.w * 0.94), color: INK, outline: '#fff', align: 'center' });
       g.globalAlpha = 1;
     }
   }

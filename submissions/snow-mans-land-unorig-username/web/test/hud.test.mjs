@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, meltedBy, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, labelAlpha, Hud,
-  goalFor, director, rushText, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone, Announcer, scoreBeats } from '../js/hud.js';
+  goalFor, director, rushText, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone, Announcer, scoreBeats,
+  beatsLine, promptKey, boardRows } from '../js/hud.js';
 import { decodeFlags, ROLE } from '../js/roles.js';
 import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
@@ -10,6 +11,8 @@ const names = (id) => ({ 7: 'Kai' })[id] || '';
 // The SCORES fields a test leaves out: every team on 0 (the announcer reads them all).
 const S0 = { territory: [0, 0, 0, 0], players: [0, 0, 0, 0], stocking: [0, 0, 0, 0], target: 30, crowns: [0, 0, 0, 0], loads: [0, 0, 0, 0], win: null, events: [] };
 const fl = (team, tier, code) => decodeFlags(team | (tier << 2) | (code << 5));
+// A stub that records pixel text (texts, at: [x, y, scale, color, outline]) and every fillRect as [x, y, w, h, fillStyle].
+const pixelStub = () => { const g = stubContext(true, true); g.rec.rects = []; g.fillRect = (x, y, w, h) => g.rec.rects.push([x, y, w, h, g.fillStyle]); return g; };
 
 test('eventText: topple, sleigh, win and big throws', () => {
   assert.equal(eventText({ id: 7, kind: 8, team: 1 | (3 << 4), x: 0, y: 0 }, names), "Kai (Evergreens) toppled the Frostbites' Queen!");
@@ -469,7 +472,7 @@ test('Hud.offerCrown: the crown offer after your first delivery, 6 s, with the C
   assert.deepEqual([c.lines, c.keyC, c.chip], [["Be your team's Queen: press C", "Walk into carriers to fill the stocking. You're the one who wins it"], true, TEAMS[1].color]);
   assert.equal(slotTop(h.slot, 2119), c);
   assert.equal(slotTop(h.slot, 2120), null, 'gone after 6 s');
-  const g = stubContext();
+  const g = pixelStub();
   h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 2000, time: 0, paint: null, self: null, next: null });
   assert.deepEqual(g.rec.texts.filter((t) => t === 'C' || t.includes('Queen')), ["Be your team's Queen: press C", 'C'], 'drawn with its keycap');
   // think() drops the first-orders card once it ends: the offer is its own kind and stays
@@ -482,51 +485,86 @@ test('Hud.offerCrown: the crown offer after your first delivery, 6 s, with the C
   assert.equal(slotTop(w.slot, 1700).kind, 'offer', 'the card ended at 1660');
 });
 
-test('Hud.draw: the C keycap on a director line that starts with "Press C", not on the waiting line that offers the crown', () => {
+test('promptKey: a pixel keycap for "Press C", "Hold Space" and "Splat", none for a line that only mentions C', () => {
+  assert.deepEqual(promptKey("Press C: be your team's Queen"), { key: 'C', text: "be your team's Queen" });
+  assert.deepEqual(promptKey('Hold Space as you walk: your splats paint snow for the Frostbites'), { key: 'SPACE', text: 'Hold as you walk: your splats paint snow for the Frostbites' });
+  assert.deepEqual(promptKey('Splat that Yeti (white ring): +100'), { key: 'SPACE', text: 'Splat that Yeti (white ring): +100' });
+  assert.deepEqual(promptKey('Next present in 0:07 · or press C to be Queen'), { key: null, text: 'Next present in 0:07 · or press C to be Queen' });
+});
+
+test('Hud.draw: the C keycap on a director line that starts with "Press C", SPACE on "Hold Space", none on the waiting line that offers the crown', () => {
   const keycaps = (o) => {
-    const h = new Hud(names), g = stubContext();
+    const h = new Hud(names), g = pixelStub();
     h.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
     h.think(me(o));
     h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
-    return [h.line.text, g.rec.texts.filter((t) => t === 'C').length];
+    return [h.line.text, g.rec.texts.filter((t) => t === 'C' || t === 'SPACE')];
   };
-  assert.deepEqual(keycaps({ x: 4600 }), ["Press C: be your team's Queen", 1]);
-  assert.deepEqual(keycaps({ lastPick: 1440, x: 5000 }), ['Next present in 0:07 · or press C to be Queen', 0]);
+  assert.deepEqual(keycaps({ x: 4600 }), ["Press C: be your team's Queen", ['C']]);
+  assert.deepEqual(keycaps({ x: 2999, volunteer: true }), ['Hold Space as you walk: your splats paint snow for Team Candy Cane', ['SPACE']]);
+  assert.deepEqual(keycaps({ lastPick: 1440, x: 5000 }), ['Next present in 0:07 · or press C to be Queen', []]);
 });
 
-test('Hud.draw: the director line is the big line, the badge the small one', () => {
-  const h = new Hud(names), g = stubContext();
-  h.think(me({ x: 4000 }));
-  h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
-  const font = (t) => g.rec.at[g.rec.texts.indexOf(t)][2];
-  assert.deepEqual([font(h.line.text), font(h.badge.text)], ['800 18px system-ui, sans-serif', '700 14px system-ui, sans-serif']);
+test('beatsLine: who each role beats and runs from', () => {
+  assert.deepEqual([ROLE.ELF, ROLE.YETI, ROLE.QUEEN].map(beatsLine), ['Wrap YETIS · Run from QUEENS', 'Topple QUEENS · Run from ELVES', 'Freeze ELVES · Run from YETIS']);
+});
+
+test('Hud.draw: the role card bottom left (portrait, role, beats) and the director line as a prompt plate above you', () => {
+  const h = new Hud(names), g = pixelStub(), imgs = [], made = [];
+  g.drawImage = (img, x, y, w, hh) => imgs.push([img, x, y, w, hh]);
+  const makeCanvas = () => { const c = { getContext: () => stubContext(false) }; made.push(c); return c; };
+  h.think(me({ x: 4000, role: ROLE.YETI }));
+  const v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 900, y0: 500, x1: 960, y1: 540 } };
+  h.draw(g, v, { tick: 1500, time: 0, paint: null, self: { x: 930, y: 560, team: 1, role: ROLE.YETI }, next: null, makeCanvas });
+  const at = (t) => g.rec.at[g.rec.texts.indexOf(t)];
+  for (const t of ["YOU'RE A", 'YETI', 'Topple QUEENS', 'Run from ELVES']) assert.ok(at(t) && at(t)[0] < 600 && at(t)[1] > 900, `${t}: bottom left`);
+  assert.equal(at('YETI')[2], 2 * at("YOU'RE A")[2], 'the role word twice the size');
+  const pr = at(h.line.text);
+  assert.ok(pr && pr[1] < 500 && Math.abs(pr[0] - 930) < 600, 'the prompt plate above your YOU tag');
+  assert.ok(!g.rec.texts.some((t) => t.startsWith('You: ')), 'the old badge line is gone');
+  const portrait = imgs.find(([img]) => made.includes(img));
+  assert.ok(portrait && portrait[1] < 200 && portrait[2] > 900, 'a sprite portrait in the card');
 });
 
 test('Hud.draw: the minimap marks the current ring (a white dot on an ink edge) and the next drop', () => {
-  const h = new Hud(names), g = stubContext(), arcs = [];
+  const h = new Hud(names), g = pixelStub();
   h.hello({ roundLen: 6000, roundOffset: 600, targets: {} }); // not the truce: the map in its corner
-  g.arc = (x, y, r) => arcs.push([x, y, r]);
   h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: null, next: { x: 8000, y: 5000 }, drop: ring });
-  assert.deepEqual(arcs.filter(([x]) => x >= 1754), [[1874, 989, 5], [1829, 989, 6], [1829, 989, 4]], 'the map spans 1754-1904 at 1080p');
-  assert.deepEqual(g.rec.ops.slice(-2), ['fill #12202b', 'fill #fff']);
+  const sq = g.rec.rects.filter(([x, y, w, hh]) => x >= 1754 && y >= 914 && w === hh && w <= 12);
+  assert.deepEqual(sq, [[1869, 984, 10, 10, '#7a8fa0'], [1823, 983, 12, 12, '#12202b'], [1825, 985, 8, 8, '#fff']], 'the map spans 1754-1904 at 1080p: square marks');
 });
 
 test("Hud.draw: after Fresh Snowfall the board says it is last round's until the new round's board comes", () => {
   const v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, rows = [{ name: 'Kai', team: 1, points: 90 }];
-  const board = (h, tick) => { const g = stubContext(); h.draw(g, v, { tick, time: 0, paint: null, self: null, next: null }); return g.rec.texts.filter((t) => /final|Kai/.test(t)); };
+  const board = (h, tick) => { const g = pixelStub(); h.draw(g, v, { tick, time: 0, paint: null, self: null, next: null }); return g.rec.texts.filter((t) => /final|Kai/.test(t)); };
   const h = new Hud(names);
   h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
   h.onBoard({ round: 1, rows }, 700);
-  assert.deepEqual(board(h, 700), ['1. Kai  90']);
+  assert.deepEqual(board(h, 700), ['1. Kai']);
   h.roll(6600);
-  assert.deepEqual(board(h, 6600), ['Round 1 final', '1. Kai  90']);
+  assert.deepEqual(board(h, 6600), ['Round 1 final', '1. Kai']);
   h.onBoard({ round: 2, rows }, 6640);
-  assert.deepEqual(board(h, 6640), ['1. Kai  90'], "the new round's board");
+  assert.deepEqual(board(h, 6640), ['1. Kai'], "the new round's board");
   const w = new Hud(names);
   w.hello({ roundLen: 600, roundOffset: 0, targets: T3 });
   w.onBoard({ round: 0, rows }, 100);
   w.roll(600);
-  assert.deepEqual(board(w, 600), ['Warm-up final', '1. Kai  90']);
+  assert.deepEqual(board(w, 600), ['Warm-up final', '1. Kai']);
+});
+
+test('boardRows: the round board shows the top 5 and you', () => {
+  const rows = ['Ann', 'Bo', 'Cy', 'Di', 'Ed', 'Fay', 'Gus'].map((name, i) => ({ name, team: i & 3, points: 100 - i }));
+  const names5 = (r) => r.map((x) => `${x.n}.${x.name}${x.you ? '*' : ''}`);
+  assert.deepEqual(names5(boardRows(rows, 'Bo', 9, 0)), ['1.Ann', '2.Bo*', '3.Cy', '4.Di', '5.Ed'], 'you in the top 5: no extra row');
+  assert.deepEqual(names5(boardRows(rows, 'Gus', 7, 94)), ['1.Ann', '2.Bo', '3.Cy', '4.Di', '5.Ed', '7.Gus*'], 'your board row');
+  assert.deepEqual(boardRows(rows, 'Zed', 42, 12).at(-1), { n: 42, name: 'Zed', team: 0, points: 12, you: true }, 'off the board: your rank and points from SCORES');
+  assert.equal(boardRows(rows, 'Zed', 0, 0, 0).length, 5, 'no rank yet: no row');
+  assert.equal(boardRows(rows, '', 3, 0).length, 5, 'not playing: no row');
+  const h = new Hud(names), g = pixelStub();
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.onBoard({ round: 1, rows }, 700);
+  h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 700, time: 0, paint: null, self: { x: 25, y: 500, team: 2, name: 'Gus' }, next: null });
+  assert.deepEqual(g.rec.texts.filter((t) => /^\d+\. /.test(t)), ['1. Ann', '2. Bo', '3. Cy', '4. Di', '5. Ed', '7. Gus']);
 });
 
 test('the crown across a drop: a volunteer Queen, not melted, presses C again on a restore into the same round, then waits to see it work', () => {
@@ -613,6 +651,47 @@ test('Hud: a Snow Day win gets its banner in the team colour; a tie keeps the Ch
   t.think(me({ tick: 6460 }));
   const c = slotTop(t.slot, 6460);
   assert.deepEqual([c.lines, c.color], [['Christmas Truce', 'Scores are frozen. Fresh Snowfall in 0:07.'], '#12202b']);
+});
+
+test('Hud: warm-up shows no Snow Day banner', () => {
+  const stings = [], h = new Hud(names, (k) => stings.push(k));
+  h.hello({ roundLen: 600, roundOffset: 0, targets: T3 }); // the warm-up: round 0
+  h.onScores({ ...S0, tick: 420, territory: [1, 2, 0, 9] }, 0, 3, new Set());
+  h.think(me({ tick: 300 }));
+  h.think(me({ tick: 460 }));
+  const b = slotTop(h.slot, 460);
+  assert.equal(b?.team, undefined);
+  assert.deepEqual(banner(460, h), { kind: 'truce' }, 'no winner in the warm-up truce');
+  assert.ok(!b || !b.lines[0].includes('win'), 'no Snow Day win banner');
+  assert.ok(!stings.includes('win'), 'no win sting');
+});
+
+test('Hud: warm-up instant win still shows', () => {
+  const stings = [], h = new Hud(names, (k) => stings.push(k));
+  h.hello({ roundLen: 6000, roundOffset: 0, targets: T3 });
+  h.think(me({ tick: 2000 }));
+  h.onScores({ ...S0, tick: 3040, win: { team: 0, path: 1 }, events: [{ id: 7, kind: 9, team: 0, x: 1, y: 3200 }] }, 0, 3, new Set());
+  h.think(me({ tick: 3040 }));
+  assert.deepEqual(slotTop(h.slot, 3040).lines[0], 'Team Candy Cane win by Stuffed Stocking!');
+  assert.ok(stings.includes('win'));
+});
+
+test('Hud: a role change shows a big banner with its beats line for 2.5 s, not at the wipe or the first think', () => {
+  const h = new Hud(names);
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.think(me({ tick: 1500 }));
+  assert.equal(slotTop(h.slot, 1500), null, 'the first think sets your role');
+  h.think(me({ tick: 1510, role: ROLE.YETI }));
+  const b = slotTop(h.slot, 1510);
+  assert.deepEqual([b.kind, b.lines], ['role', ["YOU'RE A YETI!", 'Topple QUEENS · Run from ELVES']]);
+  assert.equal(slotTop(h.slot, 1559)?.kind, 'role');
+  assert.equal(slotTop(h.slot, 1560), null, 'gone after 2.5 s');
+  const g = pixelStub();
+  h.draw(g, { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1520, time: 0, paint: null, self: null, next: null });
+  assert.ok(g.rec.texts.includes("YOU'RE A YETI!") && g.rec.texts.includes('Topple QUEENS · Run from ELVES'), 'drawn');
+  h.roll(6600); // the wipe makes everyone an Elf again: the first-orders card says so
+  h.think(me({ tick: 6600 }));
+  assert.notEqual(slotTop(h.slot, 6600)?.kind, 'role');
 });
 
 // ---- the announcer: a banner and a sting for round-defining beats, from SCORES and the round clock
@@ -742,7 +821,7 @@ test('Hud: the announcer on the think cadence: a join baseline, a banner and its
 test('Hud.draw: the announcer banner for 2.5 s, high or low, never in the truce', () => {
   const h = new Hud(names), v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y }, o = (tick) => ({ tick, time: 0, paint: null, self: null, next: null });
   h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
-  const shown = (tick) => { const g = stubContext(); h.draw(g, v, o(tick)); return g.rec.texts.filter((t) => t.startsWith('QUEEN') || t.startsWith('Kai')); };
+  const shown = (tick) => { const g = pixelStub(); h.draw(g, v, o(tick)); return g.rec.texts.filter((t) => t.startsWith('QUEEN') || t.startsWith('Kai')); };
   h.pa.cur = { kind: 'topple', lines: ['QUEEN TOPPLED!', 'Kai toppled'], color: '#009E73', at: 1540, k: 0, w: 0, up: false };
   assert.deepEqual([shown(1539.5), shown(1541), shown(1589.9), shown(1590)], [[], ['QUEEN TOPPLED!', 'Kai toppled'], ['QUEEN TOPPLED!', 'Kai toppled'], []]);
   h.pa.cur = { ...h.pa.cur, at: 6400, up: true };
@@ -751,11 +830,11 @@ test('Hud.draw: the announcer banner for 2.5 s, high or low, never in the truce'
 
 test('Hud.draw: a pop-up sits on a plate at full opacity for 1.2 s, fades over 0.4 s, then goes', () => {
   const h = new Hud(names), v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 0, y0: 400, x1: 50, y1: 450 } };
-  const at = (time) => { const g = stubContext(); h.draw(g, v, { tick: 1000, time, paint: null, self: { x: 25, y: 500, team: 0 }, next: null }); return g.rec; };
+  const at = (time) => { const g = pixelStub(); h.draw(g, v, { tick: 1000, time, paint: null, self: { x: 25, y: 500, team: 0 }, next: null }); return g.rec; };
   h.popup("Crowned! You're the Queen", 0);
   for (const [time, alpha] of [[0, 1], [1199, 1], [1400, 0.5]]) {
-    const r = at(time);
-    assert.ok(r.texts.includes("Crowned! You're the Queen") && r.ops.includes('fill #12202b'), `${time} ms: on its plate`);
+    const r = at(time), i = r.texts.indexOf("Crowned! You're the Queen"), [x, y] = r.at[i] ?? [];
+    assert.ok(i >= 0 && r.rects.some(([px, py, w, hh, c]) => c === '#12202b' && px < x && py < y && px + w > x && py + hh > y), `${time} ms: on its ink plate`);
     assert.ok(r.alphas.includes(alpha), `${time} ms: alpha ${alpha}`);
   }
   assert.ok(!at(1600).texts.includes("Crowned! You're the Queen"), 'gone at 1.6 s');
@@ -781,10 +860,10 @@ test('labelAlpha: TOPPLED holds 1.5 s before its fade; FROZEN and WRAPPED fade r
 test('Hud.draw: an instant win keeps the minimap in its corner, under the TOPPLED label and the haloed two-line banner; only Snow Day enlarges it', () => {
   const v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y };
   const grab = (h, tick, time) => {
-    const g = stubContext(), maps = [], halos = [];
-    g.drawImage = (img, x, y, w) => { maps.push(w); g.rec.texts.push('<map>'); };
-    g.strokeText = (t) => halos.push(t);
+    const g = pixelStub(), maps = [];
+    g.drawImage = (img, x, y, w) => { maps.push(w); g.rec.texts.push('<map>'); g.rec.at.push([]); };
     h.draw(g, v, { tick, time, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
+    const halos = g.rec.texts.filter((t, i) => g.rec.at[i][4]); // outlined pixel text
     return { maps, halos, texts: g.rec.texts };
   };
   const h = new Hud(names);

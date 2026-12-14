@@ -66,6 +66,7 @@ export function drawText(g, text, x, y, { scale = 1, color = '#fff', outline = n
   const w = measure(text, scale);
   if (align === 'center') x -= Math.floor(w / 2);
   else if (align === 'right') x -= w;
+  g.textHook?.(text, x, y, scale, color, outline); // tests record pixel text here; a real context has none
   if (shadow) { const d = (outline ? 2 : 1) * scale; pass(g, text, x + d, y + d, scale, shadow); }
   if (outline) for (const [dx, dy] of RING) pass(g, text, x + dx * scale, y + dy * scale, scale, outline);
   pass(g, text, x, y, scale, color);
