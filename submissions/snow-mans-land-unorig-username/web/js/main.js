@@ -6,7 +6,7 @@ import { decode, enc } from './proto.js';
 import { connect } from './net.js';
 import { Predictor, creditTicks } from './predict.js';
 import { HotspotForecast } from './forecast.js';
-import { World, observe, isSnowman, matchHits, ROLE_WINDOW } from './world.js';
+import { World, observe, isSnowman, matchHits, firstUnseen, ROLE_WINDOW } from './world.js';
 import { draw, pxPerUnit } from './render.js';
 import { PixelScreen } from './pixel/screen.js';
 import { Animator } from './pixel/anim.js';
@@ -169,8 +169,7 @@ function showFlip(id, was, cur, x, y) {
 // Every World transition recorded since the last STATE (others; you are never in STATE), each shown once.
 function showTransitions() {
   const w = ctx.world, ring = w.transitions;
-  if (fxRing > w.ringAt) fxRing = 0; // a new World after a reconnect
-  for (fxRing = Math.max(fxRing, w.ringAt - ring.length); fxRing < w.ringAt; fxRing++) {
+  for (fxRing = firstUnseen(fxRing, w.ringAt, ring.length); fxRing < w.ringAt; fxRing++) {
     const t = ring[fxRing % ring.length];
     showFlip(t.id, { role: t.role, out: false }, { role: t.after, out: t.out }, t.x, t.y);
   }

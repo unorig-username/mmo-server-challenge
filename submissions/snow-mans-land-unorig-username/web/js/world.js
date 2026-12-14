@@ -68,6 +68,11 @@ function position(e, t) {
   return [a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u];
 }
 
+// The first World transition not shown yet, for a cursor at `cursor` with ringAt recorded and len kept: none shown twice
+// (a cursor at ringAt shows nothing), only the last len still held, and a new World after a reconnect (ringAt behind the
+// cursor) starts over.
+export const firstUnseen = (cursor, ringAt, len) => Math.max(cursor > ringAt ? 0 : cursor, ringAt - len);
+
 // Your hits from one landing l {tick, x, y, r, role, target?} among World transitions: an enemy whose role you beat,
 // inside r of the landing (or, for an unaimed throw, the nearest enemy `target`), going out at l.tick..+4 or wrapped
 // (Yeti to Elf) at l.tick..+8. Each transition matches once, so it can run on every STATE and on your TICK_END in
