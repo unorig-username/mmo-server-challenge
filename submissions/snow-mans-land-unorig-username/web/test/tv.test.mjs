@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { press, padState, bindPad, tvLayout, drawCabinet, drawController } from '../js/pixel/tv.js';
 import { stubContext } from './canvas-stub.mjs';
+import { measure } from '../js/pixel/font.js';
 
 test('press maps keys and mouse buttons to the controller, and key up clears', () => {
   const s = padState();
@@ -43,4 +44,20 @@ test('cabinet and controller draw without throwing, pressed or not', () => {
   drawController(g, pad.x, pad.y, pad.k, padState(), port);
   drawController(g, pad.x, pad.y, pad.k, { ...padState(), a: 1, left: 0.5 }, port);
   assert.ok(g.rec.ops.length > 20);
+});
+
+test('pad labels draw at a whole-number scale on whole pixels and never overlap each other', () => {
+  for (const [w, h] of [[1280, 800], [1920, 1080], [2560, 1600]]) {
+    const { pad } = tvLayout(w, h), g = stubContext(true, true);
+    drawController(g, pad.x, pad.y, pad.k, padState());
+    // the button letters ride the buttons as they sink; every word on the pad is a label
+    const boxes = g.rec.texts.map((t, i) => [t, g.rec.at[i]]).filter(([t]) => t.length > 1).map(([t, [x, y, s]]) => {
+      assert.ok(Number.isInteger(s) && s >= 1 && Number.isInteger(x) && Number.isInteger(y), `${w}x${h} ${t}: scale ${s} at ${x},${y}`);
+      return { t, x, y, r: x + measure(t, s), b: y + 7 * s };
+    });
+    for (const want of ['CROWN', 'SOUND', 'THROW', 'PING', 'SELECT', 'START']) assert.ok(boxes.some((b) => b.t === want), `${w}x${h}: ${want} drawn`);
+    for (const p of boxes) for (const q of boxes) {
+      if (p !== q) assert.ok(p.r <= q.x || q.r <= p.x || p.b <= q.y || q.b <= p.y, `${w}x${h}: ${p.t} overlaps ${q.t}`);
+    }
+  }
 });

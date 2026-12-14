@@ -29,11 +29,11 @@ const portOf = (cab) => ({ x: Math.round(cab.x + cab.w * 0.68), y: cab.y + cab.h
 
 // CSS px boxes for a w x h page: the cabinet fills it, leaving room under its lip for the lower half of the pad
 export function tvLayout(w, h) {
-  const k = Math.min(w / 1280, h / 800) * 0.62, m = Math.round(Math.min(w, h) * 0.025);
-  const cab = { x: m, y: m, w: w - 2 * m, h: Math.round(h - 2 * m - 80 * k) };
+  const k = Math.min(w / 1280, h / 800) * 0.8, m = Math.round(Math.min(w, h) * 0.025);
+  const cab = { x: m, y: m, w: w - 2 * m, h: Math.round(h - 2 * m - 66 * k) };
   const lip = Math.max(28, Math.round(cab.h * 0.07)), b = Math.max(16, Math.round(Math.min(w, h) * 0.035));
   const screen = { x: cab.x + b, y: cab.y + b, w: cab.w - 2 * b, h: cab.h - 2 * b - lip };
-  return { cab, screen, pad: { x: Math.round(cab.x + cab.w / 2), y: Math.round(cab.y + cab.h + 10 * k), k }, port: portOf(cab) };
+  return { cab, screen, pad: { x: Math.round(cab.x + cab.w / 2), y: Math.round(cab.y + cab.h - 4 * k), k }, port: portOf(cab) };
 }
 
 // the picture tube's outline: rounded corners and edges bowed outward, as a curved CRT is; grow pads it on every side
@@ -128,7 +128,8 @@ export function drawController(g, x, y, k, s, port = null) {
     g.strokeStyle = 'rgba(255,255,255,0.15)'; g.lineWidth = 1.5; g.stroke();
     g.fillStyle = '#3a414a'; rr(g, port.x - 9, port.y - 2, 18, 12, 3); g.fill(); // the plug
   }
-  g.save(); g.translate(x, y + dip); g.rotate(tilt - 0.05); g.scale(k, k);
+  const rot = tilt - 0.05, labels = [];
+  g.save(); g.translate(x, y + dip); g.rotate(rot); g.scale(k, k);
   g.fillStyle = '#a3adb8'; rr(g, -178, -72, 110, 30, 14); g.fill(); rr(g, 68, -72, 110, 30, 14); g.fill(); // shoulder buttons
   const body = g.createLinearGradient(0, -70, 0, 70);
   body.addColorStop(0, '#eef2f6'); body.addColorStop(1, '#b7c2cd');
@@ -150,12 +151,11 @@ export function drawController(g, x, y, k, s, port = null) {
   // select and start
   g.save(); g.translate(0, 8); g.rotate(-0.45);
   g.fillStyle = '#6c7480'; rr(g, -40, -6, 30, 11, 6); g.fill(); rr(g, 8, 10, 30, 11, 6); g.fill(); g.restore();
-  drawText(g, 'SELECT', -44, 30, { scale: 1.4, color: '#8a94a0' });
-  drawText(g, 'START', 4, 44, { scale: 1.4, color: '#8a94a0' });
-  drawText(g, "SNOW MAN'S LAND", 0, -40, { scale: 1.6, color: '#6c7480', align: 'center' });
+  labels.push(['SELECT', -44, 30, 'left', 0, '#8a94a0'], ['START', 4, 44, 'left', 0, '#8a94a0'],
+    ["SNOW MAN'S LAND", 0, -40, 'center', 0, '#6c7480']);
   // face buttons in a diamond, each with its action
   g.fillStyle = '#d3dae2'; g.beginPath(); g.arc(118, 0, 52, 0, 7); g.fill();
-  const btn = (key, bx, by, col, dark, letter, label) => {
+  const btn = (key, bx, by, col, dark, letter) => {
     const p = s[key];
     g.fillStyle = 'rgba(0,0,0,0.35)'; g.beginPath(); g.arc(bx + 1, by + 3, 16, 0, 7); g.fill();
     g.save(); g.translate(bx, by + p * 2.5); g.scale(1 - p * 0.08, 1 - p * 0.08);
@@ -163,15 +163,24 @@ export function drawController(g, x, y, k, s, port = null) {
     g.fillStyle = 'rgba(255,255,255,0.35)'; g.beginPath(); g.ellipse(-4, -6, 7, 4, -0.5, 0, 7); g.fill();
     drawText(g, letter, 0, -7, { scale: 2, color: '#fff', align: 'center' });
     g.restore();
-    drawText(g, label, bx, by + 20, { scale: 1.2, color: '#56606b', align: 'center' });
     if (p > 0.05) { g.strokeStyle = `rgba(255,255,255,${0.6 * p})`; g.lineWidth = 2; g.beginPath(); g.arc(bx, by, 16 + 10 * (1 - p), 0, 7); g.stroke(); }
   };
-  btn('x', 118, -30, '#5865d8', '#3a45a8', 'X', 'CROWN');
-  btn('y', 88, 0, '#2fae6a', '#1e7a49', 'Y', 'SOUND');
-  btn('a', 148, 0, '#e0453c', '#a52c25', 'A', 'THROW');
-  btn('b', 118, 30, '#f0c23a', '#b48a1a', 'B', 'PING');
+  btn('x', 118, -30, '#5865d8', '#3a45a8', 'X');
+  btn('y', 88, 0, '#2fae6a', '#1e7a49', 'Y');
+  btn('a', 148, 0, '#e0453c', '#a52c25', 'A');
+  btn('b', 118, 30, '#f0c23a', '#b48a1a', 'B');
+  // CROWN over X and PING under B; SOUND and THROW hang off the outer sides of Y and A, clear of B whatever their size
+  labels.push(['CROWN', 118, -48, 'center', 1, '#56606b'], ['PING', 118, 48, 'center', 0, '#56606b'],
+    ['SOUND', 96, 18, 'right', 0, '#56606b'], ['THROW', 140, 18, 'left', 0, '#56606b']);
   const lit = Object.values(s).some((v) => v > 0.05); // the connected light glows while anything is held
   if (lit) { g.fillStyle = 'rgba(255,80,80,0.35)'; g.beginPath(); g.arc(0, -52, 8, 0, 7); g.fill(); }
   g.fillStyle = lit ? '#ff5252' : '#7a2a2a'; g.beginPath(); g.arc(0, -52, 3.5, 0, 7); g.fill();
   g.restore();
+  // words go on unscaled and unrotated, at a whole-number scale on whole pixels, so the 5x7 font stays crisp at any k.
+  // Anchors are pad units carried through the pad's transform; up is 1 when the anchor is the text's bottom edge.
+  const ts = Math.max(1, Math.floor(k / 0.8)), c = Math.cos(rot), sn = Math.sin(rot);
+  for (const [t, lx, ly, align, up, color] of labels) {
+    const px = x + k * (lx * c - ly * sn), py = y + dip + k * (lx * sn + ly * c);
+    drawText(g, t, Math.round(px), Math.round(py) - up * 7 * ts, { scale: ts, color, align });
+  }
 }
