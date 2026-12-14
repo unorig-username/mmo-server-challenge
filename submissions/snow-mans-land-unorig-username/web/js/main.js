@@ -512,7 +512,7 @@ function frame(now) {
     if (dt > 0 && dt < 250) { perf.gaps.push(dt); perf.work.push(performance.now() - now); }
     if (now - perf.at >= 5000) {
       const f = frameStats(perf.gaps), w = frameStats(perf.work), r = (x) => x.toFixed(1);
-      if (perf.at) console.log(`perf ${canvas.width}x${canvas.height} ${pic.preset}${crtPerf.level ? ` crt-level ${crtPerf.level}` : ''}: ${f.fps} fps, frame p50 ${r(f.p50)} p99 ${r(f.p99)} ms, work p50 ${r(w.p50)} p99 ${r(w.p99)} ms, ${ents.length} players`);
+      if (perf.at) console.log(`perf ${canvas.width}x${canvas.height} ${pic.preset}${crtPerf.level ? ` crt-level ${crtPerf.level}` : ''}: ${f.fps} fps, frame p50 ${r(f.p50)} p99 ${r(f.p99)} ms, work p50 ${r(w.p50)} p99 ${r(w.p99)} ms, ${ents.length} players in the world (before culling and folding)`);
       perf.gaps.length = 0; perf.work.length = 0; perf.at = now;
     }
   }

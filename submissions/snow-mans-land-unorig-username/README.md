@@ -119,7 +119,7 @@ If the connection drops, the browser says "Reconnecting..." and tries again afte
 
 **TV frame and controller.** The title screen sits inside a full pixel TV cabinet with a controller plugged in. The controller mirrors your input: WASD or the arrows press the d-pad, Space or left click press A (throw), right click B (ping), C presses X (crown) and M presses Y (sound). In play the cabinet shrinks to a thin TV edge round the window, and the HUD keeps clear of it. The frame setting turns it off.
 
-**Frame-rate probe.** Add `?perf=1` to the page URL and the console logs, every 5 s, the frames per second, the gap between frames and the work inside one frame (p50 and p99, in ms), the picture setting and the number of players drawn.
+**Frame-rate probe.** Add `?perf=1` to the page URL and the console logs, every 5 s, the frames per second, the gap between frames and the work inside one frame (p50 and p99, in ms), the picture setting and the number of players in the world (before off-screen culling and crowd folding).
 
 ## Run it locally
 
