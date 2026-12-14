@@ -2,7 +2,7 @@
 import { TEAMS } from './ui.js';
 import { ROLE, RULES, CROWD, markFor, namedIds, nearest, carryLook, sameRoof } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
-import { propsIn, propSize, drawProp, drawGate, drawSleigh, sleighLift, snowTile, TALL } from './pixel/scenery.js';
+import { propsIn, propSize, drawProp, drawGate, drawSleigh, sleighLift, sleighSpot, snowTile, TALL } from './pixel/scenery.js';
 import { SNOW } from './pixel/palette.js';
 
 const PX_PER_UNIT = 3.2; // at 1080p (spec 7.4): the 150-unit fog circle fills the screen height
@@ -298,12 +298,15 @@ export function draw(g, s) {
   for (const p of props) if (!TALL.has(p.kind)) drawProp(g, p, sx(p.x), sy(p.y), s.time, z); // drifts lie on the paint
   rooftops(g, sx, sy, k, false, s.time, z);
 
+  let sleigh = null;
   if (s.drop) { // Santa's ring: chasing bulbs on an ink band over a faint ink wash, the bulbs' red and green read on every team's paint
     const X = sx(s.drop.x), Y = sy(s.drop.y), Rp = s.drop.r * k;
     g.fillStyle = 'rgba(18,32,43,0.06)'; g.beginPath(); g.arc(X, Y, Rp, 0, 7); g.fill();
     g.lineWidth = 4 * z; g.strokeStyle = '#12202b'; g.stroke();
     bulbs(g, X, Y, Rp, z, s.time, true);
-    drawSleigh(g, X, Y - Rp - 4 * z, s.time, sleighLift(s.lift), z); // parked at the ring's top edge
+    const [ux, uy] = sleighSpot(s.drop, s.self ? s.self.x : cx, s.self ? s.self.y : cy);
+    sleigh = [sx(ux), sy(uy), sleighLift(s.lift)];
+    if (!sleigh[2]) drawSleigh(g, sleigh[0], sleigh[1], s.time, 0, z); // parked under the crowd; lifting, it flies over it
   }
   if (s.next) bulbs(g, sx(s.next.x), sy(s.next.y), s.next.r * k, z, s.time, false);
   if (s.pass) { // the stampede lane from the old drop to the new one (none on a repeat rooftop), and the gate on its 50-unit zone
@@ -365,6 +368,7 @@ export function draw(g, s) {
     person(g, sx(e.x), sy(e.y), k, e, named.has(e.id), s.time - e.flashAt < FLASH_MS, looks[i]);
     if (over) g.globalAlpha = 1;
   }
+  if (sleigh?.[2]) drawSleigh(g, sleigh[0], sleigh[1], s.time, sleigh[2], z);
   if (f.nb) { // ink pills, over the crowd and under the marks
     g.font = `700 ${Math.round(12 * fu)}px system-ui, sans-serif`; g.textAlign = 'center';
     for (let j = 0; j < f.nb; j++) {

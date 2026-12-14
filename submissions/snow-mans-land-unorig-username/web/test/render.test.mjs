@@ -280,3 +280,16 @@ test('draw: a tall prop over a visible player draws see-through, and none fades 
   draw(alone, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: null, ents: [], drop: null, next: null, overlays: [] });
   assert.ok(!alone.rec.alphas.includes(0.4));
 });
+
+test("draw: Santa's sleigh parks on the pad under the crowd and flies over it in the last 2 s before the jump", () => {
+  const me = p(1, 5000, 5000, 0);
+  const order = (lift) => {
+    const g = stubContext();
+    g.fillRect = () => { if (g.fillStyle === '#ffd447') g.rec.ops.push('harness'); }; // the sleigh's harness
+    draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000, y: 5000, r: 200 }, next: null, overlays: [], lift });
+    const ops = g.rec.ops;
+    return [ops.includes('harness'), ops.indexOf('harness') < ops.indexOf('stroke #fff 5')];
+  };
+  assert.deepEqual(order(30000), [true, true], 'parked: drawn before your ring and sprite');
+  assert.deepEqual(order(1000), [true, false], 'lifting: drawn after you');
+});

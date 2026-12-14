@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { propsIn, drawProp, TALL, sleighLift } from '../js/pixel/scenery.js';
+import { propsIn, drawProp, TALL, sleighLift, sleighSpot } from '../js/pixel/scenery.js';
 import { ROOFTOPS } from '../js/forecast.js';
 import { stubContext } from './canvas-stub.mjs';
 
@@ -43,4 +43,16 @@ test('drawProp draws every kind without throwing and leaves alpha alone', () => 
 
 test('sleighLift: parked until the last 2 s before a jump, then rising to 1 at the jump', () => {
   assert.deepEqual([sleighLift(undefined), sleighLift(5000), sleighLift(2000), sleighLift(1000), sleighLift(0)], [0, 0, 0, 0.5, 1]);
+});
+
+test('sleighSpot: on the pad for the crowd near the centre, never more than 60 from anyone in the ring or just outside it', () => {
+  const drop = { x: 5000, y: 5000, r: 200 };
+  assert.deepEqual(sleighSpot(drop, 5000, 5000), [5000, 5000], 'standing on the pad');
+  assert.deepEqual(sleighSpot(drop, 5050, 5000), [5000, 5000], 'within 60 of the pad');
+  for (let a = 0; a < 6.3; a += 0.4) for (const d of [100, 200, 230, 260]) {
+    const px = 5000 + Math.cos(a) * d, py = 5000 + Math.sin(a) * d, [x, y] = sleighSpot(drop, px, py);
+    assert.ok(Math.hypot(x - px, y - py) <= 60.001, `${d} out at ${a}`);
+    assert.ok(Math.hypot(x - 5000, y - 5000) <= 200.001, 'inside the ring');
+  }
+  assert.ok(Math.abs(Math.hypot(...sleighSpot(drop, 5000, 6000).map((v) => v - 5000)) - 200) < 1e-9, 'from far off it waits at the ring edge nearest you');
 });

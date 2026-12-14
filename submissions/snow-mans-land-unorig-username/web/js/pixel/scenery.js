@@ -90,6 +90,14 @@ export function drawProp(g, prop, sx, sy, now, z = 1) {
 export const drawGate = (g, sx, sy, z = 1) => art(g, ART.gate, PAL, Math.round(sx - 10 * z), Math.round(sy) - 16 * z, z);
 
 // How far up Santa's sleigh is, 0 parked to 1 gone: it lifts off over the last 2 s (ms: to the jump; undefined: parked).
+// Where the sleigh parks: on the pad at the ring's centre, slid out along the radius toward you (px, py) so it stays within
+// 60 units of you while you are within the ring plus 60. The fog clears only inside 120 units and the sleigh climbs about
+// 90 units over its lift-off, so a base any farther out leaves the sleigh in the fog.
+export function sleighSpot(drop, px, py) {
+  const dx = px - drop.x, dy = py - drop.y, d = Math.hypot(dx, dy), t = Math.min(drop.r, Math.max(0, d - 60));
+  return t ? [drop.x + (dx / d) * t, drop.y + (dy / d) * t] : [drop.x, drop.y];
+}
+
 export const sleighLift = (ms) => (ms == null || ms >= 2000 ? 0 : 1 - Math.max(0, ms) / 2000);
 
 // Santa's sleigh and two reindeer (the lead one red-nosed) parked with their base centred at (sx, sy); lift from
