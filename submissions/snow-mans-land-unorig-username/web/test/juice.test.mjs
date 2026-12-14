@@ -53,6 +53,7 @@ test('drawSpirits: team-coloured wisps; landed spirits go; alpha restored', () =
   const g = stubContext();
   drawSpirits(g, v, list, SPIRIT_MS + 1);
   assert.equal(fills(g, 3), WISPS - 1, 'the first wisp landed');
+  assert.ok(!g.rec.ops.some((o) => o.startsWith('stroke')), 'pixel squares edged in white, no stroked circles');
   assert.equal(g.globalAlpha, 1);
   addSpirit(list, [0, 0], [30, 0], 1, 1000);
   const h = stubContext();
@@ -72,14 +73,16 @@ test('queenFor: the carrier\'s own team\'s nearest Queen in reach, not out; samp
   assert.equal(queenFor([me], 2, 0, 0), me, 'you, the Queen');
 });
 
-test('blizzard: up in 0.5 s, held, faded out by BLIZZARD_MS; a tint and FLAKES flakes, the tint only under reduced motion', () => {
+test('blizzard: up in 0.5 s, held, faded out by BLIZZARD_MS; a white tint and FLAKES drifting pixel flakes, the tint only under reduced motion', () => {
   assert.deepEqual([-1, 0, 250, 500, 3000, BLIZZARD_MS - 750, BLIZZARD_MS, BLIZZARD_MS + 1].map(blizzardAlpha), [0, 0, 0.5, 1, 1, 0.5, 0, 0]);
-  const spy = () => { const g = { n: 0, alphas: [], fillRect() { g.n++; } }; return new Proxy(g, { set: (o, k, v) => { if (k === 'globalAlpha') o.alphas.push(v); o[k] = v; return true; } }); };
+  const spy = () => { const g = { n: 0, alphas: [], rects: [], fillRect(x, y, w, h) { g.n++; g.rects.push([w, h]); } }; return new Proxy(g, { set: (o, k, v) => { if (k === 'globalAlpha') o.alphas.push(v); o[k] = v; return true; } }); };
   const v = { w: 800, h: 600 }, at = 1000;
   for (const now of [at - 1, at + BLIZZARD_MS + 1]) { const g = spy(); drawBlizzard(g, v, at, now, false); assert.equal(g.n, 0); }
   const g = spy();
   drawBlizzard(g, v, at, at + 3000, false);
   assert.deepEqual([g.n, g.alphas.at(-1)], [1 + FLAKES, 1], 'alpha restored');
+  assert.ok(g.rects.slice(1).every(([w, h]) => w === h && (w === 1 || w === 2)), 'flakes are 1 or 2 px squares');
+  assert.ok(g.rects.slice(1).some(([w]) => w === 2) && g.rects.slice(1).some(([w]) => w === 1));
   const h = spy();
   drawBlizzard(h, v, at, at + 3000, true);
   assert.equal(h.n, 1);

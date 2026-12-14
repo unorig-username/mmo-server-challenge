@@ -103,11 +103,11 @@ test('draw: a guess waits at its landing with no splat until the server shows it
   t.guess(arc(0), 0);
   const g = stubContext();
   t.draw(g, v, FLIGHT_MS + 100, colors);
-  assert.deepEqual(g.rec.ops, ['fill #fff', 'stroke #b 3'], 'the ball, parked');
+  assert.deepEqual(g.rec.ops, ['fill rgba(0,0,0,0.25)', 'fill #b', 'fill #ffffff'], 'the pixel ball parked over its shadow, edged in the team colour, no trail');
   t.confirm(arc(0, 1), FLIGHT_MS + 100);
   const h = stubContext();
   t.draw(h, v, FLIGHT_MS + 200, colors);
-  assert.deepEqual(h.rec.ops, ['stroke #b 3'], 'its splat');
+  assert.deepEqual(h.rec.ops, ['fill #b'], 'its splat: a pixel burst in the team colour');
   t.guess(arc(0), 0);
   const gx = t.pending;
   t.draw(stubContext(), v, GUESS_MS, colors);
@@ -118,9 +118,10 @@ test('draw: a tier label sits on a plate edged in the team colour, full for 1.2 
   const colors = ['#a', '#b', '#c', '#d'], v = { h: 1080, k: 3.2, sx: (x) => x, sy: (y) => y };
   const t = new Throws({ send() {}, now: () => 0 });
   t.addFx({ from: [0, 0], to: [100, 100], team: 1, tier: 4, own: true }, 0);
-  const g = stubContext();
+  const g = stubContext(), fills = [];
+  g.fillRect = () => fills.push(g.fillStyle);
   t.draw(g, v, FLIGHT_MS + 1100, colors);
-  assert.deepEqual([g.rec.texts, g.rec.ops.includes('stroke #b 2.5'), g.rec.alphas.at(-2)], [['Boulder!'], true, 1], 'the label at full opacity');
+  assert.deepEqual([g.rec.texts, fills.includes('#ffffff'), fills.includes('#b'), fills.includes('#12202b'), g.rec.alphas.at(-2)], [[], true, true, true, 1], 'the label in the pixel font, white edged in the team colour on an ink shadow, at full opacity');
   const h = stubContext();
   t.draw(h, v, FLIGHT_MS + 1400, colors);
   assert.ok(h.rec.alphas.includes(0.5), 'half way through its fade');
@@ -134,23 +135,26 @@ test('throwAt keeps the aim as an offset from you, as the server lands it', () =
   assert.deepEqual(t.lastAim, { dx: 70, dy: -40, t: 50 });
 });
 
-test('draw: a landed splat gets its ring and tier label only for your own throw or anyone\'s Avalanche and up', () => {
+test('draw: a landed splat gets its burst and tier label only for your own throw or anyone\'s Avalanche and up', () => {
   const colors = ['#a', '#b', '#c', '#d'], v = { h: 1080, k: 3.2, sx: (x) => x, sy: (y) => y };
   const landed = (e) => {
     const t = new Throws({ send() {}, now: () => 0 }), g = stubContext();
     t.addFx({ from: [0, 0], to: [100, 100], team: 1, ...e }, 0);
+    const fills = [];
+    g.fillRect = () => fills.push(g.fillStyle);
     t.draw(g, v, FLIGHT_MS + 100, colors);
-    return [g.rec.ops.length > 0, g.rec.texts];
+    return [g.rec.ops.length > 0, fills.includes('#ffffff')]; // the label is the only white in a landed splat
   };
-  assert.deepEqual(landed({ own: false, tier: 4 }), [false, []], 'another player\'s Boulder: nothing once it lands');
-  assert.deepEqual(landed({ tier: 3 }), [false, []], 'others\' by default');
-  assert.deepEqual(landed({ own: true, tier: 4 }), [true, ['Boulder!']], 'your own');
-  assert.deepEqual(landed({ own: false, tier: 5 }), [true, ['Avalanche!']], 'anyone\'s Avalanche');
-  assert.deepEqual(landed({ own: false, tier: 6 }), [true, ['Snowmageddon!']]);
+  assert.deepEqual(landed({ own: false, tier: 4 }), [false, false], 'another player\'s Boulder: nothing once it lands');
+  assert.deepEqual(landed({ tier: 3 }), [false, false], 'others\' by default');
+  assert.deepEqual(landed({ own: true, tier: 4 }), [true, true], 'your own: a burst and its label');
+  assert.deepEqual(landed({ own: false, tier: 5 }), [true, true], 'anyone\'s Avalanche');
+  assert.deepEqual(landed({ own: false, tier: 6 }), [true, true]);
+  assert.deepEqual(landed({ own: true, tier: 2 }), [true, false], 'a small one of yours: the burst, no label');
   const t = new Throws({ send() {}, now: () => 0 }), g = stubContext();
   t.addFx({ from: [0, 0], to: [100, 100], team: 1, tier: 2 }, 0);
   t.draw(g, v, FLIGHT_MS / 2, colors);
-  assert.deepEqual(g.rec.ops, ['fill #fff', 'stroke #b 3'], 'its ball still flies');
+  assert.deepEqual(g.rec.ops, ['fill rgba(0,0,0,0.25)', 'fill #b', 'fill #b', 'fill #b', 'fill #b', 'fill #ffffff'], 'its ball still flies: shadow, 3 ghosts, the ball');
   t.guess(arc(0), 0);
   assert.equal(t.pending.own, true, 'a guess is your own throw');
 });

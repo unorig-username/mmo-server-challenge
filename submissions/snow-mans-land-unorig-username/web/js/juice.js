@@ -35,26 +35,28 @@ export function wispAt(s, i, now) {
   const e = u * u * (3 - 2 * u), dx = s.to[0] - s.from[0], dy = s.to[1] - s.from[1], b = (i % 2 ? 0.25 : -0.25) * Math.sin(e * Math.PI);
   return [s.from[0] + dx * e - dy * b, s.from[1] + dy * e + dx * b];
 }
-// The spirits over the world (v: the overlay view {k, sx, sy}); landed ones are dropped.
+// The spirits over the world (v: the overlay view {k, sx, sy}), as pixel squares edged in white; landed ones are dropped.
 export function drawSpirits(g, v, list, now) {
   for (let j = list.length - 1; j >= 0; j--) if (now - list[j].at > list[j].ms + WISPS * GAP_MS) list.splice(j, 1);
-  g.globalAlpha = 0.9; g.strokeStyle = '#fff'; g.lineWidth = 2;
+  g.globalAlpha = 0.9;
   for (const s of list) {
-    g.fillStyle = TEAMS[s.team & 3].color;
     for (let i = 0; i < WISPS; i++) {
       const p = wispAt(s, i, now);
-      if (p) { g.beginPath(); g.arc(v.sx(p[0]), v.sy(p[1]), (4 - i * 0.5) * v.k, 0, 7); g.fill(); g.stroke(); }
+      if (!p) continue;
+      const r = Math.max(1, Math.round((4 - i * 0.5) * v.k)), x = Math.round(v.sx(p[0])) - r, y = Math.round(v.sy(p[1])) - r;
+      g.fillStyle = '#ffffff'; g.beginPath(); g.rect(x - 1, y - 1, 2 * r + 2, 2 * r + 2); g.fill();
+      g.fillStyle = TEAMS[s.team & 3].color; g.beginPath(); g.rect(x, y, 2 * r, 2 * r); g.fill();
     }
   }
   g.globalAlpha = 1;
 }
 
-// The shared Blizzard (SCORES event 10, once a round): a whiteout tint and flakes blown across the screen.
+// The shared Blizzard (SCORES event 10, once a round): a whiteout tint and pixel flakes drifting across the screen.
 export const BLIZZARD_MS = 6000, FLAKES = 160;
 // Its strength t ms after it starts: up in 0.5 s, held, faded out over the last 1.5 s.
 export const blizzardAlpha = (t) => (t < 0 || t > BLIZZARD_MS ? 0 : Math.min(1, t / 500, (BLIZZARD_MS - t) / 1500));
-// Over the screen (v: {w, h}) from `at` (ms); still (reduced motion): the tint only. Flakes sit on a fixed golden-ratio
-// spread and move with time, so nothing random is made per frame.
+// Over the screen (v: {w, h}, buffer pixels) from `at` (ms); still (reduced motion): the tint only. Flakes sit on a fixed
+// golden-ratio spread and move with time, so nothing random is made per frame.
 export function drawBlizzard(g, v, at, now, still) {
   const t = now - at, a = blizzardAlpha(t);
   if (!a) return;
@@ -62,8 +64,9 @@ export function drawBlizzard(g, v, at, now, still) {
   if (!still) {
     g.globalAlpha = 0.85 * a;
     for (let i = 0; i < FLAKES; i++) {
-      const s = (i * 0.618034) % 1, r = 1.5 + (i % 4);
-      g.fillRect(((s * v.w + t * (0.5 + s)) % (v.w + 40)) - 20, ((i / FLAKES) * v.h + t * 0.12 * (1 + (i % 3))) % v.h, 3 * r, r);
+      const s = (i * 0.618034) % 1, z = i % 4 ? 1 : 2; // every 4th flake is a near, bigger one
+      const x = (s * v.w + t * 0.04 * (1 + s) * z + Math.sin(t / 400 + i) * 3) % (v.w + 4), y = ((i / FLAKES) * v.h + t * 0.03 * (1 + (i % 3)) * z) % v.h;
+      g.fillRect(Math.round(x) - 2, Math.round(y), z, z);
     }
   }
   g.globalAlpha = 1;

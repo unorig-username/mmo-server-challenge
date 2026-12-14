@@ -10,6 +10,7 @@ import { World, observe, isSnowman, matchHits, ROLE_WINDOW } from './world.js';
 import { draw, pxPerUnit } from './render.js';
 import { PixelScreen } from './pixel/screen.js';
 import { Animator } from './pixel/anim.js';
+import { Fx } from './pixel/fx.js';
 import { titleScreen, toast, TEAMS } from './ui.js';
 import { PaintCanvas } from './paint.js';
 import { Throws, SPLAT_R, landing, FLIGHT_MS } from './throws.js';
@@ -39,6 +40,8 @@ const g = canvas.getContext('2d');
 const newCanvas = () => document.createElement('canvas');
 const screen = new PixelScreen(newCanvas); // the world in art pixels, scaled up by a whole number
 const anim = new Animator(); // every player's sprite pose, one step a frame
+const fx = new Fx(); // wraps, freezes, topples, suit-ups, crownings and wins, from World transitions and your own flags
+let fxRing = 0, winRound = -1; // the next World transition to show; the round whose win showed its confetti
 const keys = new Set();
 const KEYMAP = { w: 'u', arrowup: 'u', s: 'd', arrowdown: 'd', a: 'l', arrowleft: 'l', d: 'r', arrowright: 'r' };
 const typing = (e) => !ctx.predictor || /^(INPUT|TEXTAREA)$/.test(e.target?.tagName) || e.ctrlKey || e.metaKey;
@@ -127,6 +130,21 @@ function lifted(team, x, y, loads) {
   addSpirit(spirits, [x, y], [x, y - 400], team, performance.now(), SLEIGH_MS);
   if (team === ctx.self.team) setTimeout(() => jingle(penta(2 * loads), 1, true), SLEIGH_MS);
 }
+// A player going out or changing role, once per change: out is a freeze (a Queen topples), a role flip is fx.flip's.
+function showFlip(id, was, cur, x, y) {
+  const now = performance.now();
+  if (cur.out && !was.out) fx.hit(cur.role === ROLE.QUEEN ? 'topple' : 'freeze', x, y, now);
+  else if (cur.role !== was.role) fx.flip(id, was.role, cur.role, x, y, now);
+}
+// Every World transition recorded since the last STATE (others; you are never in STATE), each shown once.
+function showTransitions() {
+  const w = ctx.world, ring = w.transitions;
+  if (fxRing > w.ringAt) fxRing = 0; // a new World after a reconnect
+  for (fxRing = Math.max(fxRing, w.ringAt - ring.length); fxRing < w.ringAt; fxRing++) {
+    const t = ring[fxRing % ring.length];
+    showFlip(t.id, { role: t.role, out: false }, { role: t.after, out: t.out }, t.x, t.y);
+  }
+}
 const throws = new Throws({
   send: (...f) => ctx.net.send(...f), now: estTick, seq: () => ++useSeq,
   pos: () => (ctx.predictor ? ctx.predictor.position() : [NaN, NaN]),
@@ -180,6 +198,7 @@ Object.assign(ctx.handlers, {
       throws.onFlags(r.id, r.flags, m.tick);
     }
     for (const d of ctx.world.drops) delivered(d.team, d.x, d.y);
+    showTransitions();
     confirmHits(m.tick);
   },
   0x83: (m) => { for (const id of m.ids) last.delete(id); throws.onLeave(m.ids); },
@@ -211,6 +230,7 @@ Object.assign(ctx.handlers, {
     if (s.pickedAt != null) s.lastPick = s.pickedAt; // the next present comes 200 ticks after it
     s.outAt = cur.out ? (selfWas?.out ? s.outAt : m.tick) : null;
     if (!s.meltWarned && meltWarnDue(s.pickedAt, m.tick, hud.end)) { s.meltWarned = true; hud.popup('Present melts 0:15', performance.now()); }
+    if (selfWas && curStart === hud.start) showFlip(s.id, selfWas, cur, m.x, m.y); // the wipe resets every role: no effect
     if (selfWas && selfWas.role !== cur.role) hud.thinkAt = -Infinity; // a new role: its badge and director line at once
     const done = crownWait && crownWaitDone(cur.role, decodeFlags(m.flags).throwing, !!ctx.scores?.volunteer, ctx.scores?.tick, crownAt);
     if (done) { if (done === 'taken') toast('A teammate took the crown while you were away'); crownWait = false; }
@@ -223,6 +243,7 @@ Object.assign(ctx.handlers, {
     if (m.tick >= hud.start) { // not a late one from before the wipe
       ctx.scores = m;
       stamp(roundEnd(m, hud, ctx.self.team));
+      if (m.win && winRound !== hud.start) { winRound = hud.start; fx.win(m.win.team, performance.now()); }
       for (const e of m.events) if (e.kind === 7) lifted(e.team & 3, e.x, e.y, m.loads[e.team & 3]);
     }
     for (const e of m.events) {
@@ -252,6 +273,7 @@ ctx.overlays.push((g, v) => {
   throws.draw(g, v, now, TEAMS.map((t) => t.color));
   drawPings(g, v, pings, now);
   drawSpirits(g, v, spirits, now);
+  fx.draw(g, v, now);
   drawBlizzard(g, v, blizzardAt, now, still.matches);
 });
 // at full resolution over the presented buffer: the wait plate, the cursor with its cooldown ring, then the HUD
