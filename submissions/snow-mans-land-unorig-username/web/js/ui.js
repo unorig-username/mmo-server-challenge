@@ -25,6 +25,19 @@ const WAYS = [
 const KEYS = 'WASD or arrows: move. The mouse aims. Click or Space: throw. C: crown. M: sound. 1-4: quick pings to everyone near you.';
 const label = (lines) => lines.map(([t]) => t).join(' ');
 
+const HEAD = '#ffd447';
+// Paragraphs [text, colour] as wrapped pixel-text lines {text, color, y, head}: 10 px a line and 4 more between
+// paragraphs, so a wrapped line never reads as a new item. heads: a paragraph's 'NAME:' lead is its head, drawn in HEAD.
+export function blockLines(paras, maxW, heads = false) {
+  const out = [];
+  let y = 0;
+  for (const [t, color = '#ffffff'] of paras) {
+    wrap(t.toUpperCase(), maxW).forEach((text, i) => { out.push({ text, color, y, head: (heads && i === 0 && /^[^:.]+:/.exec(text)?.[0]) || null }); y += 10; });
+    y += 4;
+  }
+  return out;
+}
+
 // CSS px per art pixel for the screen's pixel text, so it fills the screen without overflowing it.
 const artPx = (sr) => Math.max(1, Math.min(3, Math.floor(Math.min(sr.w / 540, sr.h / 300))));
 
@@ -52,11 +65,14 @@ async function paintArt(root) {
       x += c.w + 4;
     }
   });
-  const block = (cv, paras, maxW) => {
-    const lines = paras.flatMap(([t, color = '#ffffff']) => wrap(t.toUpperCase(), maxW).map((l) => [l, color]));
-    art(cv, maxW + 2, lines.length * 10 + 1, (g) => lines.forEach(([l, color], i) => drawText(g, l, 0, i * 10, { color, shadow: INK })));
+  const block = (cv, paras, maxW, heads) => {
+    const lines = blockLines(paras, maxW, heads), h = lines.length ? lines.at(-1).y + 8 : 1;
+    art(cv, maxW + 2, h, (g) => lines.forEach(({ text, color, y, head }) => {
+      drawText(g, text, 0, y, { color, shadow: INK });
+      if (head) drawText(g, head, 0, y, { color: HEAD, shadow: INK }); // the win's name over its own white glyphs
+    }));
   };
-  block(root.querySelector('.ways'), WAYS, 250);
+  block(root.querySelector('.ways'), WAYS, 250, true);
   block(root.querySelector('.keys'), [[KEYS, '#ffffff']], 250);
 }
 

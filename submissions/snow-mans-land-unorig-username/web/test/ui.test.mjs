@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { titleScreen, TEAMS } from '../js/ui.js';
+import { titleScreen, TEAMS, blockLines } from '../js/ui.js';
 
 // Just enough DOM for titleScreen. Hiding the title never moves focus here, as in Firefox (bug 570835): only blur() does.
 function dom() {
@@ -61,4 +61,11 @@ test('title: the remembered name and team start filled in, and the shelf shows u
   assert.equal(root.querySelector('#nm').value, 'Lee88');
   root.querySelector('#nm').onkeydown({ key: 'Enter' });
   assert.deepEqual(await pick, { name: 'Lee88', team: 2 });
+});
+
+test('blockLines: each win name is a head, and paragraphs get a gap so a wrapped line does not read as a new item', () => {
+  const lines = blockLines([['Four ways to win', '#ffd447'], ['Snowdown: your Yetis topple enemy Queens 3 times.'], ['Snow Day: most snow painted.']], 120, true);
+  assert.deepEqual(lines.map((l) => l.head), [null, 'SNOWDOWN:', null, null, 'SNOW DAY:', null]);
+  assert.deepEqual(lines.map((l) => l.y), [0, 14, 24, 34, 48, 58], 'a wrapped line 10 px down, a new paragraph 14');
+  assert.deepEqual(blockLines([['WASD or arrows: move.']], 250).map((l) => l.head), [null], 'no heads unless asked');
 });
