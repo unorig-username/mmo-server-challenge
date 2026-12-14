@@ -37,10 +37,36 @@ test('facing follows the last horizontal move and holds when still or moving ver
   assert.equal(a.step([ent({ x: 9, y: 5 })], 64).get(1).facing, 1);
 });
 
-test('moving under half a unit a step is not walking', () => {
+test('drifting slower than 0.03 units/ms is not walking', () => {
   const a = new Animator();
   a.step([ent()], 0);
   assert.equal(a.step([ent({ x: 0.3, y: 0.3 })], 16).get(1).pose, 'idle');
+});
+
+test('running at 100 units/s on a 240 Hz screen (4 ms steps, 0.4 units each) walks and turns', () => {
+  const a = new Animator();
+  a.step([ent({ x: 0 })], 0);
+  const poses = new Set();
+  for (let i = 1; i <= 120; i++) {
+    const s = a.step([ent({ x: -0.4 * i })], i * 4).get(1);
+    assert.match(s.pose, /^walk/);
+    assert.equal(s.facing, -1);
+    poses.add(s.pose);
+  }
+  assert.deepEqual([...poses].sort(), ['walk0', 'walk1', 'walk2', 'walk3']);
+});
+
+test('one still frame keeps the walk cycle going; a second one stops it', () => {
+  const a = new Animator();
+  let x = 0, t = 0;
+  const step = (dx) => a.step([ent({ x: (x += dx) })], (t += 4)).get(1).pose;
+  a.step([ent()], 0);
+  for (let i = 0; i < 40; i++) step(0.4); // 160 ms of walking: walk1
+  assert.equal(step(0), 'walk1'); // interpolation held the position for a frame
+  assert.equal(step(0.4), 'walk1'); // cycle carries on, no restart at walk0
+  step(0);
+  assert.equal(step(0), 'idle');
+  assert.equal(step(0.4), 'walk0'); // a real stop resets the cycle
 });
 
 test('a rising throwing edge plays throw0..throw2 for 300 ms, then idle', () => {
