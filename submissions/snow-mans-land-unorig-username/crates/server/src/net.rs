@@ -414,8 +414,8 @@ mod tests {
         let addr = "127.0.0.1:9".parse().unwrap();
         let to = to_storage(addr);
         let table: Vec<[u8; 13]> = (0..6000).map(|i| crate::wire::record(i, i as f32, 0.5, 1)).collect();
-        let recs: Vec<u32> = (0..6000).rev().collect();
-        let pack = |out: &mut Vec<u8>| pack_tick(out, &Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 }, &[], &[], &table, &recs, &[1, 0, 0x87]);
+        let spans: Vec<(u32, u32)> = (0..6000).rev().map(|i| (i, i + 1)).collect();
+        let pack = |out: &mut Vec<u8>| pack_tick(out, &Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 }, &[], &[], &table, &spans, 6000, &[1, 0, 0x87]);
         let mut b = SendBatch::new();
         b.push(&to, &[9; 42], 1);
         let pk = b.push_packed(&to, pack);
@@ -434,9 +434,8 @@ mod tests {
     fn partial_send_keeps_the_rest_queued_in_order() {
         use crate::packer::{pack_tick, Hdr, GSO_MAX_SEGS};
         let table: Vec<[u8; 13]> = (0..4400).map(|i| crate::wire::record(i, i as f32, 0.5, 1)).collect();
-        let recs: Vec<u32> = (0..4400).collect();
-        let (table, recs) = (&table, &recs);
-        let pack = |n: usize| move |out: &mut Vec<u8>| pack_tick(out, &Hdr { session: n as u32, ack: 1, tick: 1, rel_next: 1 }, &[], &[], table, &recs[..n], &[1, 0, 0x87]);
+        let table = &table;
+        let pack = |n: usize| move |out: &mut Vec<u8>| pack_tick(out, &Hdr { session: n as u32, ack: 1, tick: 1, rel_next: 1 }, &[], &[], table, &[(0, n as u32)], n, &[1, 0, 0x87]);
         // the GSO messages of a tick of `n` records, each as the datagrams it arrives as
         let msgs = |n: usize| -> Vec<Vec<Vec<u8>>> {
             let mut out = Vec::new();

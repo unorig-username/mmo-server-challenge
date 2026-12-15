@@ -782,7 +782,7 @@ pub(crate) unsafe fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: *
         view(tick, slot, p, &g.grid, row, &mut x.view);
         let tv = now_ns();
         sp.view += tv - t;
-        sp.records += x.view.records.len() as u64;
+        sp.records += x.view.nrec as u64;
         for ids in x.view.leaves.chunks(LEAVE_IDS) {
             wire::leave(&mut x.frames, tick, ids);
         }
@@ -839,7 +839,7 @@ pub(crate) unsafe fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: *
         x.tick_end.clear();
         g.tick_end(&mut x.tick_end, slot, tick);
         let hdr = Hdr { session: s.sid, ack: s.inp.ack(), tick, rel_next: s.out.rel_next() };
-        let pk = net.batches[s.sock].push_packed(&s.name, |b| pack_tick(b, &hdr, &x.due, s.out.bodies(), g.grid.recs(), &x.view.records, &x.tick_end));
+        let pk = net.batches[s.sock].push_packed(&s.name, |b| pack_tick(b, &hdr, &x.due, s.out.bodies(), g.grid.recs(), &x.view.spans, x.view.nrec, &x.tick_end));
         bytes += pk.len as u64;
         pkts += pk.nseg as u64;
         t = now_ns();

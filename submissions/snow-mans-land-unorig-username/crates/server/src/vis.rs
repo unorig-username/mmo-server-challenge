@@ -61,6 +61,9 @@ pub struct ViewOut {
     pub info: Vec<usize>,
     /// Grid indices of the STATE records (`Grid::recs`), near pass first.
     pub records: Vec<u32>,
+    /// `records` as merged half-open runs of grid indices, and their count.
+    pub spans: Vec<(u32, u32)>,
+    pub nrec: usize,
     /// Ids of players leaving view.
     pub leaves: Vec<u32>,
 }
@@ -144,6 +147,14 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
             }
         }
     });
+    out.spans.clear();
+    for &i in &out.records {
+        match out.spans.last_mut() {
+            Some(r) if r.1 == i => r.1 += 1,
+            _ => out.spans.push((i, i + 1)),
+        }
+    }
+    out.nrec = out.records.len();
 }
 
 #[cfg(test)]

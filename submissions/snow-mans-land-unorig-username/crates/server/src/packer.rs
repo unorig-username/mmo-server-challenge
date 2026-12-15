@@ -36,19 +36,22 @@ impl Packed {
     }
 }
 
-/// `rel`: reliable messages as (seq, byte range of `bodies`); `records`: indices into `table` of the
-/// 13-byte records, in send order; `tick_end`: one whole TICK_END frame. Writes at the end of `out` and
-/// returns where (`Packed`).
+/// `rel`: reliable messages as (seq, byte range of `bodies`); `spans`: half-open index ranges of `table`
+/// holding the 13-byte records, in send order, `nrec` records in all; `tick_end`: one whole TICK_END
+/// frame. Writes at the end of `out` and returns where (`Packed`).
 /// Places every `rel` message in order. Non-final segments are zero-padded to
 /// `DGRAM_MAX`; the client cuts each segment's unreliable tail at a zero frame
 /// length, so padding never enters the stream. A GSO message has equal-size
 /// segments except possibly its last.
 /// Padding <= 12 B in a non-final segment that carries records, while records
 /// remain; up to 21 B only when reliable messages leave a gap too small for one record.
-pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, Range<usize>)], bodies: &[u8], table: &[[u8; STATE_RECORD]], records: &[u32], tick_end: &[u8]) -> Packed {
+#[allow(clippy::too_many_arguments)]
+pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, Range<usize>)], bodies: &[u8], table: &[[u8; STATE_RECORD]], spans: &[(u32, u32)], nrec: usize, tick_end: &[u8]) -> Packed {
+    debug_assert_eq!(spans.iter().map(|s| (s.1 - s.0) as usize).sum::<usize>(), nrec);
     debug_assert!(rel.iter().all(|r| r.1.len() <= REL_MAX));
     let base = out.len();
-    let (mut rel_i, mut rec_i, mut nseg) = (0, 0, 0usize);
+    // span cursor: records before `rec_i` are packed; the next is `off` into span `si`
+    let (mut rel_i, mut rec_i, mut nseg, mut si, mut off) = (0, 0, 0usize, 0, 0);
     loop {
         let start = out.len();
         let nrel_at = put_data_header(out, h.session, h.ack, h.tick, h.rel_next, nseg as u8, 0);
@@ -60,7 +63,7 @@ pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, Range<usize>)], bodies
         }
         set_nrel(out, nrel_at, nrel);
         let space = DGRAM_MAX - (out.len() - start);
-        let rem = records.len() - rec_i;
+        let rem = nrec - rec_i;
         let need_all = if rem > 0 { STATE_HDR + rem * STATE_RECORD } else { 0 } + tick_end.len();
         let mut last = rel_i == rel.len() && need_all <= space;
         let mut n = if last { rem } else { (space.max(STATE_HDR) - STATE_HDR) / STATE_RECORD };
@@ -73,14 +76,17 @@ pub fn pack_tick(out: &mut Vec<u8>, h: &Hdr, rel: &[(u32, Range<usize>)], bodies
         let n = n.min(rem).min(STATE_MAX_RECORDS);
         if n > 0 {
             state_header(out, h.tick, n as u16);
-            // fixed-size stores into reserved space: no zero fill, capacity check or length update per record
-            let at = out.len();
-            out.reserve(n * STATE_RECORD);
-            for (d, &i) in out.spare_capacity_mut().chunks_exact_mut(STATE_RECORD).zip(&records[rec_i..rec_i + n]) {
-                d.write_copy_of_slice(&table[i as usize]);
+            // one copy per piece of a span inside this frame
+            let mut left = n;
+            while left > 0 {
+                let (a, b) = (spans[si].0 as usize + off, spans[si].1 as usize);
+                let c = (b - a).min(left);
+                out.extend_from_slice(table[a..a + c].as_flattened());
+                (left, off) = (left - c, off + c);
+                if a + c == b {
+                    (si, off) = (si + 1, 0);
+                }
             }
-            // SAFETY: the reserve leaves room for all n records, so the loop wrote every byte below the new length.
-            unsafe { out.set_len(at + n * STATE_RECORD) };
             rec_i += n;
         }
         if last {
@@ -112,8 +118,8 @@ mod tests {
         (0..n as u32).map(|i| wire::record(i + 1, i as f32, 0.5, 1)).collect()
     }
 
-    fn idx(n: usize) -> Vec<u32> {
-        (0..n as u32).collect()
+    fn all(n: usize) -> Vec<(u32, u32)> {
+        if n == 0 { vec![] } else { vec![(0, n as u32)] }
     }
 
     fn te(tick: u32) -> Vec<u8> {
@@ -165,7 +171,7 @@ mod tests {
         }).collect();
         let h = Hdr { session: 77, ack: 1, tick: 5, rel_next: bodies.len() as u32 + 1 };
         let mut out = Vec::new();
-        let pk = pack_tick(&mut out, &h, &rel, &bodies.concat(), &recs(nrecs), &idx(nrecs), &te(5));
+        let pk = pack_tick(&mut out, &h, &rel, &bodies.concat(), &recs(nrecs), &all(nrecs), nrecs, &te(5));
         let s = segs(&out, &pk);
         (pk, s)
     }
@@ -282,7 +288,7 @@ mod tests {
     fn gso_messages_capped() {
         let mut out = Vec::new();
         let h = Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 };
-        let pk = pack_tick(&mut out, &h, &[], &[], &recs(6000), &idx(6000), &te(1));
+        let pk = pack_tick(&mut out, &h, &[], &[], &recs(6000), &all(6000), 6000, &te(1));
         assert!(pk.msgs().count() >= 2);
         assert!(pk.msgs().all(|m| m.2 as usize <= GSO_MAX_SEGS));
         assert_eq!(pk.msgs().map(|m| m.2 as usize).sum::<usize>(), pk.nseg as usize);
@@ -293,7 +299,40 @@ mod tests {
     fn empty_tick_is_42_bytes() {
         let mut out = Vec::new();
         let h = Hdr { session: 1, ack: 1, tick: 1, rel_next: 1 };
-        let pk = pack_tick(&mut out, &h, &[], &[], &[], &[], &te(1));
+        let pk = pack_tick(&mut out, &h, &[], &[], &[], &[], 0, &te(1));
         assert_eq!((out.len(), pk.nseg, pk.msgs().collect::<Vec<_>>()), (42, 1, vec![(0, 42, 1)]));
+    }
+
+    /// Random spans (empty, 1-row, long, crossing segment and STATE frame boundaries, behind one or many
+    /// reliable messages) stream exactly the concatenated rows of the table.
+    #[test]
+    fn spans_stream_their_rows_in_order() {
+        let table = recs(9000);
+        let mut rng = tide::rng::SplitMix64(0x5BA5);
+        for case in 0..300 {
+            let mut spans = Vec::new();
+            for _ in 0..rng.below(40) {
+                let a = rng.below(9000);
+                let len = [0, 1, 1, 2, 3, 50, 101, 200, 400][rng.below(9) as usize];
+                spans.push((a, (a + len).min(9000)));
+            }
+            let nrec: usize = spans.iter().map(|s| (s.1 - s.0) as usize).sum();
+            let mut bodies = welcome_info();
+            if case % 3 == 0 {
+                bodies.push(rbody(1300, 1));
+            }
+            let mut at = 0;
+            let rel: Vec<(u32, Range<usize>)> = bodies.iter().zip(1..).map(|(b, seq)| {
+                at += b.len();
+                (seq, at - b.len()..at)
+            }).collect();
+            let h = Hdr { session: 77, ack: 1, tick: 5, rel_next: bodies.len() as u32 + 1 };
+            let mut out = Vec::new();
+            let pk = pack_tick(&mut out, &h, &rel, &bodies.concat(), &table, &spans, nrec, &te(5));
+            let f = frames(&feed(&segs(&out, &pk)));
+            let got: Vec<u8> = f[bodies.len()..f.len() - 1].iter().flat_map(|(_, b)| b[6..].to_vec()).collect();
+            let want: Vec<u8> = spans.iter().flat_map(|&(a, b)| table[a as usize..b as usize].concat()).collect();
+            assert_eq!(got, want, "case {case}");
+        }
     }
 }
