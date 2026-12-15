@@ -68,7 +68,7 @@ mod tests {
         put(&mut p, 5, (9000.0, 9000.0));
         let corner = put(&mut p, 6, (10_000.0, 10_000.0));
         let near_corner = put(&mut p, 7, (9_900.0, 9_950.0));
-        g.sort(&p);
+        g.sort(&p, 0);
         let (mut pings, mut out) = (vec![(me, 4), (corner, 1)], vec![]);
         relay(&g, &p, &mut pings, &mut out);
         let mut want = vec![(me, me, 4), (edge, me, 4), (diag, me, 4), (corner, corner, 1), (near_corner, corner, 1)];
@@ -82,7 +82,7 @@ mod tests {
         // 1,500 players, every one within about 100 units of every pinger (150 is the bound)
         let s: Vec<usize> = (0..1500).map(|i| put(&mut p, i, (4950.0 + (i % 100) as f32, 4950.0 + (i / 100) as f32))).collect();
         (p.x[s[2]], p.y[s[2]]) = (5000.0, 5000.0);
-        g.sort(&p);
+        g.sort(&p, 0);
         let (mut pings, mut out) = (vec![(s[0], 1), (s[1], 2), (s[2], 3)], vec![]);
         relay(&g, &p, &mut pings, &mut out);
         assert_eq!(out.len(), PING_CAP);

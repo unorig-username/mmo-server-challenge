@@ -115,12 +115,12 @@ mod tests {
         let (mut p, mut g) = (Players::new(1), Grid::new(8192));
         let me = put(&mut p, 1, 0, from);
         let foe = put(&mut p, 2, 1, (5000.0, 5040.0));
-        g.sort(&p);
+        g.sort(&p, 0);
         let e = nearest_enemy(&g, &p, me).map(|e| (p.x[e], p.y[e]));
         assert_eq!(landing(from, None, e, 0.3), ((5000.0, 5040.0), 2));
         // 3. an enemy at 70 is out of range: 60 units at rnd turns
         p.y[foe] = 5070.0;
-        g.sort(&p);
+        g.sort(&p, 0);
         assert_eq!(nearest_enemy(&g, &p, me), None);
         for k in 0..8 {
             let (at, oct) = landing(from, None, None, k as f32 / 8.0);
@@ -144,22 +144,22 @@ mod tests {
         put(&mut p, 5, 0, (5000.0, 5000.0)); // a teammate on top never counts
         put(&mut p, 6, 1, (4970.0, 5000.0)); // two enemies at 30; the grid visits id 6 first
         put(&mut p, 2, 2, (5030.0, 5000.0));
-        g.sort(&p);
+        g.sort(&p, 0);
         assert_eq!(nearest_enemy(&g, &p, me).map(|s| p.id[s]), Some(2));
         // coincident enemies at distance 0 beat them; id 17 is in a lower slot of the same bucket than 13
         put(&mut p, 17, 3, (5000.0, 5000.0));
         put(&mut p, 13, 1, (5000.0, 5000.0));
-        g.sort(&p);
+        g.sort(&p, 0);
         assert_eq!(nearest_enemy(&g, &p, me).map(|s| p.id[s]), Some(13));
 
         // at the world corner: exactly 60 counts, a hair more doesn't
         let (mut p, mut g) = (Players::new(1), Grid::new(8192));
         let me = put(&mut p, 1, 0, (10_000.0, 10_000.0));
         let foe = put(&mut p, 2, 1, (10_000.0, 9_940.0));
-        g.sort(&p);
+        g.sort(&p, 0);
         assert_eq!(nearest_enemy(&g, &p, me), Some(foe));
         p.y[foe] = 9_939.99;
-        g.sort(&p);
+        g.sort(&p, 0);
         assert_eq!(nearest_enemy(&g, &p, me), None);
     }
 

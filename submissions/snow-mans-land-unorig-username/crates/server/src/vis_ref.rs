@@ -439,18 +439,61 @@ mod tests {
         }
     }
 
-    /// Runs one scene; panics on the first viewer whose output differs from the reference.
-    fn run(sc: &Scene) -> Count {
+    /// The scene's world on its start tick, and its mass disconnect tick.
+    fn setup(sc: &Scene) -> (Sim, u32) {
         let mut sim = Sim::new(sc.seed);
-        let n = sim.p.alive.len();
-        let (mut g, mut rm, mut ro, mut under) = (Grid::new(n), Membership::new(n), ViewOut::default(), Under::new(n));
         let t0 = sc.start;
         sim.statics(t0);
         while sim.alive().len() < sc.players {
             let k = sim.random_kind();
             sim.spawn(t0, k, None);
         }
-        let mass_at = if sc.ticks >= 40 { t0 + sc.ticks / 2 } else { NEVER };
+        (sim, if sc.ticks >= 40 { t0 + sc.ticks / 2 } else { NEVER })
+    }
+
+    /// `Grid::was` is the reference's membership bit just before each view, for a third of the viewers and
+    /// every slot below the high-water marks, on every tick (joins, frees, jumps, reuse, a mass disconnect).
+    #[test]
+    fn was_matches_membership_bits() {
+        let mut checked = 0u64;
+        for sc in [Scene { seed: 5, players: 300, ticks: 60, start: 0 }, Scene { seed: 6, players: 500, ticks: 50, start: 7 }] {
+            let (mut sim, mass_at) = setup(&sc);
+            let n = sim.p.alive.len();
+            let (mut g, mut rm, mut ro) = (Grid::new(n), Membership::new(n), ViewOut::default());
+            for tick in sc.start..sc.start + sc.ticks {
+                if tick > sc.start {
+                    sim.step(tick, sc.players, mass_at);
+                }
+                let p = &sim.p;
+                g.build(p, tick);
+                for v in (0..n).filter(|&v| p.alive[v]) {
+                    if p.joined[v] == tick {
+                        rm.clear_row(v);
+                    }
+                    if v % 3 == 0 {
+                        let row = rm.row_mut(v);
+                        for (k, &hi) in p.hi.iter().enumerate() {
+                            for s in (k * SLOTS_PER_WORKER..k * SLOTS_PER_WORKER + hi).filter(|&s| s != v) {
+                                let bit = row[s / 64] >> (s % 64) & 1 == 1;
+                                let was = (p.alive[s] || p.freed_at[s] != NEVER) && g.was(p, v, s, tick);
+                                assert_eq!(was, bit, "seed {} tick {tick} viewer {v} subject {s}", sc.seed);
+                                checked += bit as u64;
+                            }
+                        }
+                    }
+                    view(tick, v, p, &g, rm.row_mut(v), &mut ro);
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
+    }
+
+    /// Runs one scene; panics on the first viewer whose output differs from the reference.
+    fn run(sc: &Scene) -> Count {
+        let (mut sim, mass_at) = setup(sc);
+        let n = sim.p.alive.len();
+        let (mut g, mut rm, mut ro, mut under) = (Grid::new(n), Membership::new(n), ViewOut::default(), Under::new(n));
+        let t0 = sc.start;
         let (mut a, mut b) = (Vec::new(), Vec::new());
         for tick in t0..t0 + sc.ticks {
             if tick > t0 {

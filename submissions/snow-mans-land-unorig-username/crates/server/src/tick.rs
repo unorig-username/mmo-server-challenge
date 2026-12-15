@@ -433,7 +433,7 @@ impl Game {
             }
         }
         self.occ.rebuild(&self.players);
-        self.grid.sort(&self.players);
+        self.grid.sort(&self.players, tick);
         self.land_throws(tick);
         self.deliver(tick);
         // the shared Blizzard: this tick's deliveries and topples are in; the meter restarts with the round
