@@ -8,7 +8,8 @@ import { Predictor, creditTicks } from './predict.js';
 import { HotspotForecast } from './forecast.js';
 import { World, observe, isSnowman, matchHits, firstUnseen, ROLE_WINDOW } from './world.js';
 import { draw, pxPerUnit } from './render.js';
-import { PixelScreen } from './pixel/screen.js';
+import { PixelScreen, pixelScale } from './pixel/screen.js';
+import { drawText } from './pixel/font.js';
 import { Animator } from './pixel/anim.js';
 import { Fx } from './pixel/fx.js';
 import { Crt, PRESETS, degrade, drawBezel, frameInset, frameStats } from './pixel/crt.js';
@@ -46,7 +47,8 @@ const fx = new Fx(); // wraps, freezes, topples, suit-ups, crownings and wins, f
 let fxRing = 0, winRound = -1; // the next World transition to show; the round whose win showed its confetti
 const keys = new Set();
 const KEYMAP = { w: 'u', arrowup: 'u', s: 'd', arrowdown: 'd', a: 'l', arrowleft: 'l', d: 'r', arrowright: 'r' };
-const typing = (e) => !ctx.predictor || /^(INPUT|TEXTAREA)$/.test(e.target?.tagName) || e.ctrlKey || e.metaKey;
+const inField = (e) => /^(INPUT|TEXTAREA)$/.test(e.target?.tagName) || e.ctrlKey || e.metaKey; // typing a name, or a browser shortcut
+const typing = (e) => !ctx.predictor || inField(e);
 addEventListener('keydown', (e) => { const k = KEYMAP[e.key.toLowerCase()]; if (k && !typing(e)) { keys.add(k); e.preventDefault(); } });
 addEventListener('keyup', (e) => { const k = KEYMAP[e.key.toLowerCase()]; if (k) keys.delete(k); });
 
@@ -320,7 +322,7 @@ function drawTop(g, v, now, L) {
     g.globalAlpha = 1; g.setLineDash(near ? [] : [5, 5]);
     g.strokeStyle = cd || !near ? 'rgba(18,32,43,0.5)' : '#12202b'; g.lineWidth = 3;
     g.beginPath(); g.arc(mouse[0], mouse[1], 16, 0, 7); g.stroke(); g.setLineDash([]);
-    if (!near) { g.font = `600 ${Math.round(12 * Math.max(0.8, v.h / 1080))}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = 'rgba(18,32,43,0.7)'; g.fillText('paints only', mouse[0], mouse[1] + 32); }
+    if (!near) drawText(g, 'paints only', Math.round(mouse[0]), Math.round(mouse[1] + 22), { scale: Math.max(2, pixelScale(v.h) - 1), color: '#12202b', outline: '#ffffff', align: 'center' }); // the HUD's pixel font
     if (cd) { g.strokeStyle = '#e0a800'; g.lineWidth = 5; g.beginPath(); g.arc(mouse[0], mouse[1], 16, -Math.PI / 2, -Math.PI / 2 + cd * 2 * Math.PI); g.stroke(); }
   }
   hud.draw(g, v, hudFrame(v, now), L);
@@ -353,8 +355,8 @@ addEventListener('keydown', (e) => { // 1-4: a quick-ping to everyone within 150
   ctx.net.send(enc.ping(k));
 });
 for (const ev of ['click', 'pointerup', 'keydown']) addEventListener(ev, () => chip.start()); // gestures, from the title's Play on: WebKit starts audio only in one; the first starts the music
-addEventListener('keydown', (e) => { // M: sound off or on
-  if (e.key.toLowerCase() === 'm' && !e.repeat && !typing(e)) toast(mute() ? 'Sound off (M)' : 'Sound on (M)', 1500);
+addEventListener('keydown', (e) => { // M: sound off or on, on the title too (its toast says so)
+  if (e.key.toLowerCase() === 'm' && !e.repeat && !inField(e)) toast(mute() ? 'Sound off (M)' : 'Sound on (M)', 1500);
 });
 
 let seq = 0, sentDir = -1, lastDir = 0, localTick = 0, lastTickAt = 0, disp = null, firstSnowmanShown = false;
