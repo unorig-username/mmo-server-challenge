@@ -28,9 +28,6 @@ pub(crate) fn span(v: f32, r: f32) -> std::ops::RangeInclusive<usize> {
 /// Appends grid indices `a..b` to the records, merging with the last run.
 #[inline(always)]
 fn push(out: &mut ViewOut, a: usize, b: usize) {
-    if a == b {
-        return;
-    }
     out.nrec += b - a;
     match out.spans.last_mut() {
         Some(r) if r.1 as usize == a => r.1 = b as u32,
@@ -38,11 +35,47 @@ fn push(out: &mut ViewOut, a: usize, b: usize) {
     }
 }
 
+/// Appends grid indices `a + j` for the runs of set bits j of `m`.
+#[inline(always)]
+fn push_mask(out: &mut ViewOut, a: usize, mut m: u64) {
+    while m != 0 {
+        let j = m.trailing_zeros();
+        let len = (!(m >> j)).trailing_zeros();
+        push(out, a + j as usize, a + (j + len) as usize);
+        m = if j + len >= 64 { 0 } else { m & (!0u64 << (j + len)) };
+    }
+}
+
+/// Bit j set where member j of `xs`/`ys` (at most 64) is within NEAR2, and within VIEW2, of (cx, cy). One
+/// d2 each, the same operations as everywhere else (no FMA).
+#[inline(always)]
+fn masks(xs: &[f32], ys: &[f32], cx: f32, cy: f32) -> (u64, u64) {
+    use crate::grid::{NEAR2, VIEW2};
+    let (mut near, mut view) = (0u64, 0u64);
+    for (j, (&x, &y)) in xs.iter().zip(ys).enumerate() {
+        let d = d2(x, y, cx, cy);
+        near |= ((d <= NEAR2) as u64) << j;
+        view |= ((d <= VIEW2) as u64) << j;
+    }
+    (near, view)
+}
+
+/// Grid indices `a + j` for the set bits j of `m`, in order.
+fn bits(a: usize, mut m: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        (m != 0).then(|| {
+            let j = m.trailing_zeros() as usize;
+            m &= m - 1;
+            a + j
+        })
+    })
+}
+
 /// Spec 6.4 for one viewer at `tick`, with no per-viewer state: the same records, INFO and LEAVE, in
 /// the same order, as `vis_ref::view` (beee18d's view) with its membership rows. Membership just before the tick is
 /// `Grid::was`; with nobody joining or jumping in the last 4 ticks it reduces to "within 150 four ticks
-/// ago" for a phase-p subject and to "yes" for one within 50 now, so whole buckets are decided by their
-/// boxes and only the rest test members one by one.
+/// ago" for a phase-p subject and to "yes" for one within 50 now. Members are tested 64 at a time into
+/// bitmasks (records are runs of set bits), and far buckets that their boxes decide are not tested.
 pub fn view(tick: u32, v: usize, p: &Players, g: &Grid, out: &mut ViewOut) {
     use crate::grid::{NEAR2, VIEW2};
     out.info.clear();
@@ -67,42 +100,16 @@ pub fn view(tick: u32, v: usize, p: &Players, g: &Grid, out: &mut ViewOut) {
     // A pair near now with neither fresh was in view on the subject's last phase tick (within 92 then).
     let xs = span(vx, 50.0);
     for cy in span(vy, 50.0) {
-        for k in (cy * GRID + xs.start()) * 4..(cy * GRID + xs.end()) * 4 + 4 {
-            let (a, b) = (g.start[k] as usize, g.start[k + 1] as usize);
-            if a == b {
-                continue;
+        let (a, b) = (g.start[(cy * GRID + xs.start()) * 4] as usize, g.start[(cy * GRID + xs.end()) * 4 + 4] as usize);
+        for c in (a..b).step_by(64) {
+            let e = b.min(c + 64);
+            let (mut near, _) = masks(&g.x[c..e], &g.y[c..e], vx, vy);
+            if (c..e).contains(&iv) {
+                near &= !(1 << (iv - c));
             }
-            let m = &g.meta[k];
-            let (lo, hi) = bounds(&m.cur, vx, vy);
-            if lo > NEAR2 {
-                continue;
-            }
-            let check = vfresh || m.fresh > 0;
-            if hi <= NEAR2 {
-                if (a..b).contains(&iv) {
-                    push(out, a, iv);
-                    push(out, iv + 1, b);
-                } else {
-                    push(out, a, b);
-                }
-                if check {
-                    for i in (a..b).filter(|&i| i != iv) {
-                        let s = g.slot(i);
-                        if vfresh || g.fresh(p, s, t) {
-                            new_info(out, s);
-                        }
-                    }
-                }
-                continue;
-            }
-            for i in a..b {
-                if i != iv && d2(g.x[i], g.y[i], vx, vy) <= NEAR2 {
-                    push(out, i, i + 1);
-                    let s = g.slot(i);
-                    if check && (vfresh || g.fresh(p, s, t)) {
-                        new_info(out, s);
-                    }
-                }
+            push_mask(out, c, near);
+            for i in bits(c, if vfresh { near } else { near & g.fresh_bits(c) }) {
+                new_info(out, g.slot(i));
             }
         }
     }
@@ -130,15 +137,15 @@ pub fn view(tick: u32, v: usize, p: &Players, g: &Grid, out: &mut ViewOut) {
             if a == b {
                 continue;
             }
-            let m = &g.meta[k];
+            // whole buckets by their boxes: all within 50 now (recorded above, none leaving); all beyond
+            // 150 now and 4 ticks ago; or all in (50, 150] now and within 150 then
+            let m = &g.meta[crate::grid::mi(k)];
             let (clo, chi) = bounds(&m.cur, vx, vy);
-            if chi <= NEAR2 {
-                continue; // all near now: recorded above, and in view, so no LEAVE
+            if chi <= NEAR2 || (vfresh && !vjump && clo > VIEW2) {
+                continue;
             }
+            let (olo, ohi) = if vfresh { (0.0, 0.0) } else { bounds(&m.old, wx, wy) };
             if !vfresh {
-                // a fresh (joined or jumped) member never leaves here: one that joined is within 81.5
-                // now if it was in view, and a jumper's LEAVE comes from `Grid::jumped`
-                let (olo, ohi) = bounds(&m.old, wx, wy);
                 if clo > VIEW2 && (m.fresh as usize == b - a || olo > VIEW2) {
                     continue;
                 }
@@ -146,44 +153,51 @@ pub fn view(tick: u32, v: usize, p: &Players, g: &Grid, out: &mut ViewOut) {
                     push(out, a, b);
                     continue;
                 }
-                for i in a..b {
-                    let d = d2(g.x[i], g.y[i], vx, vy);
-                    let (now, rec) = (d <= VIEW2, d <= VIEW2 && d > NEAR2);
-                    if rec {
-                        push(out, i, i + 1);
-                    }
-                    let s = g.slot(i);
-                    if m.fresh > 0 && g.fresh(p, s, t) {
-                        if rec {
-                            new_info(out, s);
-                        }
+            }
+            for c in (a..b).step_by(64) {
+                let e = b.min(c + 64);
+                let (near, now) = masks(&g.x[c..e], &g.y[c..e], vx, vy);
+                let rec = now & !near;
+                push_mask(out, c, rec);
+                let bit = |m: u64, i: usize| m >> (i - c) & 1 == 1;
+                if !vfresh {
+                    // not fresh: in view 4 ticks ago (`ox/oy` against w). Fresh: `was` for INFO, and no
+                    // LEAVE here (one that joined is within 81.5 now if in view; a jumper's is listed)
+                    let fr = g.fresh_bits(c);
+                    let was = if olo > VIEW2 {
+                        0
+                    } else if ohi <= VIEW2 {
+                        !0u64 >> (64 - (e - c))
                     } else {
-                        let was = d2(g.ox[i], g.oy[i], wx, wy) <= VIEW2;
-                        if rec && !was {
-                            out.info.push(s);
-                        } else if !now && was {
-                            out.leave_slots.push(s);
+                        masks(&g.ox[c..e], &g.oy[c..e], wx, wy).1
+                    } & !fr;
+                    for i in bits(c, rec & (fr | !was) | !now & was) {
+                        match (bit(rec, i), bit(fr, i)) {
+                            (true, true) => new_info(out, g.slot(i)),
+                            (true, false) => out.info.push(g.slot(i)),
+                            _ => out.leave_slots.push(g.slot(i)),
                         }
                     }
-                }
-            } else {
-                // a v that joined had everyone it knows within 50 since: all within 81.5 now, none leaving
-                if clo > VIEW2 && !vjump {
-                    continue;
-                }
-                for i in a..b {
-                    let d = d2(g.x[i], g.y[i], vx, vy);
-                    let s = g.slot(i);
-                    if d <= VIEW2 && d > NEAR2 {
-                        push(out, i, i + 1);
-                        new_info(out, s);
-                    } else if vjump && d > VIEW2 && !g.jumped(p, s, t) && g.was(p, v, s, t) {
-                        out.leave_slots.push(s);
+                } else {
+                    // a v that joined had everyone it knows within 50 since: all within 81.5 now, none
+                    // leaving; a v that jumped may lose anyone it was near in the window
+                    for i in bits(c, rec) {
+                        new_info(out, g.slot(i));
+                    }
+                    if vjump {
+                        let all = !0u64 >> (64 - (e - c));
+                        for i in bits(c, !now & all) {
+                            let s = g.slot(i);
+                            if !g.jumped(p, s, t) && g.was(p, v, s, t) {
+                                out.leave_slots.push(s);
+                            }
+                        }
                     }
                 }
             }
         }
     }
+
 
     // phase-p members that died or jumped in the last 4 ticks
     if vfresh {

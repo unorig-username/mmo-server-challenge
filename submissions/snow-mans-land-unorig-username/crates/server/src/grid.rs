@@ -58,6 +58,12 @@ pub(crate) struct Meta {
     pub fresh: u32,
 }
 
+/// `meta` is phase-major, so the far pass's phase-p buckets along a row of cells sit side by side.
+#[inline(always)]
+pub(crate) fn mi(k: usize) -> usize {
+    (k % 4) * (GRID * GRID) + k / 4
+}
+
 const EMPTY: [f32; 4] = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
 
 fn grow(b: &mut [f32; 4], x: f32, y: f32) {
@@ -85,7 +91,9 @@ pub struct Grid {
     /// By grid index, for non-fresh members of phase t % 4: their position at t - 4.
     pub(crate) ox: Vec<f32>,
     pub(crate) oy: Vec<f32>,
-    /// By bucket; valid only for non-empty buckets.
+    /// Bit i set for a fresh member at grid index i (`fresh_bits`).
+    fresh: Vec<u64>,
+    /// By bucket, at `mi(bucket)`; valid only for non-empty buckets.
     pub(crate) meta: Vec<Meta>,
     /// Phase t % 4 slots that died in the last 4 ticks and were not fresh: (y, x at t - 4, slot), by y.
     pub(crate) retired: Vec<(f32, f32, u32)>,
@@ -112,6 +120,7 @@ impl Grid {
             at: vec![0; cap],
             ox: vec![0.0; cap],
             oy: vec![0.0; cap],
+            fresh: vec![0; cap / 64 + 2],
             meta: vec![Meta { cur: EMPTY, old: EMPTY, fresh: 0 }; BUCKETS],
             retired: Vec::new(),
             retired_fresh: Vec::new(),
@@ -166,22 +175,23 @@ impl Grid {
             let k = cell_of(x, y) * 4 + s % 4;
             self.key[s] = k as u32;
             if self.start[k] == 0 {
-                self.meta[k] = Meta { cur: EMPTY, old: EMPTY, fresh: 0 };
+                self.meta[mi(k)] = Meta { cur: EMPTY, old: EMPTY, fresh: 0 };
             }
             self.start[k] += 1;
-            let m = &mut self.meta[k];
+            let m = &mut self.meta[mi(k)];
             grow(&mut m.cur, x, y);
             if self.fresh(p, s, t) {
-                self.meta[k].fresh += 1;
+                self.meta[mi(k)].fresh += 1;
                 if s % 4 == ph && self.jumped(p, s, t) {
                     self.jumped.push(s as u32);
                 }
             } else if s % 4 == ph {
                 let (ox, oy) = self.hist[old + s];
-                grow(&mut self.meta[k].old, ox, oy);
+                grow(&mut self.meta[mi(k)].old, ox, oy);
             }
         }
         self.retired.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        self.fresh.fill(0);
         // inclusive prefix sums: start[k] = end of bucket k, then filling backwards leaves it at the start
         for k in 1..self.start.len() {
             self.start[k] += self.start[k - 1];
@@ -193,12 +203,20 @@ impl Grid {
                 let i = self.start[k] as usize;
                 self.slot[i] = s as u32;
                 self.at[s] = i as u32;
+                self.fresh[i / 64] |= (self.fresh(p, s, t) as u64) << (i % 64);
                 (self.x[i], self.y[i]) = (p.x[s], p.y[s]);
                 if s % 4 == ph {
                     (self.ox[i], self.oy[i]) = self.hist[old + s];
                 }
             }
         }
+    }
+
+    /// Bit j set for a fresh member at grid index a + j, for j < 64.
+    #[inline(always)]
+    pub(crate) fn fresh_bits(&self, a: usize) -> u64 {
+        let (w, o) = (a / 64, a % 64);
+        if o == 0 { self.fresh[w] } else { self.fresh[w] >> o | self.fresh[w + 1] << (64 - o) }
     }
 
     /// Joined, jumped, or the epoch began within the last 4 ticks: `vis::view` must take `was` exactly.
@@ -329,12 +347,13 @@ mod tests {
                         grow(&mut cur, p.x[s], p.y[s]);
                         f += fresh(s) as u32;
                         assert_eq!(g.fresh(&p, s, t), fresh(s), "t {t} slot {s}");
+                        assert_eq!(g.fresh_bits(i) & 1 == 1, fresh(s), "t {t} fresh bit {i}");
                         if s % 4 == ph && !fresh(s) {
                             grow(&mut o, old(s).0, old(s).1);
                             assert_eq!((g.ox[i], g.oy[i]), old(s));
                         }
                     }
-                    let m = g.meta[k];
+                    let m = g.meta[mi(k)];
                     assert_eq!((m.cur, m.fresh), (cur, f), "t {t} bucket {k}");
                     if k % 4 == ph {
                         assert_eq!(m.old, o, "t {t} bucket {k}");
