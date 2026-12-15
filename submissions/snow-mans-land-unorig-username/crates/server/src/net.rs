@@ -23,7 +23,7 @@ fn set_opt(s: &UdpSocket, level: libc::c_int, opt: libc::c_int, val: libc::c_int
     }
 }
 
-/// Non-blocking sockets on `base..base + n`, 16 MiB receive and 8 MiB send buffers (the kernel caps them at
+/// Non-blocking sockets on `base..base + n`, 16 MiB receive and 32 MiB send buffers (the kernel caps them at
 /// `rmem_max`/`wmem_max`), sending with DF set (IP_PMTUDISC_DO; GSO messages may still exceed the MTU).
 pub fn bind_ports(bind: IpAddr, base: u16, n: u16) -> io::Result<Vec<UdpSocket>> {
     (0..n)
@@ -32,7 +32,7 @@ pub fn bind_ports(bind: IpAddr, base: u16, n: u16) -> io::Result<Vec<UdpSocket>>
             let s = UdpSocket::bind((bind, port))?;
             s.set_nonblocking(true)?;
             set_opt(&s, libc::SOL_SOCKET, libc::SO_RCVBUF, 16 << 20);
-            set_opt(&s, libc::SOL_SOCKET, libc::SO_SNDBUF, 8 << 20);
+            set_opt(&s, libc::SOL_SOCKET, libc::SO_SNDBUF, 32 << 20);
             // DF with no IP ID: under the default WANT mode every send draws one from an ip_idents bucket,
             // an atomic all workers share since the bots come from one address
             set_opt(&s, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, libc::IP_PMTUDISC_DO);

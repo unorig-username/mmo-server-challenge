@@ -33,7 +33,7 @@ const PRESENT_MELT: u32 = 1200;
 const DUE_BUDGET: usize = 64 * 1024;
 /// `wire::leave` takes at most 320 ids (one 1,289-byte frame).
 const LEAVE_IDS: usize = 320;
-const FLUSH_EVERY: usize = 32;
+const FLUSH_EVERY: usize = 64;
 
 pub fn now_ns() -> u64 {
     // SAFETY: an all-zero timespec is valid, and clock_gettime only writes the one we pass.
