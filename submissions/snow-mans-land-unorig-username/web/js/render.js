@@ -223,6 +223,31 @@ export function placeLabel(placed, x, y, w, lh, step) {
   return y;
 }
 
+// The HUD's layout step: the top-left [x, y] nearest (x, y) (least |dx| + |dy|, ties to the earlier candidate) where a
+// w x h piece lies inside bounds [l, t, r, b] and at least gap px clear of every rect [x, y, w, h]; null when there is
+// none. slide: keep y, move only sideways. Candidates are the wanted spot and the spots flush against each rect's sides
+// (plus gap), clamped into bounds: deterministic, and no allocation but the answer.
+export function clearSpot(rects, bounds, w, h, x, y, gap = 0, slide = false) {
+  const [l, t, r, b] = bounds, n = rects.length;
+  if (w > r - l || h > b - t) return null;
+  const side = (i, v, s, o) => (i < 0 ? v : i & 1 ? rects[i >> 1][o] + rects[i >> 1][o + 2] + gap : rects[i >> 1][o] - gap - s);
+  let bx = 0, by = 0, cost = Infinity;
+  for (let j = -1; j < (slide ? 0 : 2 * n); j++) {
+    const py = Math.min(b - h, Math.max(t, side(j, y, h, 1)));
+    for (let i = -1; i < 2 * n; i++) {
+      const px = Math.min(r - w, Math.max(l, side(i, x, w, 0))), c = Math.abs(px - x) + Math.abs(py - y);
+      if (c >= cost) continue;
+      let clear = true;
+      for (let k = 0; k < n && clear; k++) {
+        const [rx, ry, rw, rh] = rects[k];
+        clear = !(px < rx + rw + gap && rx - gap < px + w && py < ry + rh + gap && ry - gap < py + h);
+      }
+      if (clear) { bx = px; by = py; cost = c; }
+    }
+  }
+  return cost < Infinity ? [bx, by] : null;
+}
+
 // Arrow on a circle around the screen centre, pointing at (tx, ty) screen coordinates. lab: its label {text, k, w} from
 // hud.js, in pixel text, measured again only when its text or scale changes. goal: the one goal arrow (spec 14.9), 1.6x
 // in white with a 3-px ink edge, pulsing 1.0-1.1 at 1 Hz, its label edged in white; any other arrow is 0.7x at alpha 0.55. Sizes are px
@@ -289,12 +314,11 @@ function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed) {
   if (!on) { // the top centre, else the bottom centre: in the gap between the side panels there, else down from the top
     lx = Math.round(w / 2);
     const t0 = Math.max(0, ...wide.filter((p) => p.y - p.h <= 0).map((p) => p.y)) + bk + ts, b0 = Math.min(h, ...wide.filter((p) => p.y >= h).map((p) => p.y - p.h)) - ts;
+    const rects = placed.filter((p) => p.w < w / 2).map((p) => [p.x - p.w / 2, p.y - p.h, p.w, p.h]); // the side panels; the wide margins set t0 and b0
     by = t0;
-    for (const y of [t0, b0]) {
-      const band = placed.filter((p) => p.w < w / 2 && y - bk < p.y && p.y - p.h < y);
-      const l = Math.max(0, ...band.filter((p) => p.x < w / 2).map((p) => p.x + p.w / 2)), r = Math.min(w, ...band.filter((p) => p.x >= w / 2).map((p) => p.x - p.w / 2));
-      const x = Math.round(Math.min(r - lw / 2, Math.max(l + lw / 2, w / 2)));
-      if (r - l >= lw && !hits(placed, x, y, lw, bk)) { lx = x; by = y; break; }
+    for (const y of [t0, b0]) { // nearest the centre, 3 art pixels clear of the panels either side
+      const at = clearSpot(rects, [0, 0, w, h], lw, bk, (w - lw) / 2, y - bk, 3 * ts, true);
+      if (at && !hits(placed, at[0] + lw / 2, y, lw, bk)) { lx = Math.round(at[0] + lw / 2); by = y; break; }
     }
   }
   by = placeLabel(placed, lx, by, lw, bk, ts);

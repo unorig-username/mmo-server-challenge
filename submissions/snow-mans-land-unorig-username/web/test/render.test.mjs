@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextLabel, placeLabel, fold, draw, nearBox, popAlpha, plateText, CELL, CAP, NAME_GAP, HOLD_MS, OUT_MS } from '../js/render.js';
+import { nextLabel, placeLabel, clearSpot, fold, draw, nearBox, popAlpha, plateText, CELL, CAP, NAME_GAP, HOLD_MS, OUT_MS } from '../js/render.js';
 import { ROLE, namedIds } from '../js/roles.js';
 import { propsIn } from '../js/pixel/scenery.js';
 import { stubContext } from './canvas-stub.mjs';
@@ -379,7 +379,7 @@ test("draw: a marked player's name sits over its marker, not on it", () => {
 test('draw: at the top, the lift-off label goes into the gap between the panels before it moves down', () => {
   const avoid = [{ x: 60, y: 60, w: 120, h: 60 }, { x: 380, y: 50, w: 94, h: 50 }]; // a team panel to x 120, a badge from x 333
   const { at } = lift(0, 0, { avoid }), wd = measure('Santa lifts off 0:42', 1);
-  assert.ok(at[1] < 40 && at[0] >= 120 && at[0] + wd <= 333, `in the gap at the top: ${at}`);
+  assert.ok(at[1] < 40 && at[0] >= 123 && at[0] + wd <= 330, `in the gap at the top, 3 px clear of each panel: ${at}`);
   const { at: low } = lift(0, 0, { avoid: [{ x: 100, y: 60, w: 200, h: 60 }, { x: 330, y: 50, w: 200, h: 50 }] }); // no gap wide enough: the bottom
   const { at: under } = lift(0, 0, { avoid: [...avoid, { x: 213, y: 12, w: 427, h: 12 }] }); // a top margin 12 px deep
   assert.ok(under[1] >= 12 && under[1] < 40 && under[0] >= 120, `in the gap, under the margin: ${under}`);
@@ -446,4 +446,25 @@ test('draw: in the pixel buffer the goal arrow is scaled with h, and an upward o
     assert.ok(t.w <= 2 * 16 * 1.76 * (267 / 1080) + 0.01, `the triangle box ${t.w} px`);
     assert.ok(dy < 0 ? l.y <= you.y - you.h : l.y - l.h >= 133.5, `(${dx}, ${dy}): label ${JSON.stringify(l)}, you ${JSON.stringify(you)}`);
   }
+});
+
+test('clearSpot: the nearest spot clear of the panels by gap, inside bounds, or null', () => {
+  const W = 2560, H = 1600, B = [24, 24, W - 24, H - 24];
+  const team = [24, 24, 880, 315], badge = [1916, 24, 620, 220], board = [1916, 254, 620, 375], panels = [team, badge, board];
+  const apart = (a, b, gap) => a[0] + a[2] + gap <= b[0] || b[0] + b[2] + gap <= a[0] || a[1] + a[3] + gap <= b[1] || b[1] + b[3] + gap <= a[1];
+  assert.deepEqual(clearSpot(panels, B, 400, 60, 1080, 700, 10), [1080, 700], 'already clear: stays put');
+  // the director plate in the 1280x800 DPR 2 shot: its row crosses the round board
+  assert.equal(clearSpot(panels, [24, 24, W - 24, 580], 1900, 75, 330, 505, 10, true), null, 'too wide for the row: wrap it');
+  assert.deepEqual(clearSpot(panels, [24, 24, W - 24, 580], 1000, 120, 780, 460, 10, true), [780, 460], 'two lines: fits where it is');
+  assert.deepEqual(clearSpot(panels, [24, 24, W - 24, 580], 1000, 120, 1200, 460, 10, true), [906, 460], 'slid left, 10 px off the board');
+  // the lift-off label centred between the team panel and the badge, abutting the team panel: nudged right by the gap
+  assert.deepEqual(clearSpot([[0, 0, 169, 63], [304, 0, 123, 40]], [0, 0, 427, 267], 108, 15, 169, 20, 3, true), [172, 20]);
+  // the top banner at 0.16h over both top panels: below the team panel, left of the round board
+  const [bx, by] = clearSpot(panels, [24, 24, W - 24, 500], 1700, 140, 430, 190, 10);
+  assert.ok(panels.every((p) => apart([bx, by, 1700, 140], p, 10)) && by + 140 <= 500, `banner at ${bx}, ${by}`);
+  assert.deepEqual([bx, by], [206, 349], 'flush under the team panel, flush left of the board');
+  // a small window: a piece wider than the bounds, or with no clear spot, gets null; a fitting one is clamped in
+  assert.equal(clearSpot([], [13, 13, 1011, 627], 1100, 40, 0, 0), null);
+  assert.equal(clearSpot([[13, 13, 998, 614]], [13, 13, 1011, 627], 100, 40, 400, 300, 2), null);
+  assert.deepEqual(clearSpot([], [13, 13, 1011, 627], 300, 40, 900, -50), [711, 13]);
 });
