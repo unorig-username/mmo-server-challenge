@@ -941,6 +941,9 @@ test('Hud.draw: an inset (the TV frame) moves every corner panel in by that much
   assert.deepEqual([X0 - x0, Y0 - y0, x1 - X1, y1 - Y1], [44, 44, 44, 44]);
 });
 
+const apart = (a, b) => a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1];
+// The director plate's first line as drawn (it may be wrapped): the longest drawn text its text starts with.
+const plateLine = (g, h) => { const t = promptKey(h.line.text).text; return g.rec.texts.filter((x) => x && t.startsWith(x)).sort((a, b) => b.length - a.length)[0]; };
 // The INK rect (a panel's edge) that holds a text's top-left corner, smallest first: [x, y, w, h].
 const panelOf = (g, t) => {
   const [x, y] = g.rec.at[g.rec.texts.indexOf(t)];
@@ -954,7 +957,7 @@ test('Hud.draw: a slot panel at 0.30h rises clear of the director line, and goes
     h.put('callout', { pri: 9, end: 1e9, lines: ['Santa lands on this rooftop again in 0:44: 87 s walk', ''] });
     const v = { w: 1280 * (vh / 800), h: vh, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 600, y0: youY, x1: 680, y1: youY + 40 } };
     h.draw(g, v, { tick: 1500, time: 0, paint: null, self: { x: 640, y: youY + 60, team: 0 }, next: null });
-    return [panelOf(g, 'Santa lands on this rooftop again in 0:44: 87 s walk'), panelOf(g, h.line.text)];
+    return [panelOf(g, 'Santa lands on this rooftop again in 0:44: 87 s walk'), panelOf(g, plateLine(g, h))];
   };
   for (const [vh, youY] of [[800, 330], [1600, 640], [800, 200]]) {
     const [c, d] = plate(vh, youY);
@@ -1022,8 +1025,45 @@ test('Hud.draw: at 2560x1600 the role banner keeps clear of the director line, t
   const v = { w: 2560, h: 1600, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 1240, y0: 560, x1: 1320, y1: 600 } };
   h.draw(g, v, { tick: 1520, time: 0, paint: null, self: { x: 1280, y: 660, team: 0, role: ROLE.QUEEN }, next: null });
   const [tx, ty] = g.rec.at[g.rec.texts.indexOf("YOU'RE A QUEEN!")]; // its panel is edged in your team colour
-  const role = g.rec.rects.find((r) => r[4] === TEAMS[0].color && r[0] <= tx && tx < r[0] + r[2] && r[1] <= ty && ty < r[1] + r[3]), plate = panelOf(g, promptKey(h.line.text).text);
-  const apart = (a, b) => a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1];
+  const role = g.rec.rects.find((r) => r[4] === TEAMS[0].color && r[0] <= tx && tx < r[0] + r[2] && r[1] <= ty && ty < r[1] + r[3]), plate = panelOf(g, plateLine(g, h));
   assert.ok(apart(role, plate), `banner ${role}, director ${plate}`);
   for (const b of h.boxes) assert.ok(apart(role, b), `banner ${role}, panel ${b}`);
+  for (const b of h.boxes) assert.ok(apart(plate, b), `director ${plate}, panel ${b}`);
+});
+
+test('Hud.draw: at every window size and DPR the director plate, the truce banner and the announcer clear every panel and each other', () => {
+  const text = (g, t) => { const i = g.rec.texts.indexOf(t), [x, y, sc] = g.rec.at[i]; return [x - sc, y - sc, measure(t, sc) + 2 * sc, 9 * sc]; }; // with its outline
+  for (const [cw, ch] of [[1280, 800], [1024, 640], [1920, 1080]]) for (const dpr of [1, 2]) {
+    const W = cw * dpr, H = ch * dpr, h = new Hud(names), g = pixelStub();
+    h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+    h.board = Array.from({ length: 5 }, (_, i) => ({ name: `player${i}`, team: i & 3, points: 100 - i })); h.boardRound = 0; h.n = 1; // last round's board, under its header
+    h.think(me({ x: 2999, volunteer: true })); // the warm-up line: Hold Space as you walk, in its long form
+    h.put('banner', { pri: 3, end: 1e9, lines: ['Team Candy Cane win by Stuffed Stocking!', 'Sealed by Kai · Fresh Snowfall in 0:09'], color: TEAMS[0].color });
+    h.pa.cur = { kind: 'match', lines: ['MATCH POINT!', 'The Evergreens are one sleigh load from winning: out-paint them in Santa\'s ring before lift-off'], color: TEAMS[1].color, at: 1500, k: 0, w: 0, up: false };
+    const v = { w: W, h: H, k: dpr, sx: (x) => x, sy: (y) => y, you: { x0: W / 2 - 20 * dpr, y0: H * 0.37, x1: W / 2 + 20 * dpr, y1: H * 0.44 } };
+    h.draw(g, v, { tick: 1510, time: 0, paint: null, self: { x: W / 2, y: H / 2, team: 0, name: 'Gus' }, next: null });
+    const at = `${cw}x${ch} at DPR ${dpr}`, plate = panelOf(g, plateLine(g, h));
+    const pieces = [['director', plate], ['banner', text(g, 'Team Candy Cane win by Stuffed Stocking!')], ['announcer', text(g, 'MATCH POINT!')]];
+    assert.ok(plate[1] + plate[3] <= H * 0.37, `${at}: the plate ${plate} stays over your tag`);
+    for (const [name, r] of pieces) {
+      assert.ok(r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= W && r[1] + r[3] <= H, `${at}: ${name} ${r} on screen`);
+      for (const b of [...h.boxes, [W / 2 - 20 * dpr, H * 0.37, 40 * dpr, H * 0.13]]) assert.ok(apart(r, b), `${at}: ${name} ${r}, panel or you ${b}`);
+    }
+    for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) assert.ok(apart(pieces[i][1], pieces[j][1]), `${at}: ${pieces[i][0]} ${pieces[i][1]}, ${pieces[j][0]} ${pieces[j][1]}`);
+  }
+});
+
+test('Hud.draw: the director plate stays on one line where it fits, and wraps where a panel is in its row', () => {
+  const lines = (W, H, youY) => {
+    const h = new Hud(names), g = pixelStub();
+    h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+    h.board = Array.from({ length: 5 }, (_, i) => ({ name: `player${i}`, team: i & 3, points: 100 - i })); h.boardRound = 1; h.n = 1;
+    h.think(me({ x: 2999, volunteer: true }));
+    h.draw(g, { w: W, h: H, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: W / 2 - 40, y0: youY, x1: W / 2 + 40, y1: youY + 40 } }, { tick: 1510, time: 0, paint: null, self: { x: W / 2, y: youY + 60, team: 0 }, next: null });
+    const t = promptKey(h.line.text).text;
+    return g.rec.texts.filter((x) => x.length > 3 && t.includes(x)); // the plate's lines
+  };
+  assert.equal(lines(3840, 1080, 700).length, 1, 'a wide screen: one line');
+  const wrapped = lines(2560, 1600, 592); // the 1280x800 DPR 2 shot: the round board reaches past the plate's row
+  assert.ok(wrapped.length >= 2, `wrapped: ${wrapped}`);
 });

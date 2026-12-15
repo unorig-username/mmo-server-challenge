@@ -9,8 +9,8 @@ import { TEAMS } from './ui.js';
 import { TIER_NAMES } from './throws.js';
 import { ROLE, beats, roleName, sameRoof, refillIn, PASS_REFILL_AT } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
-import { popAlpha, ringPct, HOLD_MS, OUT_MS } from './render.js';
-import { drawText, measure } from './pixel/font.js';
+import { popAlpha, ringPct, clearSpot, HOLD_MS, OUT_MS } from './render.js';
+import { drawText, measure, wrap } from './pixel/font.js';
 import { sprite, spriteSize } from './pixel/sprites.js';
 import { teamRamp } from './pixel/palette.js';
 import { pixelScale } from './pixel/screen.js';
@@ -517,9 +517,11 @@ export class Hud {
     const CH = 41 * q, cy = v.h - m - CH;
     this.ticker = this.ticker.filter((e) => o.time - e.at < 9000);
     const tickTop = cy - this.ticker.length * 10 * q; // the ticker's top line
+    let tw = 0;
     this.ticker.forEach((e, i) => { // light team text on a thin ink plate, so it reads on pale snow and on paint
-      const y = cy - (this.ticker.length - i) * 10 * q;
-      R(INK, m - q, y - q, measure(e.text, q) + 2 * q, 9 * q);
+      const y = cy - (this.ticker.length - i) * 10 * q, ew = measure(e.text, q) + 2 * q;
+      tw = Math.max(tw, ew);
+      R(INK, m - q, y - q, ew, 9 * q);
       T(e.text, m, y, { color: teamRamp(e.team).light });
     });
     // the role card, bottom left: your portrait (frozen or melted while out), "YOU'RE AN ELF", and who you beat and run from
@@ -540,19 +542,36 @@ export class Hud {
       icon(prey(r), C(33), Cy(22)); T(h1, C(45), Cy(22), { color: OK });
       icon(foe(r), C(33), Cy(31)); T(h2, C(45), Cy(31), { color: DANGER });
     }
-    // the director line as a prompt plate docked over your YOU tag, its key (C or SPACE) as a keycap; pop-ups above it
-    // on ink plates, newest lowest, rising a little: 1.2 s at full opacity, then a 0.4-s fade
+    // minimap: the paint canvas, enlarged for the territory reveal in the Snow Day truce, where the map is the result (not
+    // after an instant win, whose win byte is set, nor in the warm-up, which has no winner, nor in your first 10 s)
+    const big = c.truce && !s?.win && this.n !== 0 && tick - this.joinTick >= REVEAL;
+    const ms = big ? Math.min(v.w, v.h) * 0.6 : 150 * u, mx = big ? (v.w - ms) / 2 : v.w - m - ms, my = big ? (v.h - ms) / 2 : v.h - m - ms;
+    if (!big) boxes.push([mx - q, my - q, ms + 2 * q, ms + 2 * q]);
+    this.boxes = boxes;
+    // the layout step: the movable pieces below (director plate, slot panel, banners) keep 2 HUD pixels clear of every
+    // fixed panel, the ticker and each other, shrinking or wrapping before they would overlap
+    const lay = tw ? [...boxes, [m - q, tickTop - q, tw, cy - tickTop]] : [...boxes], G = 2 * q, top0 = me ? (v.you ? v.you.y0 : v.sy(me.y) - 30 * v.k) : v.h / 2;
+    if (me) { const x0 = v.you ? v.you.x0 : v.sx(me.x) - 12 * v.k, x1 = v.you ? v.you.x1 : v.sx(me.x) + 12 * v.k; lay.push([x0, top0, x1 - x0, v.sy(me.y) + 4 * q - top0]); } // you: your tag down to your feet
+    // the director line as a prompt plate docked over your YOU tag, its key (C or SPACE) as a keycap: on one line if it
+    // fits beside the panels at that height, else wrapped to 2 or 3; pop-ups above it on ink plates, newest lowest,
+    // rising a little: 1.2 s at full opacity, then a 0.4-s fade
     let popY = 0, plateTop = Infinity;
     if (me) {
-      const top0 = v.you ? v.you.y0 : v.sy(me.y) - 30 * v.k, ax = v.sx(me.x);
+      const ax = v.sx(me.x);
       popY = top0 - 4 * q;
       if (this.line) {
-        const pk = promptKey(this.line.text), kw = pk.key ? keyW(pk.key) + 3 * q : 0, w = kw + measure(pk.text, q) + 6 * q, h = 15 * q;
-        const bx = Math.max(m, Math.min(v.w - m - w, ax - w / 2)), by = top0 - h - 4 * q;
-        panel(bx, by, w, h);
-        R(INK, ax - q, by + h, 3 * q, q); R(INK, ax, by + h + q, q, q); // the plate's pointer
+        const pk = promptKey(this.line.text), kw = pk.key ? keyW(pk.key) + 3 * q : 0, one = measure(pk.text);
+        let lines, w, h, at = null;
+        for (let n = 1; n <= 3 && !at; n++) {
+          lines = n === 1 ? [pk.text] : wrap(pk.text, Math.ceil(one / n));
+          w = kw + Math.max(...lines.map((l) => measure(l, q))) + 6 * q; h = 15 * q + (lines.length - 1) * 9 * q;
+          at = clearSpot(lay, [m, m, v.w - m, top0 - 4 * q], w, h, ax - w / 2, top0 - h - 4 * q, G, true);
+        }
+        const [bx, by] = at || [Math.max(m, Math.min(v.w - m - w, ax - w / 2)), top0 - h - 4 * q], px = Math.max(bx + 2 * q, Math.min(bx + w - 3 * q, ax));
+        panel(bx, by, w, h); lay.push([bx, by, w, h]);
+        R(INK, px - q, by + h, 3 * q, q); R(INK, px, by + h + q, q, q); // the plate's pointer
         if (pk.key) keycap(pk.key, bx + 3 * q, by + 2 * q);
-        T(pk.text, bx + 3 * q + kw, by + 4 * q);
+        lines.forEach((l, i) => T(l, bx + 3 * q + kw, by + (4 + 9 * i) * q));
         popY = by - 4 * q; plateTop = by;
       }
     }
@@ -567,13 +586,7 @@ export class Hud {
       });
       g.globalAlpha = 1;
     }
-    // minimap: the paint canvas, enlarged for the territory reveal in the Snow Day truce, where the map is the result (not
-    // after an instant win, whose win byte is set, nor in the warm-up, which has no winner, nor in your first 10 s)
-    const big = c.truce && !s?.win && this.n !== 0 && tick - this.joinTick >= REVEAL;
-    const ms = big ? Math.min(v.w, v.h) * 0.6 : 150 * u, mx = big ? (v.w - ms) / 2 : v.w - m - ms, my = big ? (v.h - ms) / 2 : v.h - m - ms;
-    R(INK, mx - q, my - q, ms + 2 * q, ms + 2 * q); R('#eef4f8', mx, my, ms, ms);
-    if (!big) boxes.push([mx - q, my - q, ms + 2 * q, ms + 2 * q]);
-    this.boxes = boxes;
+    R(INK, mx - q, my - q, ms + 2 * q, ms + 2 * q); R('#eef4f8', mx, my, ms, ms); // the minimap
     g.drawImage(o.paint, mx, my, ms, ms);
     g.strokeStyle = '#7f95a5'; g.lineWidth = 1; // the nine rooftops, outlined over the paint
     for (const r of ROOFTOPS) g.strokeRect(mx + (r.x / 10000) * ms, my + (r.y / 10000) * ms, Math.max(3 * u, (r.w / 10000) * ms), Math.max(3 * u, (r.w / 10000) * ms));
@@ -595,34 +608,52 @@ export class Hud {
     const top = slotTop(this.slot, tick), cx = v.w / 2;
     // a panel's top: at 0.30h; raised clear of the director line while that stays under the team panel, else under you, over the ticker
     const dock = (ph) => { const y = v.h * 0.3 - ph / 2, up = plateTop - ph - 2 * q; return y <= up ? y : up >= m + 64 * q ? up : Math.min(v.h * 0.64, tickTop - ph - 2 * q); };
-    if (top?.kind === 'banner') { // white outlines, as the announcer's, so amber reads on pale snow
-      const [hi, sub] = top.lines, sc = fit(hi, 3 * q, v.w * 0.94), y = v.h * 0.16;
-      T(hi, cx, y - 7 * sc, { scale: sc, color: top.color, outline: '#fff', align: 'center' });
-      if (sub) T(sub, cx, y + 4 * q, { scale: fit(sub, q, v.w * 0.94), color: INK, outline: '#fff', align: 'center' });
-    } else if (top?.kind === 'role') { // "YOU'RE A YETI!" over its beats line, on a panel edged in your team colour, docked
+    // A big line over a small one in white-outlined text (so amber reads on pale snow), its big line's foot wanted at y0
+    // on the centre line: the biggest scale (3 HUD pixels down to 1) whose block has a clear spot inside bounds B, the
+    // small line on one line, else wrapped to the big one's width; with none, the smallest anywhere clear on screen.
+    // grow: drawn that much bigger than laid out (the announcer's pop).
+    const above = Math.min(plateTop, top0) - G, full = [m, m, v.w - m, v.h - m];
+    const shout = (hi, sub, color, y0, B, grow = 0) => {
+      const s2 = fit(sub, q, v.w * 0.94);
+      let L, sc, w, h, at = null;
+      for (sc = fit(hi, 3 * q, v.w * 0.94); ; sc--) {
+        const hw = measure(hi, sc);
+        for (let k = 0; k < 2 && !at; k++) {
+          L = k ? wrap(sub, Math.max(1, Math.floor(hw / s2))) : [sub];
+          w = Math.max(hw, ...L.map((l) => measure(l, s2))) + 2 * sc; h = 8 * sc + 4 * q + L.length * 9 * s2 - s2;
+          at = clearSpot(lay, B, w, h, cx - w / 2, y0 - 8 * sc, G);
+        }
+        if (at || sc <= q) break;
+      }
+      const [bx, by] = at || clearSpot(lay, full, w, h, cx - w / 2, y0 - 8 * sc, G) || [cx - w / 2, y0 - 8 * sc], mx = bx + w / 2;
+      lay.push([bx, by, w, h]);
+      T(hi, mx, by + sc - grow * 3.5, { scale: sc + grow, color, outline: '#fff', align: 'center' });
+      L.forEach((l, i) => T(l, mx, by + 8 * sc + 4 * q + 9 * s2 * i, { scale: s2, color: INK, outline: '#fff', align: 'center' }));
+    };
+    if (top?.kind === 'banner') shout(top.lines[0], top.lines[1], top.color, v.h * 0.16, [m, m, v.w - m, above]);
+    else if (top?.kind === 'role') { // "YOU'RE A YETI!" over its beats line, on a panel edged in your team colour, docked
       // as the other slot panels (clear of the director line), and narrow enough to sit between the team panel and the badge
       const gap = 2 * Math.min(cx - (m + PW * q), rx - cx) - 4 * q, [hi, sub] = top.lines, sc = fit(hi, 2 * q, Math.min(v.w * 0.9, gap) - 12 * q);
       const w = Math.max(measure(hi, sc), measure(sub, q)) + 12 * q, h = 7 * sc + 21 * q, py = dock(h);
-      panel(cx - w / 2, py, w, h, top.chip);
+      panel(cx - w / 2, py, w, h, top.chip); lay.push([cx - w / 2, py, w, h]);
       T(hi, cx, py + 5 * q, { scale: sc, color: GOLD, shadow: INK, align: 'center' });
       T(sub, cx, py + 9 * q + 7 * sc, { color: OK, align: 'center' });
     } else if (top) { // a panel at 0.30h: line 1 big after your team's chip (and the crown offer's C key after it), line 2 small
       const [l1, l2] = top.lines, chip = top.chip ? 11 * q : 0, kw = top.keyC ? keyW('C') + 3 * q : 0, sc = fit(l1, 2 * q, v.w * 0.9 - chip - kw), s2 = l2 ? fit(l2, q, v.w * 0.9) : q;
       const w1 = chip + measure(l1, sc) + kw, pw = Math.max(w1, l2 ? measure(l2, s2) : 0) + 12 * q, ph = 10 * q + Math.max(7 * sc, 11 * q) + (l2 ? 5 * q + 7 * s2 : 0), py = dock(ph), x1 = cx - w1 / 2;
-      panel(cx - pw / 2, py, pw, ph);
+      panel(cx - pw / 2, py, pw, ph); lay.push([cx - pw / 2, py, pw, ph]);
       if (top.chip) { R(INK, x1, py + 5 * q, 8 * q, 8 * q); R(top.chip, x1 + q, py + 6 * q, 6 * q, 6 * q); }
       T(l1, x1 + chip, py + 5 * q, { scale: sc });
       if (top.keyC) keycap('C', x1 + w1 - kw + 3 * q, py + 4 * q);
       if (l2) T(l2, cx, py + 10 * q + Math.max(7 * sc, 11 * q), { scale: s2, color: SNOW_SH, align: 'center' });
     }
-    // the announcer's banner for 2.5 s, a size bigger as it pops in, fading out: high (clear of the card at 0.30h), or low
-    // when the goal arrow points up; none in the truce, whose banner is the win's
+    // the announcer's banner for 2.5 s, a size bigger as it pops in, fading out: high, above you and clear of the slot
+    // panel, or low (under your feet, over the ticker) when the goal arrow points up; none in the truce, whose banner is the win's
     const a = this.pa.cur, f = a && !c.truce ? (tick - a.at) / SHOW : 1;
     if (f >= 0 && f < 1) {
-      const y = a.up ? Math.min(v.h * 0.72, tickTop - 13 * q) : v.h * 0.16, sc = fit(a.lines[0], 3 * q, v.w * 0.94) + (f < 0.08 ? q : 0); // low: over the ticker
+      const low = [m, (me ? v.sy(me.y) + 4 * q : v.h / 2) + G, v.w - m, v.h - m];
       g.globalAlpha = Math.min(1, (1 - f) * 5); // the last 0.5 s fades
-      T(a.lines[0], cx, y - 7 * sc, { scale: sc, color: a.color, outline: '#fff', align: 'center' });
-      T(a.lines[1], cx, y + 4 * q, { scale: fit(a.lines[1], q, v.w * 0.94), color: INK, outline: '#fff', align: 'center' });
+      shout(a.lines[0], a.lines[1], a.color, a.up ? Math.min(v.h * 0.72, tickTop - 13 * q) : v.h * 0.16, a.up ? low : [m, m, v.w - m, above], f < 0.08 ? q : 0);
       g.globalAlpha = 1;
     }
   }
