@@ -151,11 +151,14 @@ export function titleScreen(root, mem = {}) {
   });
 }
 
-let toastTimer = 0;
+// The toast: hud.js draws toastText() in pixel text on a HUD plate; #toast (index.html) is its visually hidden
+// aria-live copy for screen readers.
+let toastTimer = 0, toastMsg = '';
+export const toastText = () => toastMsg;
 export function toast(text, ms = 3500) {
-  const el = document.getElementById('toast');
-  el.textContent = text;
-  el.hidden = false;
+  const el = globalThis.document?.getElementById('toast');
+  toastMsg = text;
+  if (el) el.textContent = text;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+  toastTimer = setTimeout(() => { toastMsg = ''; if (el) el.textContent = ''; }, ms);
 }

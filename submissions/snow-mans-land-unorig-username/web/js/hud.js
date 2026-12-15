@@ -5,7 +5,7 @@
 // The pure parts are exported for tests.
 // Rounds (game/rounds.rs): each starts where the last ended and runs at most 6,000 ticks; the first win ends it 200
 // ticks later. The HUD learns the round's start and wipe tick from GAME_HELLO, then from each WIN.
-import { TEAMS } from './ui.js';
+import { TEAMS, toastText } from './ui.js';
 import { TIER_NAMES } from './throws.js';
 import { ROLE, beats, roleName, sameRoof, refillIn, PASS_REFILL_AT } from './roles.js';
 import { ROOFTOPS } from './forecast.js';
@@ -655,6 +655,16 @@ export class Hud {
       g.globalAlpha = Math.min(1, (1 - f) * 5); // the last 0.5 s fades
       shout(a.lines[0], a.lines[1], a.color, a.up ? Math.min(v.h * 0.72, tickTop - 13 * q) : v.h * 0.16, a.up ? low : [m, m, v.w - m, above], f < 0.08 ? q : 0);
       g.globalAlpha = 1;
+    }
+    // the toast (ui.js), last: white pixel text on a HUD plate at 0.86h, centred, wrapped to 90% of the width, moved
+    // clear of everything laid out above
+    const msg = toastText();
+    if (msg) {
+      const L = measure(msg, q) > v.w * 0.9 ? wrap(msg, Math.floor((v.w * 0.9) / q)) : [msg];
+      const w = Math.max(...L.map((l) => measure(l, q))) + 8 * q, h = 6 * q + L.length * 9 * q - 2 * q;
+      const [bx, by] = clearSpot(lay, full, w, h, cx - w / 2, v.h * 0.86 - h, G) || [cx - w / 2, v.h * 0.86 - h];
+      panel(bx, by, w, h); lay.push([bx, by, w, h]);
+      L.forEach((l, i) => T(l, bx + w / 2, by + (3 + 9 * i) * q, { align: 'center' }));
     }
   }
 }

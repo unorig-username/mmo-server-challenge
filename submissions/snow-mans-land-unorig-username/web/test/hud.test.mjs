@@ -4,7 +4,7 @@ import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue
   goalFor, director, rushText, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone, Announcer, scoreBeats,
   beatsLine, promptKey, boardRows } from '../js/hud.js';
 import { decodeFlags, ROLE } from '../js/roles.js';
-import { TEAMS } from '../js/ui.js';
+import { TEAMS, toast } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
 import { teamRamp } from '../js/pixel/palette.js';
 import { measure } from '../js/pixel/font.js';
@@ -1066,4 +1066,27 @@ test('Hud.draw: the director plate stays on one line where it fits, and wraps wh
   assert.equal(lines(3840, 1080, 700).length, 1, 'a wide screen: one line');
   const wrapped = lines(2560, 1600, 592); // the 1280x800 DPR 2 shot: the round board reaches past the plate's row
   assert.ok(wrapped.length >= 2, `wrapped: ${wrapped}`);
+});
+
+test('Hud.draw: the toast in pixel text on a HUD plate, low centre, clear of the panels and the director plate; gone when it expires', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = new Hud(names), g = pixelStub(), msg = "You're a snowman. Move to thaw.";
+  h.think(me({ x: 4000, role: ROLE.YETI }));
+  const v = { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 610, y0: 380, x1: 670, y1: 420 } };
+  const draw = (gg) => h.draw(gg, v, { tick: 1500, time: 0, paint: null, self: { x: 640, y: 440, team: 1, role: ROLE.YETI }, next: null });
+  toast(msg);
+  draw(g);
+  const at = g.rec.at[g.rec.texts.indexOf(msg)];
+  assert.ok(at, 'drawn as pixel text');
+  const plate = g.rec.rects.find(([x, y, w, hh, col]) => col === '#1d2244' && x < at[0] && y < at[1] && x + w > at[0] + 100 && y + hh > at[1]);
+  assert.ok(plate, 'on a navy HUD plate');
+  assert.ok(plate[1] > 400 && Math.abs(plate[0] + plate[2] / 2 - 640) < 4, 'low centre');
+  const pr = g.rec.at[g.rec.texts.indexOf(h.line.text)];
+  const hit = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+  for (const b of h.boxes) assert.ok(!hit(plate, b), `clear of the panel at ${b}`);
+  assert.ok(pr[1] < plate[1], 'below the director plate');
+  t.mock.timers.tick(3500);
+  const g2 = pixelStub();
+  draw(g2);
+  assert.ok(!g2.rec.texts.includes(msg), 'gone after it expires');
 });

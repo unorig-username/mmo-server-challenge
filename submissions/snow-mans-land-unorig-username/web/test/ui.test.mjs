@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { titleScreen, TEAMS, blockLines } from '../js/ui.js';
+import { titleScreen, TEAMS, blockLines, toast, toastText } from '../js/ui.js';
 
 // Just enough DOM for titleScreen. Hiding the title never moves focus here, as in Firefox (bug 570835): only blur() does.
 function dom() {
@@ -68,4 +68,23 @@ test('blockLines: each win name is a head, and paragraphs get a gap so a wrapped
   assert.deepEqual(lines.map((l) => l.head), [null, 'SNOWDOWN:', null, null, 'SNOW DAY:', null]);
   assert.deepEqual(lines.map((l) => l.y), [0, 14, 24, 34, 48, 58], 'a wrapped line 10 px down, a new paragraph 14');
   assert.deepEqual(blockLines([['WASD or arrows: move.']], 250).map((l) => l.head), [null], 'no heads unless asked');
+});
+
+test('toast: sets the message for the HUD and the screen-reader node, and both clear when it expires', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const live = { textContent: '' };
+  globalThis.document = { getElementById: (id) => (id === 'toast' ? live : null) };
+  toast('Sound off (M)', 1500);
+  assert.equal(toastText(), 'Sound off (M)');
+  assert.equal(live.textContent, 'Sound off (M)', 'the aria-live node says it too');
+  toast('Reconnected.');
+  t.mock.timers.tick(1500);
+  assert.equal(toastText(), 'Reconnected.', 'a newer toast restarts the timer');
+  t.mock.timers.tick(2000);
+  assert.equal(toastText(), '');
+  assert.equal(live.textContent, '');
+  delete globalThis.document;
+  toast('No DOM', 10); // no document (tests, workers): no throw
+  assert.equal(toastText(), 'No DOM');
+  t.mock.timers.tick(10);
 });
