@@ -26,6 +26,8 @@ pub struct Bench {
     members: Membership,
     scratch: Vec<SendScratch>,
     stats: Stats,
+    /// The last tick sent; a tick after a gap starts every viewer seeing nobody, as `Grid`'s epoch does.
+    last: Option<u32>,
     _sink: UdpSocket,
 }
 
@@ -64,7 +66,7 @@ impl Bench {
         }
         let (mut members, scratch) = (Membership::new(workers * SLOTS_PER_WORKER), (0..workers).map(|_| SendScratch::default()).collect());
         small_pages(&mut members, workers);
-        Ok(Bench { g, sess, nets, members, scratch, stats, _sink: sink })
+        Ok(Bench { g, sess, nets, members, scratch, stats, last: None, _sink: sink })
     }
 
     pub fn players(&mut self) -> &mut Players {
@@ -74,6 +76,10 @@ impl Bench {
     /// The grid from the current positions, then each worker's send phase in turn, after its clients ack
     /// everything sent so far.
     pub fn tick(&mut self, tick: u32) -> Vec<WorkerTick> {
+        if self.last.is_some_and(|l| l.wrapping_add(1) != tick) {
+            self.members = Membership::new(self.g.players.alive.len());
+        }
+        self.last = Some(tick);
         self.g.grid.build(&self.g.players, tick);
         let wpr = self.members.words_per_row();
         let mut out = Vec::new();
@@ -296,7 +302,9 @@ pub(crate) mod tests {
     /// count, byte count and FNV-1a hash captured from the build that copied each record three times
     /// (cda107e), then recaptured when view began leaving at 150 instead of 155 (more LEAVE and INFO
     /// for the walkers), and again when every join bundle gained a RESUME_TOKEN (the only change: with
-    /// it switched off the merged build matches the old hash; the random token bytes are zeroed). The scene has joins, near and phased far records, multi-segment clients, leaves
+    /// it switched off the merged build matches the old hash; the random token bytes are zeroed), and again when
+    /// a tick after a gap (11 to 1200, 1201 to 1300) began restarting every view from nobody, as the
+    /// stateless view's epoch does (every player gets INFO again, and nobody a LEAVE). The scene has joins, near and phased far records, multi-segment clients, leaves
     /// and re-entries, extension pushes (a MINIMAP on tick 1300) and a hotspot tick.
     #[test]
     fn fixed_scene_bytes_unchanged() {
@@ -324,7 +332,7 @@ pub(crate) mod tests {
             }
         }
         assert!(multi > 0, "some clients need more than one segment");
-        assert_eq!((msgs, bytes, h), (4500, 9_491_688, 0xf8fe_ad59_1a31_3bf2));
+        assert_eq!((msgs, bytes, h), (4500, 10_895_746, 0x56b2_23d7_46ed_d6ef));
         assert_eq!(counted, (dgrams, bytes as u64), "tx_pkts and tx_bytes count every queued datagram and byte");
     }
 }
