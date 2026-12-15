@@ -477,7 +477,7 @@ export class Hud {
     // the ticker, bottom left over the role card, its plate 4 HUD pixels over the card
     const CH = 41 * q, cy = v.h - m - CH;
     this.ticker = this.ticker.filter((e) => o.time - e.at < 9000);
-    const tickTop = cy - 4 * q - this.ticker.length * 10 * q, tw = Math.max(0, ...this.ticker.map((e) => measure(e.text, q) + 2 * q));
+    const tickTop = cy - 4 * q - this.ticker.length * 11 * q, tw = Math.max(0, ...this.ticker.map((e) => measure(e.text, q) + 2 * q));
     Object.assign(L, { CH, cy, tickTop });
     if (me) { // the role card, as wide as its words
       const r = me.role ?? ROLE.ELF, [h1, h2] = beatsLine(r).split(' · '), wx = 37 + measure(youAre(r));
@@ -487,10 +487,11 @@ export class Hud {
     // minimap: the paint canvas, enlarged for the territory reveal in the Snow Day truce, where the map is the result (not
     // after an instant win, whose win byte is set, nor in the warm-up, which has no winner, nor in your first 10 s)
     const big = c.truce && !s?.win && this.n !== 0 && tick - this.joinTick >= REVEAL;
-    L.ms = big ? Math.min(v.w, v.h) * 0.6 : 150 * u; L.mx = big ? (v.w - L.ms) / 2 : v.w - m - L.ms; L.my = big ? (v.h - L.ms) / 2 : v.h - m - L.ms;
-    boxes.push([L.mx - q, L.my - q, L.ms + 2 * q, L.ms + 2 * q]); // the big truce map too: world labels and banners keep off it
+    L.ms = 150 * u; L.mx = v.w - m - L.ms; L.my = v.h - m - L.ms;
+    if (!big) boxes.push([L.mx - q, L.my - q, L.ms + 2 * q, L.ms + 2 * q]); // the big truce map is sized later, under the truce banner
     this.boxes = boxes;
-    const lay = tw ? [...boxes, [m, tickTop - q, tw, cy - 4 * q - tickTop]] : [...boxes], G = 4 * q, top0 = me ? (v.you ? v.you.y0 : v.sy(me.y) - 30 * v.k) : v.h / 2;
+    const lay = tw ? [...boxes, [m, tickTop, tw, cy - 6 * q - tickTop]] : [...boxes], G = 4 * q, top0 = me ? (v.you ? v.you.y0 : v.sy(me.y) - 30 * v.k) : v.h / 2;
+    const full = [m, m, v.w - m, v.h - m];
     let youAt = -1;
     if (me) { const x0 = v.you ? v.you.x0 : v.sx(me.x) - 12 * v.k, x1 = v.you ? v.you.x1 : v.sx(me.x) + 12 * v.k; youAt = lay.push([x0, top0, x1 - x0, (v.you?.y2 ?? v.sy(me.y) + 4 * q) - top0]) - 1; } // you: your tag down to your shadow ring
     const cx = v.w / 2;
@@ -508,25 +509,68 @@ export class Hud {
       } else at = clearSpot(lay, B, lw, lh, cx - lw / 2, m, 3 * q);
       if (at) { L.lift = [Math.round(at[0] / S) * S, Math.ceil(at[1] / S) * S, lw, lh]; lay.push(L.lift); } // whole buffer pixels
     }
+    // the top-centre slot, one item at a time: the truce banner (a win's celebration up to the wipe, naming who sealed it,
+    // or the frozen result in the Snow Day truce), else the role-change banner, the join callout, the first-orders card or
+    // the crown offer
+    const top = slotTop(this.slot, tick);
+    // A big line over a small one in white-outlined text on a snow plate (so amber reads on pale snow and on paint), its
+    // big line's foot wanted at y0 on the centre line: the biggest scale (3 HUD pixels down to 1) whose block has a clear
+    // spot inside bounds B, the small line on one line, else wrapped to the big one's width; with none, the smallest
+    // anywhere clear on screen. grow: drawn that much bigger than laid out (the announcer's pop).
+    const shout = (hi, sub, color, y0, B, grow = 0) => {
+      const s2 = fit(sub, q, v.w * 0.94 - 4 * q);
+      let ls, sc, w, h, at = null;
+      for (sc = fit(hi, 3 * q, v.w * 0.94 - 4 * q); ; sc--) {
+        const hw = measure(hi, sc);
+        for (let k = 0; k < 2 && !at; k++) {
+          ls = k ? wrap(sub, Math.max(1, Math.floor(hw / s2))) : [sub];
+          w = Math.max(hw, ...ls.map((l) => measure(l, s2))) + 2 * sc + 4 * q; h = 8 * sc + 4 * q + ls.length * 9 * s2 - s2 + 4 * q;
+          at = clearSpot(lay, B, w, h, cx - w / 2, y0 - 8 * sc - 2 * q, G);
+        }
+        if (at || sc <= q) break;
+      }
+      const [bx, by] = at || clearSpot(lay, full, w, h, cx - w / 2, y0 - 8 * sc, G)
+        || clearSpot(boxes, full, w, h, cx - w / 2, y0 - 8 * sc, G) || [cx - w / 2, y0 - 8 * sc]; // over a movable piece before a panel
+      lay.push([bx, by, w, h]);
+      return { kind: 'shout', hi, ls, color, sc, s2, bx, by, w, h, grow };
+    };
+    // the truce banner first, over you (or anywhere in the top half over the truce map, which covers you): it outranks
+    // the director plate, which lays out round it
+    L.slot = null;
+    if (top?.kind === 'banner') L.slot = shout(top.lines[0], top.lines[1], top.color, v.h * 0.16, [m, m, v.w - m, big ? v.h / 2 : top0 - G]);
+    if (big) { // the reveal: the biggest square up to 0.6 of the short side, as near the centre as it fits clear of the panels and the banner (not you: it covers you)
+      const others = lay.filter((_, i) => i !== youAt), min = Math.min(v.w, v.h);
+      let ms = Math.floor(min * 0.6), at = null;
+      for (; ms > min * 0.2 && !(at = clearSpot(others, full, ms + 2 * q, ms + 2 * q, (v.w - ms) / 2 - q, (v.h - ms) / 2 - q, G)); ms -= 2 * q);
+      at ||= [(v.w - ms) / 2 - q, (v.h - ms) / 2 - q];
+      Object.assign(L, { ms, mx: at[0] + q, my: at[1] + q });
+      const r = [at[0], at[1], ms + 2 * q, ms + 2 * q];
+      boxes.push(r); lay.push(r); // world labels, the plate and banners keep off it
+    }
     // the director line as a prompt plate docked over your YOU tag, its key (C or SPACE) as a keycap: on one line if it
-    // fits beside the panels at that height, else in 2 or 3 balanced lines
+    // is short and fits beside the panels at that height, else in 2 or 3 balanced lines; with no room over your tag, the
+    // nearest clear spot on screen (never onto a panel), its pointer only when it is over you
     L.popY = 0; L.plate = null; this.plate = null;
     let plateTop = Infinity;
     if (me) {
       const ax = v.sx(me.x);
       L.popY = top0 - 4 * q;
       if (this.line) {
-        const pk = promptKey(this.line.text), kw = pk.key ? keyW(pk.key, q) + 3 * q : 0;
+        const pk = promptKey(this.line.text), kw = pk.key ? keyW(pk.key, q) + 3 * q : 0, over = [m, m, v.w - m, top0 - 4 * q];
+        const one = kw + measure(pk.text, q) + 6 * q <= v.w / 2; // a long line on one row jumps across the screen as the text changes
         let lines, w, h, at = null;
-        for (let n = 1; n <= 3 && !at; n++) {
-          lines = n === 1 ? [pk.text] : wrapTo(pk.text, n);
-          w = kw + Math.max(...lines.map((l) => measure(l, q))) + 6 * q; h = 15 * q + (lines.length - 1) * 9 * q;
-          at = clearSpot(lay, [m, m, v.w - m, top0 - 4 * q], w, h, ax - w / 2, top0 - h - 4 * q, G, true);
+        for (const [B, slide] of [[over, true], [over, false], [full, false]]) {
+          for (let n = one ? 1 : 2; n <= 3 && !at; n++) {
+            lines = n === 1 ? [pk.text] : wrapTo(pk.text, n);
+            w = kw + Math.max(...lines.map((l) => measure(l, q))) + 6 * q; h = 15 * q + (lines.length - 1) * 9 * q;
+            at = clearSpot(lay, B, w, h, ax - w / 2, top0 - h - 4 * q, G, slide);
+          }
+          if (at) break;
         }
-        const [bx, by] = at || [Math.max(m, Math.min(v.w - m - w, ax - w / 2)), top0 - h - 4 * q], px = Math.max(bx + 2 * q, Math.min(bx + w - 3 * q, ax));
+        const [bx, by] = at || [Math.max(m, Math.min(v.w - m - w, ax - w / 2)), top0 - h - 4 * q], px = Math.max(bx + 2 * q, Math.min(bx + w - 3 * q, ax)), tip = by + h <= top0 - 4 * q;
         lay.push([bx, by, w, h]); this.plate = [bx, by, w, h + 2 * q];
-        L.plate = { pk, kw, lines, bx, by, w, h, px };
-        L.popY = by - 4 * q; plateTop = by;
+        L.plate = { pk, kw, lines, bx, by, w, h, px, tip };
+        if (tip) { L.popY = by - 4 * q; plateTop = by; }
       }
     }
     // pop-ups over the plate on ink plates, newest lowest, rising 3 pixels: laid out here, over their whole rise, so
@@ -541,42 +585,16 @@ export class Hud {
         lay.push([x - w / 2, y0 - 3 * q, w, 15 * q]); // its rise and the shadow under it
       });
     }
-    // the top-centre slot, one item at a time: the truce banner (a win's celebration up to the wipe, naming who sealed it,
-    // or the frozen result in the Snow Day truce), else the role-change banner, the join callout, the first-orders card or
-    // the crown offer
-    const top = slotTop(this.slot, tick);
     // a panel's top: at 0.30h; raised clear of the director line while that stays under the team panel, else under you, over the ticker
     const dock = (ph) => { const y = v.h * 0.3 - ph / 2, up = plateTop - ph - 2 * q; return y <= up ? y : up >= m + 64 * q ? up : Math.min(v.h * 0.64, tickTop - ph - 2 * q); };
-    // A big line over a small one in white-outlined text on a snow plate (so amber reads on pale snow and on paint), its
-    // big line's foot wanted at y0 on the centre line: the biggest scale (3 HUD pixels down to 1) whose block has a clear
-    // spot inside bounds B, the small line on one line, else wrapped to the big one's width; with none, the smallest
-    // anywhere clear on screen. grow: drawn that much bigger than laid out (the announcer's pop).
-    const above = Math.min(plateTop, top0) - G, full = [m, m, v.w - m, v.h - m];
-    const shout = (hi, sub, color, y0, B, grow = 0) => {
-      const s2 = fit(sub, q, v.w * 0.94 - 4 * q);
-      let ls, sc, w, h, at = null;
-      for (sc = fit(hi, 3 * q, v.w * 0.94 - 4 * q); ; sc--) {
-        const hw = measure(hi, sc);
-        for (let k = 0; k < 2 && !at; k++) {
-          ls = k ? wrap(sub, Math.max(1, Math.floor(hw / s2))) : [sub];
-          w = Math.max(hw, ...ls.map((l) => measure(l, s2))) + 2 * sc + 4 * q; h = 8 * sc + 4 * q + ls.length * 9 * s2 - s2 + 4 * q;
-          at = clearSpot(lay, B, w, h, cx - w / 2, y0 - 8 * sc - 2 * q, G);
-        }
-        if (at || sc <= q) break;
-      }
-      const [bx, by] = at || clearSpot(lay, full, w, h, cx - w / 2, y0 - 8 * sc, G) || [cx - w / 2, y0 - 8 * sc];
-      lay.push([bx, by, w, h]);
-      return { kind: 'shout', hi, ls, color, sc, s2, bx, by, w, h, grow };
-    };
-    L.slot = null;
-    if (top?.kind === 'banner') L.slot = shout(top.lines[0], top.lines[1], top.color, v.h * 0.16, [m, m, v.w - m, above]);
-    else if (top?.kind === 'role') { // "YOU'RE A YETI!" over its beats line, on a panel edged in your team colour, docked
+    const above = Math.min(plateTop, top0) - G;
+    if (top?.kind === 'role') { // "YOU'RE A YETI!" over its beats line, on a panel edged in your team colour, docked
       // as the other slot panels (clear of the director line), and narrow enough to sit between the team panel and the badge
       const gap = 2 * Math.min(cx - (m + PW * q), rx - cx) - 4 * q, [hi, sub] = top.lines, sc = fit(hi, 2 * q, Math.min(v.w * 0.9, gap) - 12 * q);
       const w = Math.max(measure(hi, sc), measure(sub, q)) + 12 * q, h = 7 * sc + 21 * q, py = dock(h);
       lay.push([cx - w / 2, py, w, h]);
       L.slot = { kind: 'role', hi, sub, sc, w, h, py, chip: top.chip };
-    } else if (top) { // a panel at 0.30h: line 1 big after your team's chip (and the crown offer's C key after it), line 2 small
+    } else if (top && top.kind !== 'banner') { // a panel at 0.30h: line 1 big after your team's chip (and the crown offer's C key after it), line 2 small
       const [l1, l2] = top.lines, chip = top.chip ? 11 * q : 0, kw = top.keyC ? keyW('C', q) + 3 * q : 0, sc = fit(l1, 2 * q, v.w * 0.9 - chip - kw), s2 = l2 ? fit(l2, q, v.w * 0.9) : q;
       const w1 = chip + measure(l1, sc) + kw, pw = Math.max(w1, l2 ? measure(l2, s2) : 0) + 12 * q, ph = 10 * q + Math.max(7 * sc, 12 * q) + (l2 ? 5 * q + 7 * s2 : 0), py = dock(ph);
       lay.push([cx - pw / 2, py, pw, ph]);
@@ -657,7 +675,7 @@ export class Hud {
     }
     // the ticker: light team text on a thin ink plate, so it reads on pale snow and on paint, aligned with the card's edge
     this.ticker.forEach((e, i) => {
-      const y = cy - 4 * q - (this.ticker.length - i) * 10 * q;
+      const y = cy - 4 * q - (this.ticker.length - i) * 11 * q + q; // 2 HUD pixels between plates
       R(INK, m, y - q, measure(e.text, q) + 2 * q, 9 * q);
       T(e.text, m + q, y, { color: teamRamp(e.team).light });
     });
@@ -684,7 +702,7 @@ export class Hud {
     const p = L.plate;
     if (p) {
       panel(p.bx, p.by, p.w, p.h);
-      R(INK, p.px - q, p.by + p.h, 3 * q, q); R(INK, p.px, p.by + p.h + q, q, q); // the plate's pointer
+      if (p.tip) { R(INK, p.px - q, p.by + p.h, 3 * q, q); R(INK, p.px, p.by + p.h + q, q, q); } // the plate's pointer
       if (p.pk.key) keycap(p.pk.key, p.bx + 3 * q, p.by + 2 * q);
       p.lines.forEach((l, i) => T(l, p.bx + 3 * q + p.kw, p.by + (4 + 9 * i) * q));
     }

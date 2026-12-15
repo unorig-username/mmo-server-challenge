@@ -1208,3 +1208,53 @@ test('Hud.draw: MATCH POINT keeps 4 HUD pixels off the team panel, and SLEIGH 3 
   assert.ok(sx + measure('SLEIGH', L.q) <= right - 3 * L.q, 'SLEIGH padded');
   assert.ok(tag[0] - right >= 4 * L.q, `tag ${tag[0]} vs panel ${right}`);
 });
+
+test('Hud.layout: a director plate with no room over your tag goes to the nearest clear spot, never onto a panel', () => {
+  for (const [W, H, youY] of [[2560, 1600, 583], [2560, 1600, 520], [1920, 1080, 380], [1280, 800, 260]]) {
+    const h = new Hud(names);
+    h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+    h.board = Array.from({ length: 5 }, (_, i) => ({ name: `player${i}`, team: i & 3, points: 100 - i })); h.boardRound = 1; h.n = 1;
+    h.think(me({ x: 2999, volunteer: true }));
+    const v = { w: W, h: H, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: W / 2 - 150, y0: youY, x1: W / 2 + 150, y1: youY + 60 } };
+    const L = h.layout({ ...v, inset: 92 }, { tick: 1510, time: 0, paint: null, self: { x: W / 2, y: youY + 80, team: 0 }, next: null });
+    const p = [L.plate.bx, L.plate.by, L.plate.w, L.plate.h + 2 * L.q];
+    for (const b of h.boxes) assert.ok(clearBy(p, b, 2 * L.q), `${W}x${H} you at ${youY}: plate ${p} off panel ${b}`);
+    assert.ok(apart(p, [v.you.x0, youY, 300, 60]), `${W}x${H}: plate ${p} off you`);
+  }
+});
+
+test('Hud.layout: in the Snow Day truce the win banner is clear of every panel, and the big map sizes itself under it', () => {
+  for (const [W, H, inset = 0] of [[2560, 1600], [2560, 1600, 92], [1920, 1080], [1280, 800], [1024, 640]]) {
+    const d = new Hud(names);
+    d.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+    d.board = Array.from({ length: 5 }, (_, i) => ({ name: `player${i}`, team: i & 3, points: 100 - i })); d.boardRound = 1; d.n = 3;
+    d.onScores(full(6420, { territory: [1, 2, 0, 9] }), 0, 3, new Set());
+    d.think(me({ tick: 6460 }));
+    const v = { w: W, h: H, inset, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: W / 2 - 40, y0: H / 2 - 40, x1: W / 2 + 40, y1: H / 2 } };
+    const L = d.layout(v, { tick: 6460, time: 0, paint: null, self: { x: W / 2, y: H / 2 + 20, team: 0 }, next: null });
+    assert.ok(L.slot?.kind === 'shout', `${W}: the banner`);
+    const ban = [L.slot.bx, L.slot.by, L.slot.w, L.slot.h], map = [L.mx - L.q, L.my - L.q, L.ms + 2 * L.q, L.ms + 2 * L.q];
+    assert.ok(L.ms >= Math.min(W, H) * 0.4, `${W}: the map still big: ${L.ms}`);
+    for (const b of d.boxes) assert.ok(clearBy(ban, b, 2 * L.q), `${W}: banner ${ban} off ${b}`);
+    assert.ok(d.boxes.some((r) => r.join() === map.join()), `${W}: the map is a fixed panel`);
+    for (const b of d.boxes) if (b !== d.boxes.find((r) => r.join() === map.join())) assert.ok(apart(map, b), `${W}: map ${map} off ${b}`);
+    if (L.plate) for (const b of d.boxes) assert.ok(apart([L.plate.bx, L.plate.by, L.plate.w, L.plate.h], b), `${W}: plate off ${b}`);
+  }
+});
+
+test('Hud.draw: stacked ticker lines keep 2 HUD pixels between their plates', () => {
+  const h = new Hud(names), g = pixelStub();
+  h.ticker = [{ text: 'BLIZZARD!', team: 1, at: 0 }, { text: 'Santa\'s sleigh loads up for the Frostbites!', team: 2, at: 0 }];
+  h.draw(g, { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: { x: 640, y: 440, team: 0 }, next: null });
+  const [a, b] = h.ticker.map((e) => panelOf(g, e.text));
+  assert.ok(b[1] - (a[1] + a[3]) >= 2 * 2, `${a} over ${b}`);
+});
+
+test('Hud.layout: a long director line wraps at 1920 instead of running across the screen on one row', () => {
+  const h = new Hud(names);
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.think(me({ x: 2999, volunteer: true }));
+  const v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 920, y0: 420, x1: 1000, y1: 460 } };
+  const L = h.layout(v, { tick: 1510, time: 0, paint: null, self: { x: 960, y: 480, team: 0 }, next: null });
+  assert.ok(L.plate.lines.length >= 2 && L.plate.w <= 960, `${L.plate.lines}`);
+});

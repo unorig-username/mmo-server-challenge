@@ -497,7 +497,7 @@ function frame(now) {
   let hudL = null, full = null;
   const layout = (bv) => {
     full = fullView(bv, S, inset); hudL = hud.layout(full, hudFrame(full, now));
-    const c = hudL.cover.map(toBuf);
+    const c = hudL.cover.map(([x, y, bw, bh]) => toBuf([x - 2 * S, y - 2 * S, bw + 4 * S, bh + 4 * S])); // 2 art pixels round each, so a world label's plate never reads as one block with a HUD plate
     c.lift = hudL.lift && toBuf(hudL.lift); // the spot kept for the lift-off label
     return c;
   };
