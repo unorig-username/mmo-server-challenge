@@ -13,6 +13,7 @@ export const TEAMS = [
   { name: 'The Frostbites', color: '#2F5BD3', blurb: 'They bite back.' },
 ];
 
+const TAG = "No man's land? Snow man's land.", TIP = 'Never eat the yellow snow.';
 const STRIP = 'Queen freezes Elf, Elf wraps Yeti, Yeti topples Queen';
 const WAYS = [
   ['Four ways to win a round', '#ffd447'],
@@ -38,16 +39,67 @@ export function blockLines(paras, maxW, heads = false) {
   return out;
 }
 
+// A team card at art resolution: the name beside a swatch, the blurb wrapped under it. CARD_H fits the longest blurb,
+// so the four cards line up.
+export const CARD_W = 110;
+export const cardLines = (t) => [{ text: t.name.toUpperCase(), x: 10, y: 1, color: INK },
+  ...wrap(t.blurb.toUpperCase(), CARD_W).map((text, i) => ({ text, x: 0, y: 12 + 9 * i, color: '#46606f' }))];
+export const CARD_H = Math.max(...TEAMS.map((t) => cardLines(t).at(-1).y)) + 9;
+// A snow globe's cell on the shelf: the globe over its label, wrapped to the cell
+export const GLOBE_W = 48;
+export const globeLines = (label) => wrap(label.toUpperCase(), GLOBE_W);
+
+// A 13 px globe on a 3 px base, centred on cx: earned is blue glass with snow, not yet earned a dashed grey ring.
+function drawGlobe(g, cx, y, got) {
+  for (let dy = -6; dy <= 6; dy++) for (let dx = -6; dx <= 6; dx++) {
+    const d = Math.hypot(dx, dy), edge = d > 5.5;
+    if (d > 6.5 || (!got && !(edge && (dx + dy) & 1))) continue;
+    const snow = (dx === -2 && dy === -3) || (dx === 2 && dy === 1) || (dx === -1 && dy === 3);
+    g.fillStyle = !got ? '#a8bccb' : edge ? INK : snow ? '#ffffff' : '#2F5BD3';
+    g.fillRect(cx + dx, y + 6 + dy, 1, 1);
+  }
+  if (got) { g.fillStyle = INK; g.fillRect(cx - 5, y + 13, 11, 3); g.fillStyle = '#6b4a00'; g.fillRect(cx - 4, y + 13, 9, 2); }
+}
+
 // CSS px per art pixel for the screen's pixel text, so it fills the screen without overflowing it.
 const artPx = (sr) => Math.max(1, Math.min(3, Math.floor(Math.min(sr.w / 540, sr.h / 300))));
 
 // The pixel-art pieces of the screen, drawn once at art resolution; CSS scales them up by whole pixels.
 const painted = new WeakSet();
 function art(cv, w, h, draw) { cv.width = w; cv.height = h; draw(cv.getContext('2d')); painted.add(cv); }
+// el's words as pixel art: a canvas for the eye, and the words kept in a visually hidden span for screen readers
+function pixelize(el, w, h, draw) {
+  const cv = document.createElement('canvas'), sr = document.createElement('span');
+  cv.setAttribute('aria-hidden', 'true'); sr.className = 'sr'; sr.textContent = el.textContent;
+  el.replaceChildren(cv, sr); art(cv, w, h, draw);
+}
 async function paintArt(root) {
-  const { sprite } = await import('./pixel/sprites.js'), mk = () => document.createElement('canvas');
   art(root.querySelector('.logo'), measure("SNOW MAN'S LAND", 3) + 12, 7 * 3 + 12, (g) =>
     drawText(g, "SNOW MAN'S LAND", 4, 4, { scale: 3, color: '#ffffff', outline: INK, shadow: '#2F5BD3' }));
+  const line = (cv, t, color, shadow = null) => art(cv, measure(t) + 1, 8, (g) => drawText(g, t, 0, 0, { color, shadow }));
+  line(root.querySelector('.tag'), TAG.toUpperCase(), '#ffffff', INK);
+  line(root.querySelector('.tip'), TIP.toUpperCase(), INK);
+  art(root.querySelector('.play canvas'), measure('PLAY', 2) + 2, 16, (g) => drawText(g, 'PLAY', 0, 0, { scale: 2, color: '#ffffff', shadow: INK }));
+  root.querySelectorAll('.team canvas').forEach((cv, i) => art(cv, CARD_W, CARD_H, (g) => {
+    g.fillStyle = INK; g.fillRect(0, 0, 8, 9);
+    g.fillStyle = TEAMS[i].color; g.fillRect(1, 1, 6, 7);
+    g.fillStyle = 'rgba(255,255,255,0.45)'; g.fillRect(1, 1, 6, 1); // a lit top edge
+    for (const { text, x, y, color } of cardLines(TEAMS[i])) drawText(g, text, x, y, { color });
+  }));
+  for (const li of root.querySelectorAll('.shelf li')) {
+    const got = li.classList.contains('got'), lines = globeLines(li.textContent);
+    pixelize(li, GLOBE_W, 36, (g) => {
+      drawGlobe(g, GLOBE_W >> 1, 0, got);
+      lines.forEach((t, i) => drawText(g, t, GLOBE_W >> 1, 18 + 9 * i, { color: got ? INK : '#8a9fae', align: 'center' }));
+    });
+  }
+  const rec = root.querySelector('.shelf .small');
+  if (rec) {
+    const lines = wrap(rec.textContent.toUpperCase(), 5 * GLOBE_W + 8);
+    pixelize(rec, 5 * GLOBE_W + 8, 9 * lines.length, (g) =>
+      lines.forEach((t, i) => drawText(g, t, (5 * GLOBE_W + 8) >> 1, 9 * i, { color: INK, align: 'center' })));
+  }
+  const { sprite } = await import('./pixel/sprites.js'), mk = () => document.createElement('canvas');
   // Queen, freezes, Elf, wraps, Yeti, topples, Queen: sprites named underneath, verbs over an arrow
   const cells = [ROLE.QUEEN, 'FREEZES', ROLE.ELF, 'WRAPS', ROLE.YETI, 'TOPPLES', ROLE.QUEEN].map((c) => (typeof c === 'string'
     ? { verb: c, w: measure(c) } : { spr: sprite(c, 'idle', 3, 1, mk), name: roleName(c).toUpperCase(), w: Math.max(measure(roleName(c)), 18) }));
@@ -86,7 +138,7 @@ function runTv(root, signal) {
   cv.addEventListener('contextmenu', (e) => e.preventDefault(), { signal });
   let lay = null, key = '';
   // sized now: the next frame scales them. A failure (say, sprites.js not loading) hides what it left unpainted rather
-  // than leaving 300x150 blanks.
+  // than leaving 300x150 blanks; the CSS then shows a hidden canvas's visually hidden words in its place.
   paintArt(root).catch((e) => {
     console.warn('title art failed', e);
     for (const a of root.querySelectorAll('.screen canvas')) a.hidden ||= !painted.has(a);
@@ -118,27 +170,25 @@ export function titleScreen(root, mem = {}) {
     let team = mem.team ?? null;
     root.innerHTML = `<canvas class="tv" aria-hidden="true"></canvas><div class="screen"><div class="col">
       <h1><canvas class="logo" role="img" aria-label="Snow Man's Land"></canvas></h1>
-      <p class="tag">No man's land? Snow man's land.</p>
+      <canvas class="tag" role="img" aria-label="${TAG}"></canvas>
       <canvas class="strip" role="img" aria-label="${STRIP}"></canvas>
       <canvas class="ways" role="img" aria-label="${label(WAYS)}"></canvas>
       <canvas class="keys" role="img" aria-label="${KEYS}"></canvas></div>
       <div class="col"><input id="nm" type="text" maxlength="16" placeholder="Your name" autocomplete="off" aria-label="Your name">
       <div class="teams"></div>
-      <button class="play">Play</button>${mem.shelf ?? ''}
-      <p class="tip">Never eat the yellow snow.</p></div></div>`;
+      <button class="play"><canvas aria-hidden="true"></canvas><span class="sr">Play</span></button>${mem.shelf ?? ''}
+      <canvas class="tip" role="img" aria-label="${TIP}"></canvas></div></div>`;
     const grid = root.querySelector('.teams');
     const btns = TEAMS.map((t, i) => {
       const b = document.createElement('button');
       b.className = 'team';
       b.setAttribute('aria-pressed', String(i === team));
-      const sw = document.createElement('span');
-      sw.className = 'sw';
-      sw.style.background = t.color;
-      const nm = document.createElement('b');
-      nm.append(sw, t.name);
-      const sm = document.createElement('small');
-      sm.textContent = t.blurb;
-      b.append(nm, sm);
+      b.style.borderColor = t.color;
+      const cv = document.createElement('canvas'), sr = document.createElement('span'); // paintArt draws the card
+      cv.setAttribute('aria-hidden', 'true');
+      sr.className = 'sr';
+      sr.textContent = `${t.name}. ${t.blurb}`;
+      b.append(cv, sr);
       b.onclick = () => {
         team = team === i ? null : i; // click again to leave it to the server
         btns.forEach((x, j) => x.setAttribute('aria-pressed', String(j === team)));

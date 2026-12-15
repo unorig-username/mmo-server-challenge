@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { titleScreen, TEAMS, blockLines, toast, toastText } from '../js/ui.js';
+import { titleScreen, TEAMS, blockLines, toast, toastText, cardLines, CARD_W, CARD_H, globeLines, GLOBE_W } from '../js/ui.js';
+import { STAMPS } from '../js/stamps.js';
+import { measure, GLYPH_H } from '../js/pixel/font.js';
 
 // Just enough DOM for titleScreen. Hiding the title never moves focus here, as in Firefox (bug 570835): only blur() does.
 function dom() {
@@ -35,10 +37,44 @@ test('title: the strip, the four ways and the keys are labelled for screen reade
   assert.match(root.innerHTML, /class="strip"[^>]*aria-label="Queen freezes Elf, Elf wraps Yeti, Yeti topples Queen"/);
   for (const w of ['Snowdown', 'Stuffed Stocking', 'Sleigh Ride', 'Snow Day']) assert.match(root.innerHTML, new RegExp(`aria-label="[^"]*${w}:`));
   assert.match(root.innerHTML, /aria-label="[^"]*WASD[^"]*Space[^"]*C: crown[^"]*M: sound[^"]*1-4/);
+  assert.match(root.innerHTML, /class="tag" role="img" aria-label="No man's land\? Snow man's land\."/);
+  assert.match(root.innerHTML, /class="tip" role="img" aria-label="Never eat the yellow snow\."/);
   // The paint is flat colour: a team button shows its name and blurb, never a pattern the game doesn't draw.
   const blurbs = root.querySelector('.teams').children.map((b) => b.children[1].textContent);
-  assert.deepEqual(blurbs, TEAMS.map((t) => t.blurb));
+  assert.deepEqual(blurbs, TEAMS.map((t) => `${t.name}. ${t.blurb}`));
   assert.doesNotMatch(root.innerHTML + blurbs, /stripes|chevrons|dots|rings/);
+});
+
+test('title: a team card is a button with its pixel art hidden from screen readers, its words in hidden text, its border in team colour', () => {
+  const { root } = dom();
+  titleScreen(root);
+  for (const [i, b] of root.querySelector('.teams').children.entries()) {
+    assert.equal(b.tagName, 'BUTTON');
+    const [cv, sr] = b.children;
+    assert.equal(cv.tagName, 'CANVAS');
+    assert.equal(cv.attrs['aria-hidden'], 'true');
+    assert.equal(sr.className, 'sr');
+    assert.equal(b.style.borderColor, TEAMS[i].color);
+  }
+  assert.match(root.innerHTML, /<button class="play"><canvas aria-hidden="true"><\/canvas><span class="sr">Play<\/span><\/button>/);
+});
+
+test('cardLines: every team name and blurb fits the card, and every card is the same height', () => {
+  for (const t of TEAMS) {
+    const lines = cardLines(t);
+    assert.equal(lines[0].text, t.name.toUpperCase());
+    assert.equal(lines.slice(1).map((l) => l.text).join(' '), t.blurb.toUpperCase());
+    for (const l of lines) assert.ok(l.x + measure(l.text) <= CARD_W, `${l.text} fits`);
+    assert.ok(lines.at(-1).y + GLYPH_H < CARD_H);
+  }
+});
+
+test('globeLines: every snow globe label fits its cell in two lines at most', () => {
+  for (const [, label] of STAMPS) {
+    const lines = globeLines(label);
+    assert.ok(lines.length <= 2, label);
+    for (const l of lines) assert.ok(measure(l) <= GLOBE_W, l);
+  }
 });
 
 test('title: picking a team presses its card only, and picking it again leaves it to the server', async () => {
@@ -57,7 +93,7 @@ test('title: picking a team presses its card only, and picking it again leaves i
 test('title: the remembered name and team start filled in, and the shelf shows under Play', async () => {
   const { root } = dom();
   const pick = titleScreen(root, { name: 'Lee88', team: 2, shelf: '<div class="shelf">S</div>' });
-  assert.match(root.innerHTML, /class="play">Play<\/button><div class="shelf">S<\/div>/);
+  assert.match(root.innerHTML, /Play<\/span><\/button><div class="shelf">S<\/div>/);
   assert.equal(root.querySelector('#nm').value, 'Lee88');
   root.querySelector('#nm').onkeydown({ key: 'Enter' });
   assert.deepEqual(await pick, { name: 'Lee88', team: 2 });
