@@ -1,6 +1,6 @@
 // A 5x7 bitmap font drawn with fillRect at buffer resolution, so text is as chunky as the art around it.
 // Lowercase draws as caps. An unknown character draws as a narrow blank: names are server-sanitised to A-Z, 0-9,
-// space, _ - . and the HUD strings are covered (font.test.mjs), so a player never needs a missing-glyph box.
+// space, _ - . and every string in web/js is scanned for glyphs (font.test.mjs), so a player never needs a missing-glyph box.
 
 export const GLYPH_H = 7;
 
@@ -30,7 +30,7 @@ const ROWS = {
   '/': '....# ....# ...#. ..#.. .#... #.... #....', '%': '##..# ##..# ...#. ..#.. .#... #..## #..##',
   '(': '...#. ..#.. .#... .#... .#... ..#.. ...#.', ')': '.#... ..#.. ...#. ...#. ...#. ..#.. .#...',
   '#': '.#.#. .#.#. ##### .#.#. ##### .#.#. .#.#.', '·': '..... ..... ..... .##.. .##.. ..... .....',
-  '_': '..... ..... ..... ..... ..... ..... #####',
+  '_': '..... ..... ..... ..... ..... ..... #####', ';': '..... .##.. .##.. ..... .##.. ..#.. .#...',
   ' ': '... ... ... ... ... ... ...', // a narrow blank
 };
 

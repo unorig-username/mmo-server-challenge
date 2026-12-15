@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { GLYPH_H, measure, drawText, wrap, wrapTo } from '../js/pixel/font.js';
 import { shade, teamRamp, INK, SNOW } from '../js/pixel/palette.js';
@@ -55,7 +56,7 @@ test('every listed character has a glyph', () => {
 // Every character that can reach pixel text: player names (the server keeps A-Z, a-z, 0-9, space, _ - . and nothing
 // else; crates/server/src/names.rs sanitize) and the HUD's own strings (digits, punctuation, the · separator).
 const NAME_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.';
-const HUD_CHARS = ".,!?:'-+/%()#·";
+const HUD_CHARS = ".,!?:'-+/%()#·;";
 test('every name and HUD character has a real glyph, not the unknown fallback', () => {
   for (const ch of NAME_CHARS + HUD_CHARS) {
     const g = rectContext();
@@ -120,4 +121,60 @@ test('wrapTo: n balanced lines, never n + 1 with a word left over', () => {
   }
   assert.deepEqual(wrapTo('one', 3), ['one']);
   assert.deepEqual(wrapTo('a verylongword b', 2), wrap('a verylongword b', measure('a verylongword')));
+});
+
+// The string and template literal texts of JS source (a template's parts without its ${} expressions), skipping
+// comments and regex literals: enough of a lexer for our own client code.
+// string and template literal texts of JS source (template parts without their ${} expressions), skipping comments and regexes
+function literals(src) {
+  const out = [], stack = []; // stack: brace depth of open template expressions
+  let i = 0, depth = 0, prev = ''; // prev: the last significant char in code, to tell a regex from a division
+  const regexOk = () => !prev || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev);
+  const tmpl = () => { // from just after a backtick or a closing }, to the closing backtick or the next ${
+    let s = '';
+    for (; i < src.length; i++) {
+      const c = src[i];
+      if (c === '\\') { s += src[++i]; continue; }
+      if (c === '`') { i++; out.push(s); prev = 'x'; return; }
+      if (c === '$' && src[i + 1] === '{') { out.push(s); i += 2; stack.push(depth); depth++; prev = '{'; return; }
+      s += c;
+    }
+  };
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+    if (c === '/' && src[i + 1] === '*') { i = src.indexOf('*/', i + 2) + 2; continue; }
+    if (c === '/' && regexOk()) { // a regex literal: skip it, classes included
+      let cls = false;
+      for (i++; i < src.length; i++) { const d = src[i]; if (d === '\\') { i++; continue; } if (d === '[') cls = true; else if (d === ']') cls = false; else if (d === '/' && !cls) break; }
+      i++; while (/[a-z]/.test(src[i])) i++;
+      prev = 'x'; continue;
+    }
+    if (c === '"' || c === "'") {
+      let s = '';
+      for (i++; i < src.length && src[i] !== c; i++) { if (src[i] === '\\') { const e = src[++i]; s += e === 'n' ? '\n' : e; } else s += src[i]; }
+      i++; out.push(s); prev = 'x'; continue;
+    }
+    if (c === '`') { i++; tmpl(); continue; }
+    if (c === '{') depth++;
+    if (c === '}') { depth--; if (stack.length && depth === stack[stack.length - 1]) { stack.pop(); i++; tmpl(); continue; } }
+    if (!/\s/.test(c)) prev = c;
+    i++;
+  }
+  return out;
+}
+
+test('every character in every string the client can draw has a glyph (a new string needs no manual audit)', () => {
+  const dir = new URL('../js/', import.meta.url), seen = new Set();
+  for (const f of readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.js'))) {
+    // markup (ui.js and stamps.js build HTML) and literals with no letter or digit (art keys, '{}') never reach pixel text
+    for (const t of literals(readFileSync(new URL(f, dir), 'utf8'))) if (/[A-Za-z0-9]/.test(t) && !/<|="/.test(t)) for (const ch of t) seen.add(`${ch}|${f}|${t}`);
+  }
+  const missing = [...seen].map((k) => k.split('|')).filter(([ch]) => ch !== ' ' && measure(ch) < 5);
+  assert.deepEqual(missing.map(([ch, f, t]) => `${f}: '${ch}' in ${JSON.stringify(t.slice(0, 60))}`), []);
+  assert.ok(seen.size > 500, 'the scan read the client');
+});
+
+test('the lexer finds strings, templates and skips comments and regexes', () => {
+  assert.deepEqual(literals("a = 'x;y' // 'no'\n/* 'no' */ b = /'no'[/]/g; c = `t${d ? 'e' : `n${1}`}f`;"), ['x;y', 't', 'e', 'n', '', 'f']);
 });
