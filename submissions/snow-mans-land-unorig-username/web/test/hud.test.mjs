@@ -1053,6 +1053,19 @@ test('Hud.draw: at every window size and DPR the director plate, the truce banne
   }
 });
 
+test('Hud.draw: plate holds the director plate last drawn, for world labels to keep clear of; null with no line', () => {
+  const h = new Hud(names), g = pixelStub();
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  const v = { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 610, y0: 380, x1: 670, y1: 420 } };
+  const o = { tick: 1500, time: 0, paint: null, self: { x: 640, y: 440, team: 0 }, next: null };
+  h.draw(g, v, o);
+  assert.equal(h.plate, null, 'no director line yet');
+  h.think(me({ x: 4000 }));
+  h.draw(g, v, o);
+  const [x, y] = g.rec.at[g.rec.texts.findIndex((t) => t.length > 3 && promptKey(h.line.text).text.includes(t))], [px, py, pw, ph] = h.plate;
+  assert.ok(px <= x && x < px + pw && py <= y && y < py + ph && py + ph <= 380, `line at ${x}, ${y} in ${h.plate}, over your tag`);
+});
+
 test('Hud.draw: the director plate stays on one line where it fits, and wraps where a panel is in its row', () => {
   const lines = (W, H, youY) => {
     const h = new Hud(names), g = pixelStub();

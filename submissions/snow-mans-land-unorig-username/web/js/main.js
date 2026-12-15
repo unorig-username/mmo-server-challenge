@@ -483,9 +483,9 @@ function frame(now) {
   const px = screen.size(canvas.width, canvas.height), S = px.S;
   const inset = pic.frame ? frameInset(canvas.height) : 0;
   // what world labels and arrows keep clear of, in buffer px: the HUD's panels (as last drawn) and the HUD margin round
-  // the edges, TV edge included
+  // the edges, TV edge included, and the director plate (drawn over the world, so a label under it would be hidden)
   const cw = canvas.width, ch = canvas.height, e = inset + Math.round(16 * Math.max(0.8, ch / 1080));
-  const avoid = [...hud.boxes, [0, 0, cw, e], [0, ch - e, cw, e], [0, 0, e, ch], [cw - e, 0, e, ch]].map(([x, y, bw, bh]) => ({ x: (x + bw / 2) / S, y: (y + bh) / S, w: bw / S, h: bh / S }));
+  const avoid = [...hud.boxes, ...(hud.plate ? [hud.plate] : []), [0, 0, cw, e], [0, ch - e, cw, e], [0, 0, e, ch], [cw - e, 0, e, ch]].map(([x, y, bw, bh]) => ({ x: (x + bw / 2) / S, y: (y + bh) / S, w: bw / S, h: bh / S }));
   const me = ctx.predictor ? { ...s, name: s.name } : null, ents = ctx.world.entities(renderTick);
   for (const e of ents) e.throwing = decodeFlags(e.flags, e.role, e.roof).throwing;
   const poses = anim.step(me ? [...ents, me] : ents, now);

@@ -253,15 +253,15 @@ export function clearSpot(rects, bounds, w, h, x, y, gap = 0, slide = false) {
 // in white with a 3-px ink edge, pulsing 1.0-1.1 at 1 Hz, its label edged in white; any other arrow is 0.7x at alpha 0.55. Sizes are px
 // at 1080p, scaled by h / 1080 (so in the pixel buffer, about 270 tall, a quarter of that). placed: this
 // frame's triangles and labels, so arrows pointing the same way stack their labels instead of overprinting, and no label
-// covers a triangle placed before it. avoid: the HUD's panels and the screen's edge margin (s.avoid); the triangle moves
-// out of them toward the centre.
-function arrow(g, w, h, tx, ty, color, lab, placed, goal, time, avoid) {
+// covers a triangle placed before it. The triangle moves out of what is placed (the HUD's panels, the screen's edge
+// margin, the director plate and the labels so far) toward the centre, so no triangle lands on an earlier label.
+function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   const cx = w / 2, cy = h / 2, dx = tx - cx, dy = ty - cy, d = Math.hypot(dx, dy) || 1, q = h / 1080; // px per 1080p px
   const box = 16 * (goal ? 1.76 : 0.7) * q; // the triangle's half-size at the pulse's peak, so its label never moves with the pulse
   const rad = Math.min(w, h) * 0.42;
   let x = cx + (dx / d) * rad, y = cy + (dy / d) * rad;
   for (let n = 0; n < 4; n++) { // out of each box it overlaps, by the shorter way toward the centre; it still points at its target
-    const p = avoid.find((q) => hits([q], x, y + box, 2 * box, 2 * box));
+    const p = placed.find((q) => hits([q], x, y + box, 2 * box, 2 * box));
     if (!p) break;
     const mx = p.x < cx ? p.x + p.w / 2 + box + 1 - x : p.x - p.w / 2 - box - 1 - x, my = p.y - p.h / 2 < cy ? p.y + box + 1 - y : p.y - p.h - box - 1 - y;
     if (Math.abs(mx) < Math.abs(my)) x += mx; else y += my;
@@ -274,7 +274,7 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time, avoid) {
   g.fillStyle = goal ? '#fff' : color; g.strokeStyle = goal ? '#12202b' : '#fff'; g.lineWidth = Math.max(1, (goal ? 3 : 2) * q) / (sc * q); // at least one art pixel
   g.beginPath(); g.moveTo(16, 0); g.lineTo(-10, -11); g.lineTo(-10, 11); g.closePath(); g.fill(); g.stroke();
   g.restore();
-  if (lab.k !== ts) { lab.k = ts; lab.w = measure(lab.text, ts); }
+  if (lab.k !== ts) { lab.k = ts; lab.w = measure(lab.text, ts) + 2 * ts; } // with its plate's margin
   // beside the triangle, inward, when it points sideways and the label ends short of your column; else over or under it,
   // held on screen (a wide label pushed inward along the arrow would cross the middle of the screen, where you are): a
   // sideways one away from the middle, stacking further away, an upward or downward one toward it
@@ -293,9 +293,14 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time, avoid) {
     if (!st || (ly <= h && ly - lh >= 0 && !crosses(ly))) break;
     placed.pop();
   }
-  drawText(g, lab.text, at, ly - lh + ts, { scale: ts, color: INK, outline: goal ? '#fff' : null, align: 'center' });
+  g.globalAlpha = 1; backing(g, at - lab.w / 2, ly - lh, lab.w, lh);
+  g.globalAlpha = goal ? 1 : 0.55;
+  drawText(g, lab.text, at, ly - lh + ts, { scale: ts, color: INK, align: 'center' });
   g.restore();
 }
+
+// A world label's backing: a snow plate under its pixel text, so it reads over paint, sprites and other marks.
+const backing = (g, x, y, w, h) => { g.fillStyle = SNOW[0]; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
 
 // Team t's share of Santa's painted ring cells (share: cells by team), in whole percent; 0 with none painted.
 export const ringPct = (share, t) => { const sum = share.reduce((a, b) => a + b, 0); return sum ? Math.round((100 * share[t]) / sum) : 0; };
@@ -308,7 +313,7 @@ function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed) {
   const lab = ring.label, lh = (GLYPH_H + 2) * ts, bw = 60 * ts, bh = 3 * ts, bk = lh + 2 * ts + bh, top = Y - Rp;
   if (lab.k !== ts) { lab.k = ts; lab.w = measure(lab.text, ts); }
   const pct = team == null ? '' : `${ringPct(ring.share, team & 3)}%`, pw = pct ? measure(pct, ts) + 3 * ts : 0;
-  const lw = Math.max(lab.w, bw + 2 * pw) + 2 * ts, wide = placed.filter((p) => p.w >= w / 2); // wide: the edge margins
+  const lw = Math.max(lab.w, bw + 2 * pw) + 2 * ts, wide = placed.filter((p) => p.w >= w - 1); // wide: the edge margins
   let lx = Math.round(Math.min(w * 0.75, Math.max(w * 0.25, X))), by = Math.round(top - 2 * ts);
   const on = by - bk >= 0 && top < h && X > 0 && X < w && !hits(placed, lx, by, lw, bk); // room for it over the ring's top, clear of you (label and sprite) and the panels
   if (!on) { // the top centre, else the bottom centre: in the gap between the side panels there, else down from the top
@@ -318,11 +323,17 @@ function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed) {
     by = t0;
     for (const y of [t0, b0]) { // nearest the centre, 3 art pixels clear of the panels either side
       const at = clearSpot(rects, [0, 0, w, h], lw, bk, (w - lw) / 2, y - bk, 3 * ts, true);
-      if (at && !hits(placed, at[0] + lw / 2, y, lw, bk)) { lx = Math.round(at[0] + lw / 2); by = y; break; }
+      if (!at) continue;
+      // centred in the free run between its neighbours on that row, so it never reads as one line with a panel's edge
+      const row = rects.filter(([, ry, , rh]) => ry < y && y - bk < ry + rh);
+      const L = Math.max(0, ...row.filter(([rx, , rw]) => rx + rw <= at[0]).map(([rx, , rw]) => rx + rw)), R = Math.min(w, ...row.filter(([rx]) => rx >= at[0] + lw).map(([rx]) => rx));
+      const cx = Math.round((L + R) / 2);
+      if (!hits(placed, cx, y, lw, bk)) { lx = cx; by = y; break; }
     }
   }
   by = placeLabel(placed, lx, by, lw, bk, ts);
-  drawText(g, lab.text, lx, by - bk + ts, { scale: ts, color: INK, outline: '#fff', align: 'center' });
+  backing(g, lx - lw / 2, by - bk, lw, bk + ts); // down to the share bar's ink frame
+  drawText(g, lab.text, lx, by - bk + ts, { scale: ts, color: INK, align: 'center' });
   const bx = lx - bw / 2, y = by - bh, sum = ring.share.reduce((a, b) => a + b, 0);
   g.fillStyle = INK; g.fillRect(bx - ts, y - ts, bw + 2 * ts, bh + 2 * ts);
   g.fillStyle = '#fff'; g.fillRect(bx, y, bw, bh);
@@ -493,7 +504,7 @@ export function draw(g, s) {
 
   // markers on top of the fog: Queen halos out to the fog's edge, arrows to what is off screen, the ring countdown
   // your label first in this frame's placed labels, so arrow and ping labels keep clear of it
-  let avoid = s.avoid || [];
+  const avoid = s.avoid || [];
   // your label first, then your label down to your feet (no world label lands on your sprite), then s.avoid
   const feet = you && Math.round(sy(me.y)) + 2 * z;
   const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }, { x: yx, y: feet, w: you.x1 - you.x0, h: feet - you.y0 }, ...avoid] : [...avoid];
@@ -510,19 +521,22 @@ export function draw(g, s) {
     g.beginPath(); g.arc(X, Y, Math.round(R * k * (1.8 + 0.35 * pulse)), 0, 7); g.stroke();
   }
   // the lift-off label first, and the arrows keep clear of it
-  if (s.drop && s.ring?.label) { ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, Math.max(1, Math.round(h / 270)), s.ring, s.self?.team, placed); avoid = [...avoid, placed.at(-1)]; }
+  if (s.drop && s.ring?.label) { ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, Math.max(1, Math.round(h / 270)), s.ring, s.self?.team, placed); }
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
   // one arrow per place: a faint arrow whose target is within 300 units of the goal arrow's is left out
   const gp = s.goal === 'queen' ? s.queen : s.goal === 'next' ? s.next : s.goal === 'ring' ? s.drop : null;
   const shows = (p, kind) => s.goal === kind || !(gp && Math.hypot(p.x - gp.x, p.y - gp.y) <= 300);
-  if (s.drop && lab.ring && far(s.drop, view) && shows(s.drop, 'ring')) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time, avoid);
+  if (s.drop && lab.ring && far(s.drop, view) && shows(s.drop, 'ring')) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time);
   if (s.next) { // its arrow only when it is the goal
-    if (!far(s.next, view)) drawText(g, nextLabel(s.drop, s.next), Math.round(sx(s.next.x)), Math.round(sy(s.next.y) - (GLYPH_H * z) / 2), { scale: z, color: '#4b6070', outline: '#fff', align: 'center' });
-    else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time, avoid);
+    if (!far(s.next, view)) {
+      const t = nextLabel(s.drop, s.next), nx = Math.round(sx(s.next.x)), ny = Math.round(sy(s.next.y) - (GLYPH_H * z) / 2), nw = measure(t, z) + 2 * z;
+      backing(g, nx - nw / 2, ny - z, nw, (GLYPH_H + 2) * z);
+      drawText(g, t, nx, ny, { scale: z, color: '#4b6070', align: 'center' });
+    } else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time);
   }
   // the gate fades into the fog from FOG_NEAR, well inside the screen's half height
-  if (s.pass && lab.pass && far(s.pass, FOG_NEAR) && shows(s.pass, 'pass')) arrow(g, w, h, sx(s.pass.x), sy(s.pass.y), PASS_COLOR, lab.pass, placed, false, s.time, avoid);
+  if (s.pass && lab.pass && far(s.pass, FOG_NEAR) && shows(s.pass, 'pass')) arrow(g, w, h, sx(s.pass.x), sy(s.pass.y), PASS_COLOR, lab.pass, placed, false, s.time);
   // her halo shows over the fog out to FOG_FAR, the arrow takes over past it
-  if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR) && shows(s.queen, 'queen')) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time, avoid);
+  if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR) && shows(s.queen, 'queen')) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
   for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next, placed, you });
 }

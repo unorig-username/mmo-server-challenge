@@ -289,7 +289,7 @@ const lift = (dx, dy, o = {}) => {
 test('draw: the lift-off label is pixel text in the buffer, over the ring while its top shows, else at the top centre', () => {
   const k = 3.2 * (267 / 1080); // px per unit in a 267-px buffer
   const over = lift(0, 120).at; // the ring's top 80 units below you, on screen
-  assert.deepEqual(over.slice(2, 5), [1, '#12202b', '#fff'], 'the pixel font at one art pixel, ink on a white edge');
+  assert.deepEqual(over.slice(2, 5), [1, '#12202b', null], 'the pixel font at one art pixel, ink on its snow plate');
   assert.ok(over[1] + 7 < 133.5 + 120 * k - 200 * k + 2 && over[1] > 133.5 + 120 * k - 200 * k - 30, `over the ring's top: ${over[1]}`);
   const top = lift(0, 0).at; // you stand in the ring: its top is off screen
   assert.ok(Math.abs(top[0] + measure('Santa lifts off 0:42', 1) / 2 - 427 / 2) <= 1 && top[1] < 20, `at the top centre: ${top}`);
@@ -384,6 +384,40 @@ test('draw: at the top, the lift-off label goes into the gap between the panels 
   const { at: under } = lift(0, 0, { avoid: [...avoid, { x: 213, y: 12, w: 427, h: 12 }] }); // a top margin 12 px deep
   assert.ok(under[1] >= 12 && under[1] < 40 && under[0] >= 120, `in the gap, under the margin: ${under}`);
   assert.ok(low[1] > 200, `at the bottom: ${low}`);
+});
+
+test('draw: in the gap between the panels, the lift-off label is centred, never flush against a panel', () => {
+  const avoid = [{ x: 83, y: 60, w: 166, h: 60 }, { x: 364, y: 50, w: 126, h: 50 }]; // a team panel to x 166, a badge from x 301
+  const g = pixelStub(true), me = p(1, 5000, 5000, 0);
+  draw(g, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000, y: 5000, r: 200 }, next: null, overlays: [], ring: { share: [1, 1, 1, 1], label: lab('Santa lifts off 0:42') }, avoid, makeCanvas: mk });
+  const [x, , w] = g.rec.rects.findLast((r) => r[4] === '#f4f8fb' && r[3] > 10 && r[2] < 200); // its snow plate, not the ground
+  const left = x - 166, right = 301 - (x + w);
+  assert.ok(Math.abs(left - right) <= 2 && left >= 3 && right >= 3, `equal room each side, to the whole pixel: ${left}, ${right}`);
+});
+
+test('draw: world labels sit on snow plates: the lift-off label, arrow labels and the next rooftop label', () => {
+  const { at, g } = lift(0, 0), wd = measure('Santa lifts off 0:42', 1);
+  const g2 = pixelStub(true), me = p(1, 5000, 5000, 0);
+  draw(g2, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 7000, y: 5000, r: 200 }, next: { x: 5000, y: 5080, r: 200 }, overlays: [], goal: 'ring', labels: { ring: lab("Santa's ring: 9 s") }, makeCanvas: mk });
+  const under = (rects, x, y, w) => rects.some(([rx, ry, rw, rh, c]) => c === '#f4f8fb' && rw < 427 && rx <= x - 1 && ry <= y - 1 && rx + rw >= x + w + 1 && ry + rh >= y + 8);
+  const lg = pixelStub(true); draw(lg, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000, y: 5000, r: 200 }, next: null, overlays: [], ring: { share: [1, 1, 1, 1], label: lab('Santa lifts off 0:42') }, makeCanvas: mk });
+  const li = lg.rec.texts.indexOf('Santa lifts off 0:42'), la = lg.rec.at[li];
+  assert.ok(at && under(lg.rec.rects, la[0], la[1], wd), `lift-off plate at ${la}`);
+  for (const t of ["Santa's ring: 9 s", nextLabel({ x: 7000, y: 5000 }, { x: 5000, y: 5080 })]) {
+    const i = drew(g2.rec.rects, t, 1, t.startsWith('Santa\'s ring') ? '#12202b' : '#4b6070');
+    assert.ok(i > 0, `${t} drawn`);
+    const [x, y] = g2.rec.rects[i];
+    assert.ok(g2.rec.rects.slice(0, i).some(([rx, ry, rw, rh, c]) => c === '#f4f8fb' && rw < 427 && rx <= x && ry <= y && ry + rh >= y + 7 && rw >= measure(t, 1)), `${t} on a plate`);
+  }
+});
+
+test('draw: a later arrow triangle keeps off an earlier arrow label', () => {
+  for (let deg = -90; deg <= 90; deg += 3) {
+    const a = (deg * Math.PI) / 180;
+    const { placed } = arrows({ w: 1280, h: 800, drop: { x: 7000, y: 5000, r: 200 }, queen: { x: 5000 + 2000 * Math.cos(a), y: 5000 + 2000 * Math.sin(a) }, goal: 'ring', labels: { ring: lab("Santa's ring: 30 s (lands again 0:24)"), queen: lab('Your Queen: 30 s') } });
+    const tris = placed.filter((q) => q.w === q.h && q.w < 60), labels = placed.filter((q) => q.h < q.w && q.w > 60 && q.w < 640);
+    for (const t of tris) for (const l of labels) assert.ok(!(Math.abs(t.x - l.x) < (t.w + l.w) / 2 && t.y - t.h < l.y && l.y - l.h < t.y), `${deg}: triangle ${JSON.stringify(t)} on label ${JSON.stringify(l)}`);
+  }
 });
 
 test('draw: with no room at the top, the lift-off label goes to the bottom centre', () => {

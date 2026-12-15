@@ -312,6 +312,7 @@ export class Hud {
     this.shown = [0, 0, 0, 0]; // animated territory values
     this.frost = 0; this.board = []; this.boardRound = null; this.ticker = []; this.pops = [];
     this.boxes = []; // the panels last drawn, [x, y, w, h] in device px: world labels and arrows keep clear of them (main.js)
+    this.plate = null; // the director plate last drawn, [x, y, w, h] with its pointer, or null: world labels keep clear of it too
     this.labels = []; this.bonus = 0; this.bonusTick = 0; // hit labels, and merit shown before a SCORES from its tick has it
     // what now, rebuilt every 10 ticks by think(): the goal, arrow labels, director line, badge, lift-off label, the top-centre
     // slot's items, and the first-orders card {at, end, join, wasIn, callout} from WELCOME or the last wipe
@@ -556,6 +557,7 @@ export class Hud {
     // fits beside the panels at that height, else wrapped to 2 or 3; pop-ups above it on ink plates, newest lowest,
     // rising a little: 1.2 s at full opacity, then a 0.4-s fade
     let popY = 0, plateTop = Infinity;
+    this.plate = null;
     if (me) {
       const ax = v.sx(me.x);
       popY = top0 - 4 * q;
@@ -568,7 +570,7 @@ export class Hud {
           at = clearSpot(lay, [m, m, v.w - m, top0 - 4 * q], w, h, ax - w / 2, top0 - h - 4 * q, G, true);
         }
         const [bx, by] = at || [Math.max(m, Math.min(v.w - m - w, ax - w / 2)), top0 - h - 4 * q], px = Math.max(bx + 2 * q, Math.min(bx + w - 3 * q, ax));
-        panel(bx, by, w, h); lay.push([bx, by, w, h]);
+        panel(bx, by, w, h); lay.push([bx, by, w, h]); this.plate = [bx, by, w, h + 2 * q];
         R(INK, px - q, by + h, 3 * q, q); R(INK, px, by + h + q, q, q); // the plate's pointer
         if (pk.key) keycap(pk.key, bx + 3 * q, by + 2 * q);
         lines.forEach((l, i) => T(l, bx + 3 * q + kw, by + (4 + 9 * i) * q));
