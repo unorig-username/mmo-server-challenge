@@ -17,7 +17,6 @@ use crate::players::{Players, SLOTS_PER_WORKER};
 use crate::reliable::{RelIn, RelOut};
 use crate::stats::{SendSplit, Stats};
 use crate::tick::{self, Game};
-use crate::vis::Membership;
 use crate::wire::{self, ClientMsg};
 use crate::Config;
 use std::cell::UnsafeCell;
@@ -130,11 +129,10 @@ impl Session {
 
 /// One worker's send work for the tick, claimed a chunk at a time by its owner and by any worker with none
 /// of its own left. A claim is one `fetch_add`, so each chunk has one sender, which alone touches its
-/// sessions and their membership rows; chunks start in table order, so a client's place never moves.
+/// sessions; chunks start in table order, so a client's place never moves.
 pub(crate) struct Table {
     sess: AtomicPtr<Session>,
     len: AtomicUsize,
-    rows: AtomicPtr<u64>,
     /// This tick's chunk count, the next chunk to claim, and the chunks finished.
     pub(crate) n: AtomicUsize,
     next: AtomicUsize,
@@ -142,9 +140,9 @@ pub(crate) struct Table {
 }
 
 impl Table {
-    pub(crate) fn new(rows: &mut [u64]) -> Self {
+    pub(crate) fn new() -> Self {
         let z = || AtomicUsize::new(0);
-        Table { sess: AtomicPtr::new(std::ptr::null_mut()), len: z(), rows: AtomicPtr::new(rows.as_mut_ptr()), n: z(), next: z(), done: z() }
+        Table { sess: AtomicPtr::new(std::ptr::null_mut()), len: z(), n: z(), next: z(), done: z() }
     }
 
     /// Phase 2 (worker 0, every table): this tick's sessions, open for claiming. Every claim of the last
@@ -172,9 +170,8 @@ impl Table {
 ///
 /// # Safety
 /// Phase 3: the game is read-only, every table was opened this tick (`Table::open`) and its owner holds
-/// no reference into its sessions or rows until `wait_done`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn send_phase(me: usize, tables: &[Table], nets: &mut [Net], g: &Game, wpr: usize, tick: u32, x: &mut tick::SendScratch, stats: &Stats) -> SendSplit {
+/// no reference into its sessions until `wait_done`.
+pub(crate) unsafe fn send_phase(me: usize, tables: &[Table], nets: &mut [Net], g: &Game, tick: u32, x: &mut tick::SendScratch, stats: &Stats) -> SendSplit {
     let mut sp = SendSplit::default();
     for k in 0..tables.len() {
         let v = (me + k) % tables.len();
@@ -194,8 +191,8 @@ pub(crate) unsafe fn send_phase(me: usize, tables: &[Table], nets: &mut [Net], g
             let at = c * CHUNK;
             let len = CHUNK.min(t.len.load(Relaxed) - at);
             // SAFETY: the fetch_add made chunk c ours alone, and the caller's contract keeps the table's
-            // sessions and rows in place and untouched by its owner; the chunk's sessions hold distinct slots.
-            let s = unsafe { tick::send(&mut nets[v], g, std::slice::from_raw_parts_mut(t.sess.load(Relaxed).add(at), len), t.rows.load(Relaxed), wpr, v, tick, x, stats) };
+            // sessions in place and untouched by its owner.
+            let s = tick::send(&mut nets[v], g, unsafe { std::slice::from_raw_parts_mut(t.sess.load(Relaxed).add(at), len) }, v, tick, x, stats);
             (sp.view, sp.pack, sp.flush, sp.records) = (sp.view + s.view, sp.pack + s.pack, sp.flush + s.flush, sp.records + s.records);
             sp.stolen += (k > 0) as u64;
             t.done.fetch_add(1, Release);
@@ -363,7 +360,7 @@ fn entropy() -> u64 {
 }
 
 /// Worker `w`, with clones of every worker's sockets by worker index (`socks[w]` its own).
-fn worker(w: usize, sh: &Shared, socks: Vec<Vec<UdpSocket>>, wpr: usize) {
+fn worker(w: usize, sh: &Shared, socks: Vec<Vec<UdpSocket>>) {
     net::pin_current(w);
     sh.stats.register_worker(w);
     // SAFETY: prctl with an integer argument has no memory effects; failure only means coarser sleeps.
@@ -405,7 +402,7 @@ fn worker(w: usize, sh: &Shared, socks: Vec<Vec<UdpSocket>>, wpr: usize) {
         let t = tick::now_ns();
         // SAFETY: phase 3: the game is read-only for every worker, worker 0 opened every table in phase 2,
         // and no worker touches its own table again before `wait_done`.
-        let sp = unsafe { send_phase(w, &sh.tables, &mut nets, sh.game.get(), wpr, tick, &mut send, &sh.stats) };
+        let sp = unsafe { send_phase(w, &sh.tables, &mut nets, sh.game.get(), tick, &mut send, &sh.stats) };
         sh.stats.send_phase(w, tick, tick::now_ns() - t, late, wait, &sp);
         tick += 1;
     }
@@ -416,13 +413,10 @@ pub(crate) fn run(cfg: Config) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "workers must be at least 1"));
     }
     let socks = net::bind_ports(cfg.bind, cfg.port, PORTS)?;
-    let slots = cfg.workers * SLOTS_PER_WORKER;
-    let mut members = Membership::new(slots);
-    let wpr = members.words_per_row();
     let sh = Shared {
         game: Phased::new(Game::new(Players::new(cfg.workers), cfg.seed, entropy(), cfg.map)),
         sessions: (0..cfg.workers).map(|_| Phased::new(Vec::new())).collect(),
-        tables: members.worker_rows(cfg.workers).into_iter().map(Table::new).collect(),
+        tables: (0..cfg.workers).map(|_| Table::new()).collect(),
         after_ingest: Barrier::new(cfg.workers),
         after_apply: Barrier::new(cfg.workers),
         cookies: Cookies::new(),
@@ -441,7 +435,7 @@ pub(crate) fn run(cfg: Config) -> io::Result<()> {
     std::thread::scope(|sc| {
         sc.spawn(|| sh.stats.print_forever());
         for (w, socks) in clones.into_iter().enumerate() {
-            sc.spawn(move || worker(w, sh, socks, wpr));
+            sc.spawn(move || worker(w, sh, socks));
         }
     });
     Ok(())

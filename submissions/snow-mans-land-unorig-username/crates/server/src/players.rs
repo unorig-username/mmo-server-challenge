@@ -40,8 +40,8 @@ pub struct Players {
     pub merit: Vec<u32>,
     /// Tick of the last accepted PING; NEVER before any.
     pub ping_at: Vec<u32>,
-    /// Per worker: one past the highest slot offset ever allocated. Never lowered, so a freed slot that
-    /// is still someone's member stays below it; `vis::view` scans only the membership words below it.
+    /// Per worker: one past the highest slot offset ever allocated. Never lowered; `vis_ref::view` scans
+    /// only the membership words below it.
     pub hi: Vec<usize>,
 }
 

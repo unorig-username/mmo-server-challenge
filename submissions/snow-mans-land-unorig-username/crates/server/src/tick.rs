@@ -752,12 +752,7 @@ pub(crate) struct SendScratch {
 /// address map. Whatever an EAGAIN leaves queued is dropped at the end, so no message outlives the call.
 /// Returns the phase's time split: the clock is read at the same points for every client every tick, so
 /// it adds a constant cost, not jitter.
-///
-/// # Safety
-/// `rows` is worker `w`'s membership rows (`Membership::worker_rows`), and no other thread touches the
-/// rows of the slots in `sess` until the call returns.
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: *mut u64, wpr: usize, w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) -> SendSplit {
+pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) -> SendSplit {
     let p = &g.players;
     let mut built = 0;
     let mut sp = SendSplit::default();
@@ -769,17 +764,12 @@ pub(crate) unsafe fn send(net: &mut Net, g: &Game, sess: &mut [Session], rows: *
     for s in sess.iter_mut() {
         let Some(slot) = s.slot.filter(|_| s.st == St::Open) else { continue };
         debug_assert!(slot - w * SLOTS_PER_WORKER < SLOTS_PER_WORKER);
-        // SAFETY: the caller's contract; the slot is one of worker w's, so its row lies in `rows`.
-        let row = unsafe { std::slice::from_raw_parts_mut(rows.add((slot - w * SLOTS_PER_WORKER) * wpr), wpr) };
         let joined_now = p.joined[slot] == tick;
-        if joined_now {
-            row.fill(0); // a new occupant of the slot starts seeing nobody
-        }
         x.frames.clear();
         if tick % core().hotspot.every_ticks == 0 && !joined_now {
             g.hotspot(&mut x.frames, tick); // joiners already got this period's in their WELCOME bundle
         }
-        view(tick, slot, p, &g.grid, row, &mut x.view);
+        view(tick, slot, p, &g.grid, &mut x.view);
         let tv = now_ns();
         sp.view += tv - t;
         sp.records += x.view.nrec as u64;

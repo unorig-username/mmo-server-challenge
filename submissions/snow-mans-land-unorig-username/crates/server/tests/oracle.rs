@@ -4,7 +4,7 @@
 
 use snow_mans_land_server::grid::Grid;
 use snow_mans_land_server::players::Players;
-use snow_mans_land_server::vis::{view, Membership, ViewOut};
+use snow_mans_land_server::vis::{view, ViewOut};
 use snow_mans_land_server::wire;
 use std::f64::consts::TAU;
 use tide::rng::SplitMix64;
@@ -67,7 +67,6 @@ struct Sim {
     used: Vec<bool>,
     next_id: usize,
     p: Players,
-    m: Membership,
     st: Stats,
 }
 
@@ -101,7 +100,6 @@ impl Sim {
         let s = self.p.alloc(0, id as u32, tick).expect("free slot");
         self.st.reused += self.used[s] as usize;
         self.used[s] = true;
-        self.m.clear_row(s);
         self.p.team[s] = (id % 3) as u8;
         (self.slot_of[id], self.pos[id], self.motion[id]) = (s, at, motion);
     }
@@ -161,7 +159,6 @@ fn run_world(n: usize, side: f32, sampled: bool, seed: u64) {
         used: vec![false; slots],
         next_id: 1,
         p,
-        m: Membership::new(slots),
         st: Stats::default(),
     };
     for _ in 0..3 {
@@ -241,7 +238,7 @@ fn run_world(n: usize, side: f32, sampled: bool, seed: u64) {
             let ctx = |sid: usize| format!("n={n} t={t} viewer={vid} subject={sid}");
             let vp = now[vid];
             let pr = &mut pairs[row * ids..(row + 1) * ids];
-            view(t, vs, &sim.p, &g, sim.m.row_mut(vs), &mut out);
+            view(t, vs, &sim.p, &g, &mut out);
 
             for &lid in &out.leaves {
                 let sid = lid as usize;
@@ -258,7 +255,7 @@ fn run_world(n: usize, side: f32, sampled: bool, seed: u64) {
                 pr[sid].member = true;
                 sim.st.infos += 1;
             }
-            for r in out.records.iter().map(|&i| g.recs()[i as usize]) {
+            for r in out.spans.iter().flat_map(|&(a, b)| a..b).map(|i| g.recs()[i as usize]) {
                 let sid = u32::from_le_bytes(r[..4].try_into().unwrap()) as usize;
                 assert_ne!(sid, vid, "{}: (6) self record", ctx(sid));
                 assert_ne!(pr[sid].last_rec, t, "{}: (7) duplicate record", ctx(sid));

@@ -1,67 +1,16 @@
-//! Per-viewer visibility (spec 6.4): near pass, phased far pass, leaves from the membership bitset.
+//! Per-viewer visibility (spec 6.4): near pass, phased far pass, and INFO and LEAVE from the grid's short
+//! history, with no per-viewer state.
 
 use crate::grid::{axis, bounds, d2, Grid, GRID};
-use crate::players::{Players, SLOTS_PER_WORKER};
-use std::cell::RefCell;
+use crate::players::Players;
 
-const NEAR2: f32 = 50.0 * 50.0;
-/// Players enter and leave view at 150 (CORE allows keeping them to 155).
 const VIEW: f32 = 150.0;
-/// The bots measure `(dx.powi(2) + dy.powi(2)).sqrt()` in f32, which rounds one ulp above 150 * 150 down
-/// to 150.0, so `d2 <= VIEW2` is exactly their "within 150".
-const VIEW2: f32 = (VIEW * VIEW).next_up();
-/// Bits whose index is 0 mod 4; shifted by p it selects phase-p slots (slot % 4 == bit % 4).
-const PHASE0: u64 = 0x1111_1111_1111_1111;
-
-thread_local! {
-    /// seen_p: members found in range this call; all zero between calls.
-    static SEEN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
-
-/// One bitset row per viewer slot, one bit per subject slot. Rows are viewer-major, so each worker's
-/// viewer rows form one contiguous chunk. A fresh slot's row must be zeroed (`clear_row`, or
-/// `row.fill(0)` on a row taken from a worker chunk) before its first `view`.
-pub struct Membership {
-    words: usize,
-    bits: Vec<u64>,
-}
-
-impl Membership {
-    pub fn new(slots: usize) -> Self {
-        let words = slots.div_ceil(64);
-        Membership { words, bits: vec![0; words * slots] }
-    }
-
-    /// Call when the slot is (re)allocated, before its first `view`.
-    pub fn clear_row(&mut self, viewer: usize) {
-        self.row_mut(viewer).fill(0);
-    }
-
-    pub fn row_mut(&mut self, viewer: usize) -> &mut [u64] {
-        &mut self.bits[viewer * self.words..(viewer + 1) * self.words]
-    }
-
-    /// Read before `worker_rows`: viewer v of worker w is
-    /// `chunk[(v - w * SLOTS_PER_WORKER) * wpr..][..wpr]`.
-    pub fn words_per_row(&self) -> usize {
-        self.words
-    }
-
-    /// One disjoint chunk per worker holding the rows of its `SLOTS_PER_WORKER` viewer slots.
-    pub fn worker_rows(&mut self, workers: usize) -> Vec<&mut [u64]> {
-        let rows: Vec<&mut [u64]> = self.bits.chunks_mut(SLOTS_PER_WORKER * self.words).collect();
-        assert_eq!(rows.len(), workers, "Membership::new(workers * SLOTS_PER_WORKER) expected");
-        rows
-    }
-}
 
 #[derive(Default)]
 pub struct ViewOut {
     /// Slots that need INFO before their first record this tick.
     pub info: Vec<usize>,
-    /// Grid indices of the STATE records (`Grid::recs`), near pass first.
-    pub records: Vec<u32>,
-    /// `records` as merged half-open runs of grid indices, and their count.
+    /// The STATE records as half-open runs of grid indices (`Grid::recs`), near pass first, and their count.
     pub spans: Vec<(u32, u32)>,
     pub nrec: usize,
     /// Slots of `leaves`, gathered before sorting.
@@ -74,89 +23,6 @@ pub struct ViewOut {
 /// a cell edge from hiding a player the distance test would accept.
 pub(crate) fn span(v: f32, r: f32) -> std::ops::RangeInclusive<usize> {
     axis(v - r - 0.01)..=axis(v + r + 0.01)
-}
-
-/// Spec 6.4 for one viewer at `tick`. `row` is this viewer's own membership row, the only state written.
-pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], out: &mut ViewOut) {
-    out.info.clear();
-    out.records.clear();
-    out.leaves.clear();
-    let ph = (tick % 4) as usize;
-    let (vx, vy) = (p.x[viewer], p.y[viewer]);
-    SEEN.with_borrow_mut(|seen| {
-        if seen.len() < row.len() {
-            seen.resize(row.len(), 0);
-        }
-        // near pass: every phase within 50; a row of cells is one contiguous range
-        for cy in span(vy, 50.0) {
-            let xs = span(vx, 50.0);
-            for i in g.run(cy * GRID + xs.start(), 0).start..g.run(cy * GRID + xs.end(), 3).end {
-                let s = g.slot(i);
-                let (x, y) = g.xy(i);
-                let (dx, dy) = (x - vx, y - vy);
-                if s == viewer || dx * dx + dy * dy > NEAR2 {
-                    continue;
-                }
-                let (w, b) = (s / 64, 1u64 << (s % 64));
-                if row[w] & b == 0 {
-                    row[w] |= b;
-                    out.info.push(s);
-                }
-                // marks phase-p members too: the far pass skips them, and unseen means LEAVE
-                seen[w] |= b;
-                out.records.push(i as u32);
-            }
-        }
-        // far pass: phase p only, (50, 150]; the viewer is at 0 and skipped
-        // shortcut: scans the whole square, corners too. Clipping rows to the circle's chord saved no net
-        // time (corner rejects cost under 1 ns; the per-row chord math cost sparse viewers more; perf
-        // findings A4), so retry it only if crowds get much denser.
-        for cy in span(vy, VIEW) {
-            for cx in span(vx, VIEW) {
-                for i in g.run(cy * GRID + cx, ph) {
-                    let (x, y) = g.xy(i);
-                    let (dx, dy) = (x - vx, y - vy);
-                    let d2 = dx * dx + dy * dy;
-                    if d2 <= NEAR2 || d2 > VIEW2 {
-                        continue;
-                    }
-                    let s = g.slot(i);
-                    let (w, b) = (s / 64, 1u64 << (s % 64));
-                    if row[w] & b == 0 {
-                        row[w] |= b;
-                        out.info.push(s);
-                    }
-                    seen[w] |= b;
-                    out.records.push(i as u32);
-                }
-            }
-        }
-        // leaves: phase-p members not seen are beyond 150 or dead. Members and seen bits are only ever
-        // slots below their worker block's high-water mark, so only those words are scanned (and cleared).
-        let mask = PHASE0 << ph;
-        for (k, &hi) in p.hi.iter().enumerate() {
-            let lo = k * (SLOTS_PER_WORKER / 64);
-            for w in lo..lo + hi.div_ceil(64) {
-                let mut gone = row[w] & mask & !seen[w];
-                seen[w] = 0;
-                if gone != 0 {
-                    row[w] &= !gone;
-                    while gone != 0 {
-                        out.leaves.push(p.id[w * 64 + gone.trailing_zeros() as usize]);
-                        gone &= gone - 1;
-                    }
-                }
-            }
-        }
-    });
-    out.spans.clear();
-    for &i in &out.records {
-        match out.spans.last_mut() {
-            Some(r) if r.1 == i => r.1 += 1,
-            _ => out.spans.push((i, i + 1)),
-        }
-    }
-    out.nrec = out.records.len();
 }
 
 /// Appends grid indices `a..b` to the records, merging with the last run.
@@ -173,11 +39,11 @@ fn push(out: &mut ViewOut, a: usize, b: usize) {
 }
 
 /// Spec 6.4 for one viewer at `tick`, with no per-viewer state: the same records, INFO and LEAVE, in
-/// the same order, as `vis_ref::view` with its membership rows. Membership just before the tick is
+/// the same order, as `vis_ref::view` (beee18d's view) with its membership rows. Membership just before the tick is
 /// `Grid::was`; with nobody joining or jumping in the last 4 ticks it reduces to "within 150 four ticks
 /// ago" for a phase-p subject and to "yes" for one within 50 now, so whole buckets are decided by their
 /// boxes and only the rest test members one by one.
-pub fn view2(tick: u32, v: usize, p: &Players, g: &Grid, out: &mut ViewOut) {
+pub fn view(tick: u32, v: usize, p: &Players, g: &Grid, out: &mut ViewOut) {
     use crate::grid::{NEAR2, VIEW2};
     out.info.clear();
     out.spans.clear();
@@ -337,13 +203,14 @@ pub fn view2(tick: u32, v: usize, p: &Players, g: &Grid, out: &mut ViewOut) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::CELL;
+    use crate::grid::{CELL, NEAR2, VIEW2};
+    use crate::players::SLOTS_PER_WORKER;
     use tide::rng::SplitMix64;
 
     /// Builds the grid, runs `view` and returns the recorded ids in output order.
     fn step(tick: u32, v: usize, p: &Players, g: &mut Grid, out: &mut ViewOut) -> Vec<u32> {
         g.build(p, tick);
-        view2(tick, v, p, g, out);
+        view(tick, v, p, g, out);
         out.spans.iter().flat_map(|&(a, b)| a..b).map(|i| u32::from_le_bytes(g.recs()[i as usize][..4].try_into().unwrap())).collect()
     }
 
@@ -494,7 +361,7 @@ mod tests {
             g.build(&p, tick);
             let all = g.run(GRID * GRID - 1, 3).end;
             for &v in &viewers {
-                view2(tick, v, &p, &g, &mut out);
+                view(tick, v, &p, &g, &mut out);
                 let d2 = |i: usize| {
                     let (x, y) = g.xy(i);
                     let (dx, dy) = (x - p.x[v], y - p.y[v]);

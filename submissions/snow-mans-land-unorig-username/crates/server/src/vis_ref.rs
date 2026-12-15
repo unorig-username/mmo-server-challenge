@@ -152,7 +152,7 @@ mod tests {
     const LANE: f32 = 1200.0;
     const WORKERS: usize = 2;
 
-    /// The implementation under test: the stateless `crate::vis::view2`, its runs expanded to grid indices.
+    /// The implementation under test: the stateless `crate::vis::view`, its runs expanded to grid indices.
     struct Under {
         out: crate::vis::ViewOut,
         records: Vec<u32>,
@@ -168,7 +168,7 @@ mod tests {
 
         /// (grid indices of the STATE records, INFO slots, LEAVE ids).
         fn view(&mut self, tick: u32, v: usize, p: &Players, g: &Grid) -> (&[u32], &[usize], &[u32]) {
-            crate::vis::view2(tick, v, p, g, &mut self.out);
+            crate::vis::view(tick, v, p, g, &mut self.out);
             self.records.clear();
             self.records.extend(self.out.spans.iter().flat_map(|&(a, b)| a..b));
             assert_eq!(self.records.len(), self.out.nrec);

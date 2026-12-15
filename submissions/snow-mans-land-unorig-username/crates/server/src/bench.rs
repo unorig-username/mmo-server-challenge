@@ -4,11 +4,10 @@
 //! `send` is off (`SendBatch::dry`).
 
 use crate::net::bind_ports;
-use crate::players::{Players, SLOTS_PER_WORKER};
+use crate::players::Players;
 use crate::server::{Msg, Net, Session, St};
 use crate::stats::Stats;
 use crate::tick::{self, Game, SendScratch};
-use crate::vis::Membership;
 use std::io;
 use std::net::UdpSocket;
 use std::sync::atomic::Ordering::Relaxed;
@@ -23,11 +22,8 @@ pub struct Bench {
     g: Game,
     sess: Vec<Vec<Session>>,
     nets: Vec<Net>,
-    members: Membership,
     scratch: Vec<SendScratch>,
     stats: Stats,
-    /// The last tick sent; a tick after a gap starts every viewer seeing nobody, as `Grid`'s epoch does.
-    last: Option<u32>,
     _sink: UdpSocket,
 }
 
@@ -64,9 +60,8 @@ impl Bench {
             net.batches.iter_mut().for_each(|b| b.dry = !send);
             nets.push(net);
         }
-        let (mut members, scratch) = (Membership::new(workers * SLOTS_PER_WORKER), (0..workers).map(|_| SendScratch::default()).collect());
-        small_pages(&mut members, workers);
-        Ok(Bench { g, sess, nets, members, scratch, stats, last: None, _sink: sink })
+        let scratch = (0..workers).map(|_| SendScratch::default()).collect();
+        Ok(Bench { g, sess, nets, scratch, stats, _sink: sink })
     }
 
     pub fn players(&mut self) -> &mut Players {
@@ -76,40 +71,18 @@ impl Bench {
     /// The grid from the current positions, then each worker's send phase in turn, after its clients ack
     /// everything sent so far.
     pub fn tick(&mut self, tick: u32) -> Vec<WorkerTick> {
-        if self.last.is_some_and(|l| l.wrapping_add(1) != tick) {
-            self.members = Membership::new(self.g.players.alive.len());
-        }
-        self.last = Some(tick);
         self.g.grid.build(&self.g.players, tick);
-        let wpr = self.members.words_per_row();
         let mut out = Vec::new();
-        for (w, rows) in self.members.worker_rows(self.sess.len()).into_iter().enumerate() {
+        for w in 0..self.sess.len() {
             for s in &mut self.sess[w] {
                 s.out.on_ack(s.max_sent + 1);
             }
-            // SAFETY: `rows` is worker w's own chunk, borrowed for the call.
-            let split = unsafe { tick::send(&mut self.nets[w], &self.g, &mut self.sess[w], rows.as_mut_ptr(), wpr, w, tick, &mut self.scratch[w], &self.stats) };
+            let split = tick::send(&mut self.nets[w], &self.g, &mut self.sess[w], w, tick, &mut self.scratch[w], &self.stats);
             let st = &self.stats;
             let errs = st.eagain.swap(0, Relaxed) + st.other_err.swap(0, Relaxed);
             out.push(WorkerTick { split, dgrams: st.tx_pkts.swap(0, Relaxed), bytes: st.tx_bytes.swap(0, Relaxed), errs });
         }
         out
-    }
-}
-
-/// Keeps the membership rows out of transparent huge pages. On the Docker Desktop dev VM, rows in huge
-/// pages make `view` about 1.7x slower, and which rows get them depends on the VM's free memory when they
-/// first fault, so timings swung between runs. Small pages are also what a host with THP in `madvise`
-/// mode gives the server, which never asks for huge pages.
-fn small_pages(m: &mut Membership, workers: usize) {
-    let rows = m.worker_rows(workers);
-    let (start, end) = (rows[0].as_ptr() as usize, rows[workers - 1].as_ptr_range().end as usize);
-    // SAFETY: sysconf has no memory effects; madvise covers whole pages inside the rows' own allocation
-    // and only changes how they are backed, not their contents.
-    unsafe {
-        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
-        let a = start.next_multiple_of(page);
-        libc::madvise(a as *mut libc::c_void, (end - a) / page * page, libc::MADV_NOHUGEPAGE);
     }
 }
 
@@ -170,12 +143,10 @@ pub(crate) mod tests {
         for t in 400..800 {
             // Bench::tick, counting only inside tick::send
             b.g.grid.build(&b.g.players, t);
-            let wpr = b.members.words_per_row();
-            for (w, rows) in b.members.worker_rows(2).into_iter().enumerate() {
+            for w in 0..2 {
                 b.sess[w].iter_mut().for_each(|s| s.out.on_ack(s.max_sent + 1));
                 ALLOCS.set(Some(0));
-                // SAFETY: `rows` is worker w's own chunk, borrowed for the call.
-                unsafe { tick::send(&mut b.nets[w], &b.g, &mut b.sess[w], rows.as_mut_ptr(), wpr, w, t, &mut b.scratch[w], &b.stats) };
+                tick::send(&mut b.nets[w], &b.g, &mut b.sess[w], w, t, &mut b.scratch[w], &b.stats);
                 n += ALLOCS.take().unwrap();
             }
         }
@@ -239,7 +210,6 @@ pub(crate) mod tests {
         }
         let [mut want, mut got] = bs;
         let sid = |m: &[u8]| u32::from_le_bytes(m[1..5].try_into().unwrap());
-        let wpr = got.members.words_per_row();
         for t in 0..6 {
             want.tick(t);
             let toks = tokens(&want);
@@ -251,7 +221,7 @@ pub(crate) mod tests {
             // Bench::tick, with the send phase on one thread per worker
             got.g.grid.build(&got.g.players, t);
             got.sess.iter_mut().flatten().for_each(|s| s.out.on_ack(s.max_sent + 1));
-            let tables: Vec<Table> = got.members.worker_rows(workers).into_iter().map(Table::new).collect();
+            let tables: Vec<Table> = (0..workers).map(|_| Table::new()).collect();
             tables.iter().zip(&mut got.sess).for_each(|(tb, s)| tb.open(s));
             let socks: Vec<Vec<Vec<UdpSocket>>> = (0..workers).map(|_| got.nets.iter().map(|n| n.socks.iter().map(|s| s.try_clone().unwrap()).collect()).collect()).collect();
             let (g, stats, tables) = (&got.g, &got.stats, &tables);
@@ -266,7 +236,7 @@ pub(crate) mod tests {
                             nets.iter_mut().flat_map(|n| &mut n.batches).for_each(|b| (b.dry, b.tap) = (true, Some(Vec::new())));
                             SLOW.set(me == 0);
                             // SAFETY: phase 3 as in the server: the game is read-only and every table was opened above.
-                            unsafe { send_phase(me, tables, &mut nets, g, wpr, t, &mut SendScratch::default(), stats) };
+                            unsafe { send_phase(me, tables, &mut nets, g, t, &mut SendScratch::default(), stats) };
                             nets.into_iter().enumerate().flat_map(|(v, n)| n.batches.into_iter().enumerate().flat_map(move |(k, b)| b.tap.unwrap().into_iter().map(move |m| ((v, k), m.1)))).collect()
                         })
                     })
@@ -304,7 +274,7 @@ pub(crate) mod tests {
     /// for the walkers), and again when every join bundle gained a RESUME_TOKEN (the only change: with
     /// it switched off the merged build matches the old hash; the random token bytes are zeroed), and again when
     /// a tick after a gap (11 to 1200, 1201 to 1300) began restarting every view from nobody, as the
-    /// stateless view's epoch does (every player gets INFO again, and nobody a LEAVE). The scene has joins, near and phased far records, multi-segment clients, leaves
+    /// stateless view's epoch (`Grid::epoch`) does (every player gets INFO again, and nobody a LEAVE). The scene has joins, near and phased far records, multi-segment clients, leaves
     /// and re-entries, extension pushes (a MINIMAP on tick 1300) and a hotspot tick.
     #[test]
     fn fixed_scene_bytes_unchanged() {
