@@ -46,7 +46,7 @@ export const nearBox = (a, x0, y0, x1, y1, gap) => x0 < a.x1 + gap && a.x0 - gap
 
 // Per-frame buffers, reused so draw's own code allocates nothing per player (sort's work array aside).
 const order = [], marks = [], looks = [], tops = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
-const nameE = [], nameX = [], nameY = []; // this frame's names (player, x, baseline), drawn after the world labels are placed
+const nameE = [], nameX = [], nameY = [], shown = []; // this frame's names (player, x, baseline), drawn after the world labels are placed
 let tile = null, pat = null, patFor = null; // the snow tile and its pattern for the context it was made on
 let crowd = false, meRef = null; // meRef: this frame's you, for person()
 let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, sumX = new Float64Array(0), sumY = sumX;
@@ -564,13 +564,15 @@ export function draw(g, s) {
   // her halo shows over the fog out to FOG_FAR, the arrow takes over past it
   if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR) && shows(s.queen, 'queen')) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
   // names last of the labels: pixel text in ink on a white edge, its bottom at nameY, faded as the fog would have; none
-  // within NAME_GAP px of your label, nor on anything placed (a name is the first thing to give way); then your label on
-  // top of them all
+  // within NAME_GAP px of your label, nor on anything placed (a name is the first thing to give way), nor on a name drawn
+  // before it; then your label on top of them all
   const name = { scale: z, color: INK, outline: '#fff', align: 'center' };
+  shown.length = 0;
   for (let j = 0; j < nameE.length; j++) {
     const e = nameE[j], hw = measure(e.name, z) / 2 + z, d = Math.hypot(e.x - px, e.y - py), a = Math.min(1, (FOG_FAR - d) / (FOG_FAR - FOG_NEAR));
     if (a <= 0 || (you && nearBox(you, nameX[j] - hw, nameY[j] - fs - z, nameX[j] + hw, nameY[j] + z, (NAME_GAP * k) / PX_PER_UNIT))) continue;
-    if (hits(placed, nameX[j], nameY[j] + z, 2 * hw, fs + 2 * z)) continue;
+    if (hits(placed, nameX[j], nameY[j] + z, 2 * hw, fs + 2 * z) || hits(shown, nameX[j], nameY[j] + z, 2 * hw, fs + 2 * z)) continue;
+    shown.push({ x: nameX[j], y: nameY[j] + z, w: 2 * hw, h: fs + 2 * z });
     if (a < 1) g.globalAlpha = a;
     drawText(g, e.name, nameX[j], nameY[j] - fs, name);
     if (a < 1) g.globalAlpha = 1;

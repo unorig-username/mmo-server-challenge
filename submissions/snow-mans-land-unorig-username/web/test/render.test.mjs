@@ -112,7 +112,9 @@ test('draw: over 60 on screen is a crowd until under 50: names thin and all prey
   const yetis = (n) => [p(9999, 5000, 5250, 1, ROLE.YETI), ...Array.from({ length: n }, (_, i) => p(100 + i, 4905 + (i % 10) * 20, 4935 + Math.floor(i / 10) * 20, 1 + (i % 3), ROLE.YETI))];
   for (const [n, crowd] of [[49, false], [60, false], [61, true], [50, true], [49, false]]) {
     const { ops, rects } = frame(me, yetis(n)), clear = yetis(n).filter((e) => Math.hypot(e.x - me.x, e.y - me.y) < 150).length; // a name past the fog's far edge is not drawn
-    assert.deepEqual([drewAll(rects, [...names(n), 'p9999']), count(ops, CHEV), count(ops, PIP)], crowd ? [3, 1, n - 1] : [clear, n, 0], `${n} on screen (3 within 70)`);
+    const drawn = drewAll(rects, [...names(n), 'p9999']); // outside a crowd every name in the clear may show, those that would overprint one before them give way
+    assert.ok(crowd ? drawn >= 1 && drawn <= 3 : drawn > 3 && drawn <= clear, `${n} on screen (3 within 70): ${drawn} names`);
+    assert.deepEqual([count(ops, CHEV), count(ops, PIP)], crowd ? [1, n - 1] : [n, 0], `${n} on screen: marks`);
     assert.deepEqual(['wrap!', 'freeze!', 'topple!'].map((t) => drew(rects, t, 4, '#3ddc84') >= 0), [true, false, false], 'an Elf wraps');
   }
 });
@@ -586,4 +588,14 @@ test('draw: a tall prop half under a HUD plate is left out, so its stub never re
   const shown = (layout) => { const g = pixelStub(true); draw(g, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: null, next: null, overlays: [], makeCanvas: mk, layout }); return g.rec.rects.length; };
   const plate = { x: X, y: Y - 6, w: 40, h: 10 }; // over the prop's top, its foot showing
   assert.ok(shown(() => [plate]) < shown(() => []), 'fewer rects with the prop left out');
+});
+
+test('draw: two names that would overprint: the later one gives way, so no garbled pair', () => {
+  const me = p(1, 5000, 5000, 0), a = p(7, 5000, 4920, 2), b = { ...p(8, 5003, 4921, 3), name: 'p8x' };
+  const g = pixelStub(true);
+  draw(g, { w: 427, h: 267, cam: [5000, 5000], time: 1000, self: me, ents: [a, b], drop: null, next: null, overlays: [], makeCanvas: mk });
+  assert.equal([drew(g.rec.rects, 'p7', 1), drew(g.rec.rects, 'p8x', 1)].filter((i) => i >= 0).length, 1);
+  const apart2 = pixelStub(true);
+  draw(apart2, { w: 427, h: 267, cam: [5000, 5000], time: 1000, self: me, ents: [a, { ...b, x: 5080 }], drop: null, next: null, overlays: [], makeCanvas: mk });
+  assert.equal([drew(apart2.rec.rects, 'p7', 1), drew(apart2.rec.rects, 'p8x', 1)].filter((i) => i >= 0).length, 2, 'apart, both show');
 });
