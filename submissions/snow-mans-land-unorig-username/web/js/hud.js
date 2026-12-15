@@ -574,31 +574,37 @@ export class Hud {
       }
     }
     // pop-ups over the plate on ink plates, newest lowest, rising 3 pixels: laid out here, over their whole rise, so
-    // names give way to them and banners keep off them
+    // names give way to them and banners keep off them; each at the nearest clear spot on screen, else left out
     this.pops = this.pops.filter((pp) => o.time - pp.at < POP_MS);
     L.pops = [];
     if (me) {
       const x = v.sx(me.x);
-      this.pops.forEach((pp, i) => {
-        const t = o.time - pp.at, w = measure(pp.text, q) + 6 * q, y0 = L.popY - 11 * q - (this.pops.length - 1 - i) * 14 * q;
-        L.pops.push({ text: pp.text, x, y: y0 - 3 * q * (t / POP_MS), w, a: popAlpha(t) });
-        lay.push([x - w / 2, y0 - 3 * q, w, 15 * q]); // its rise and the shadow under it
-      });
+      for (let i = this.pops.length - 1; i >= 0; i--) { // newest first, so it gets the spot nearest you
+        const pp = this.pops[i], t = o.time - pp.at, w = measure(pp.text, q) + 6 * q, y0 = L.popY - 11 * q - (this.pops.length - 1 - i) * 16 * q;
+        const at = clearSpot(lay, full, w, 15 * q, x - w / 2, y0 - 3 * q, q); // its rise and the shadow under it
+        if (!at) continue;
+        L.pops.push({ text: pp.text, x: at[0] + w / 2, y: at[1] + 3 * q - 3 * q * (t / POP_MS), w, a: popAlpha(t) });
+        lay.push([at[0], at[1], w, 15 * q]);
+      }
     }
     // a panel's top: at 0.30h; raised clear of the director line while that stays under the team panel, else under you, over the ticker
     const dock = (ph) => { const y = v.h * 0.3 - ph / 2, up = plateTop - ph - 2 * q; return y <= up ? y : up >= m + 64 * q ? up : Math.min(v.h * 0.64, tickTop - ph - 2 * q); };
+    // the slot panel at the nearest spot to its dock clear of all laid out so far, else over a movable piece before a panel
+    const slotAt = (w, h) => {
+      const at = clearSpot(lay, full, w, h, cx - w / 2, dock(h), G) || clearSpot(boxes, full, w, h, cx - w / 2, dock(h), G) || [cx - w / 2, dock(h)];
+      lay.push([at[0], at[1], w, h]);
+      return at;
+    };
     const above = Math.min(plateTop, top0) - G;
     if (top?.kind === 'role') { // "YOU'RE A YETI!" over its beats line, on a panel edged in your team colour, docked
       // as the other slot panels (clear of the director line), and narrow enough to sit between the team panel and the badge
       const gap = 2 * Math.min(cx - (m + PW * q), rx - cx) - 4 * q, [hi, sub] = top.lines, sc = fit(hi, 2 * q, Math.min(v.w * 0.9, gap) - 12 * q);
-      const w = Math.max(measure(hi, sc), measure(sub, q)) + 12 * q, h = 7 * sc + 21 * q, py = dock(h);
-      lay.push([cx - w / 2, py, w, h]);
-      L.slot = { kind: 'role', hi, sub, sc, w, h, py, chip: top.chip };
+      const w = Math.max(measure(hi, sc), measure(sub, q)) + 12 * q, h = 7 * sc + 21 * q, [px, py] = slotAt(w, h);
+      L.slot = { kind: 'role', hi, sub, sc, w, h, px, py, chip: top.chip };
     } else if (top && top.kind !== 'banner') { // a panel at 0.30h: line 1 big after your team's chip (and the crown offer's C key after it), line 2 small
       const [l1, l2] = top.lines, chip = top.chip ? 11 * q : 0, kw = top.keyC ? keyW('C', q) + 3 * q : 0, sc = fit(l1, 2 * q, v.w * 0.9 - chip - kw), s2 = l2 ? fit(l2, q, v.w * 0.9) : q;
-      const w1 = chip + measure(l1, sc) + kw, pw = Math.max(w1, l2 ? measure(l2, s2) : 0) + 12 * q, ph = 10 * q + Math.max(7 * sc, 12 * q) + (l2 ? 5 * q + 7 * s2 : 0), py = dock(ph);
-      lay.push([cx - pw / 2, py, pw, ph]);
-      L.slot = { kind: 'panel', l1, l2, chip: top.chip, keyC: top.keyC, sc, s2, w1, kw, pw, ph, py, ch: chip };
+      const w1 = chip + measure(l1, sc) + kw, pw = Math.max(w1, l2 ? measure(l2, s2) : 0) + 12 * q, ph = 10 * q + Math.max(7 * sc, 12 * q) + (l2 ? 5 * q + 7 * s2 : 0), [px, py] = slotAt(pw, ph);
+      L.slot = { kind: 'panel', l1, l2, chip: top.chip, keyC: top.keyC, sc, s2, w1, kw, pw, ph, px, py, ch: chip };
     }
     // the announcer's banner for 2.5 s, a size bigger as it pops in, fading out: high, above you and clear of the slot
     // panel, or low (under your feet, over the ticker) when the goal arrow points up; none in the truce, whose banner is the win's
@@ -736,19 +742,20 @@ export class Hud {
       T(b.hi, mx, b.by + 2 * q + b.sc - b.grow * 3.5, { scale: b.sc + b.grow, color: b.color, outline: '#fff', align: 'center' });
       b.ls.forEach((l, i) => T(l, mx, b.by + 2 * q + 8 * b.sc + 4 * q + 9 * b.s2 * i, { scale: b.s2, color: INK, outline: '#fff', align: 'center' }));
     };
-    const sl = L.slot, cx = v.w / 2;
+    const sl = L.slot;
     if (sl?.kind === 'shout') shout(sl);
     else if (sl?.kind === 'role') {
-      panel(cx - sl.w / 2, sl.py, sl.w, sl.h, sl.chip);
-      T(sl.hi, cx, sl.py + 5 * q, { scale: sl.sc, color: GOLD, shadow: INK, align: 'center' });
-      T(sl.sub, cx, sl.py + 9 * q + 7 * sl.sc, { color: OK, align: 'center' });
+      const mx = sl.px + sl.w / 2;
+      panel(sl.px, sl.py, sl.w, sl.h, sl.chip);
+      T(sl.hi, mx, sl.py + 5 * q, { scale: sl.sc, color: GOLD, shadow: INK, align: 'center' });
+      T(sl.sub, mx, sl.py + 9 * q + 7 * sl.sc, { color: OK, align: 'center' });
     } else if (sl) {
-      const x1 = cx - sl.w1 / 2;
-      panel(cx - sl.pw / 2, sl.py, sl.pw, sl.ph);
+      const mx = sl.px + sl.pw / 2, x1 = mx - sl.w1 / 2;
+      panel(sl.px, sl.py, sl.pw, sl.ph);
       if (sl.chip) { R(INK, x1, sl.py + 5 * q, 8 * q, 8 * q); R(sl.chip, x1 + q, sl.py + 6 * q, 6 * q, 6 * q); }
       T(sl.l1, x1 + sl.ch, sl.py + 5 * q, { scale: sl.sc });
       if (sl.keyC) keycap('C', x1 + sl.w1 - sl.kw + 3 * q, sl.py + 4 * q);
-      if (sl.l2) T(sl.l2, cx, sl.py + 10 * q + Math.max(7 * sl.sc, 12 * q), { scale: sl.s2, color: SNOW_SH, align: 'center' });
+      if (sl.l2) T(sl.l2, mx, sl.py + 10 * q + Math.max(7 * sl.sc, 12 * q), { scale: sl.s2, color: SNOW_SH, align: 'center' });
     }
     if (L.ann) { g.globalAlpha = L.ann.alpha; shout(L.ann); g.globalAlpha = 1; }
     const ts = L.toast;

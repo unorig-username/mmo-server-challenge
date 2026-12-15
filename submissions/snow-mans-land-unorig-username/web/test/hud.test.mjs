@@ -1258,3 +1258,26 @@ test('Hud.layout: a long director line wraps at 1920 instead of running across t
   const L = h.layout(v, { tick: 1510, time: 0, paint: null, self: { x: 960, y: 480, team: 0 }, next: null });
   assert.ok(L.plate.lines.length >= 2 && L.plate.w <= 960, `${L.plate.lines}`);
 });
+
+test('Hud.layout: with every movable piece up at once, every rect in cover is on screen and clear of every other', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] }); // the toast's expiry
+  for (const [cw, ch] of [[1280, 800], [1024, 640], [800, 600], [1920, 1080]]) for (const dpr of [1, 2]) for (const youF of [0.5, 0.08, 0.3]) {
+    const W = cw * dpr, H = ch * dpr, h = new Hud(names);
+    h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+    h.board = Array.from({ length: 5 }, (_, i) => ({ name: `player${i}`, team: i & 3, points: 100 - i })); h.boardRound = 1; h.n = 1;
+    h.ticker = [{ text: 'Kai (Evergreens) triggered SNOWMAGEDDON!', team: 1, at: 0 }];
+    h.think(me({ tick: 1500, x: 2999, volunteer: true }));
+    h.think(me({ tick: 1510, x: 2999, volunteer: true, role: ROLE.YETI })); // a role flip: the role slot, and its pop-up
+    assert.equal(slotTop(h.slot, 1510)?.kind, 'role');
+    h.popup("Suit up! You're a Yeti", 0); h.popup('+1 present', 0);
+    h.pa.cur = { kind: 'match', lines: ['MATCH POINT!', 'The Evergreens are one sleigh load from winning'], color: TEAMS[1].color, at: 1505, k: 0, w: 0, up: false };
+    toast("You're a snowman. Move to thaw.");
+    const S = Math.max(2, Math.round(H / 270)), y0 = Math.round(H * youF);
+    const v = { w: W, h: H, k: dpr, sx: (x) => x, sy: (y) => y, you: { x0: W / 2 - 20 * dpr, y0, x1: W / 2 + 20 * dpr, y1: y0 + 30 * dpr, y2: y0 + 40 * dpr }, lift: { w: 128 * S, h: 15 * S }, S };
+    const L = h.layout(v, { tick: 1515, time: 400, paint: null, self: { x: W / 2, y: y0 + 34 * dpr, team: 0, role: ROLE.YETI, name: 'Gus' }, next: null });
+    const at = `${cw}x${ch} DPR ${dpr} you at ${youF}`;
+    assert.ok(L.plate && L.pops.length === 2 && L.slot?.kind === 'role' && L.ann && L.toast && L.lift, `${at}: every piece laid out`);
+    for (const r of L.cover) assert.ok(r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= W && r[1] + r[3] <= H, `${at}: ${r} on screen`);
+    for (let i = 0; i < L.cover.length; i++) for (let j = i + 1; j < L.cover.length; j++) assert.ok(apart(L.cover[i], L.cover[j]), `${at}: ${L.cover[i]} and ${L.cover[j]} apart`);
+  }
+});
