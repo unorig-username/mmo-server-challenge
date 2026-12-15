@@ -123,6 +123,16 @@ test('wrapTo: n balanced lines, never n + 1 with a word left over', () => {
   assert.deepEqual(wrapTo('a verylongword b', 2), wrap('a verylongword b', measure('a verylongword')));
 });
 
+test('wrap breaks at a \' · \' separator and drops it, so no line starts or ends with a lone dot', () => {
+  const t = "Deliver: meet your Queen at Santa's ring · melts 0:42 · or Yeti Pass 3 s (2 suits)";
+  for (let n = 2; n <= 4; n++) {
+    const ls = wrapTo(t, n);
+    for (const l of ls) assert.ok(!l.startsWith('·') && !l.endsWith('·'), `${n}: ${ls.join(' / ')}`);
+  }
+  for (let w = 40; w <= measure(t); w += 7) for (const l of wrap(t, w)) assert.ok(!/^·|·$/.test(l), `${w}: ${l}`);
+  assert.deepEqual(wrap('a · b', 1000), ['a · b'], 'kept mid-line');
+});
+
 // The string and template literal texts of JS source (a template's parts without its ${} expressions), skipping
 // comments and regex literals: enough of a lexer for our own client code.
 // string and template literal texts of JS source (template parts without their ${} expressions), skipping comments and regexes

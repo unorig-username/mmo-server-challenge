@@ -50,14 +50,15 @@ export function measure(text, scale = 1) {
   return n ? (w + n - 1) * scale : 0;
 }
 
-// text broken at spaces into lines no wider than maxW px at scale 1 (a single word wider than that stays whole)
+// text broken at spaces into lines no wider than maxW px at scale 1 (a single word wider than that stays whole). A ' · '
+// separator is a break of its own: a line that breaks there drops it, so no line starts or ends with a lone dot.
 export function wrap(text, maxW) {
   const lines = [];
-  for (const word of text.split(' ')) {
-    const last = lines.length - 1;
-    if (last >= 0 && measure(`${lines[last]} ${word}`) <= maxW) lines[last] += ` ${word}`;
+  text.split(' · ').forEach((part, i) => part.split(' ').forEach((word, j) => {
+    const last = lines.length - 1, join = i && !j ? ' · ' : ' ';
+    if (last >= 0 && measure(`${lines[last]}${join}${word}`) <= maxW) lines[last] += `${join}${word}`;
     else lines.push(word);
-  }
+  }));
   return lines;
 }
 
