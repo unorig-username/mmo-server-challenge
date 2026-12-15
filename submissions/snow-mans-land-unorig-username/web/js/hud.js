@@ -457,12 +457,16 @@ export class Hud {
     const T = (str, x, y, opt) => drawText(g, str, Math.round(x), Math.round(y), { scale: q, color: '#fff', ...opt });
     const panel = (x, y, w, h, edge = INK) => { R(edge, x, y, w, h); R(NAVY, x + q, y + q, w - 2 * q, h - 2 * q); R(NAVY_HI, x + q, y + q, w - 2 * q, q); };
     const fit = (str, want, max) => { let sc = want; while (sc > 1 && measure(str, sc) > max) sc--; return sc; }; // the biggest whole scale that fits
-    const keyW = (k) => measure(k, q) + 4 * q;
-    const keycap = (k, x, y) => { // an 11-pixel key, pressed every other half second
+    const keyW = (k) => measure(k, q) + 6 * q; // a 1-pixel rim and 2 pixels of face either side of the legend
+    // An 11-pixel key, pressed every other half second: a light rim, a dark face with a white legend (dark strokes on a
+    // white face bled away under the CRT bloom), 1 pixel of face over and under it, and a shaded lip below that the
+    // press sinks into. Snapped to whole pixels so rim, face and legend never drift apart.
+    const keycap = (k, x, y) => {
       const d = Math.floor(o.time / 500) % 2 ? q : 0, w = keyW(k);
-      R(INK, x, y + d, w, 11 * q - d); R('#fff', x + q, y + q + d, w - 2 * q, 8 * q - d);
-      if (!d) R(SNOW_DK, x + q, y + 9 * q, w - 2 * q, q);
-      T(k, x + 2 * q, y + q + d, { color: INK });
+      x = Math.round(x); y = Math.round(y);
+      R(SNOW_SH, x, y + d, w, 11 * q - d); if (!d) R(SNOW_DK, x + q, y + 10 * q, w - 2 * q, q);
+      R(INK, x + q, y + q + d, w - 2 * q, 9 * q);
+      T(k, x + 3 * q, y + 2 * q + d);
     };
     const icon = (r, x, y) => { // a 9-pixel role icon: a Yeti's face, a crown, an Elf's hat
       const p = (col, a, b, w = 1, h = 1) => R(col, x + a * q, y + b * q, w * q, h * q);

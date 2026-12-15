@@ -7,6 +7,7 @@ import { decodeFlags, ROLE } from '../js/roles.js';
 import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
 import { teamRamp } from '../js/pixel/palette.js';
+import { measure } from '../js/pixel/font.js';
 
 const names = (id) => ({ 7: 'Kai' })[id] || '';
 // The SCORES fields a test leaves out: every team on 0 (the announcer reads them all).
@@ -504,6 +505,33 @@ test('Hud.draw: the C keycap on a director line that starts with "Press C", SPAC
   assert.deepEqual(keycaps({ x: 4600 }), ["Press C: be your team's Queen", ['C']]);
   assert.deepEqual(keycaps({ x: 2999, volunteer: true }), ['Hold Space as you walk: your splats paint snow for Team Candy Cane', ['SPACE']]);
   assert.deepEqual(keycaps({ lastPick: 1440, x: 5000 }), ['Next present in 0:07 · or press C to be Queen', []]);
+});
+
+// WCAG relative luminance and contrast ratio, to check a keycap's legend against its face
+const lum = (hex) => { if (hex.length === 4) hex = hex.replace(/\w/g, '$&$&'); const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+
+test('Hud.draw: the SPACE and C keycaps fit their legend with padding, on whole pixels, at 1280x800 DPR 1 and DPR 2', () => {
+  for (const [h, time] of [[800, 0], [1600, 0], [1600, 500]]) {
+    const q = h === 800 ? 2 : 5; // pixelScale(h) - 1
+    for (const [o, key] of [[{ x: 2999, volunteer: true }, 'SPACE'], [{ x: 4600 }, 'C']]) {
+      const hud = new Hud(names), g = pixelStub();
+      hud.hello({ roundLen: 6000, roundOffset: 600, targets: {} });
+      hud.think(me(o));
+      hud.draw(g, { w: h * 1.6, h, k: 1, sx: (x) => x + 0.5, sy: (y) => y + 0.5 }, { tick: 1500, time, paint: null, self: { x: h * 0.8, y: h * 0.6, team: 0 }, next: null });
+      const [tx, ty, sc, ink] = g.rec.at[g.rec.texts.indexOf(key)], tw = measure(key, sc), at = `${key} at h ${h}, ${time} ms`;
+      assert.equal(sc, q, at);
+      assert.ok(Number.isInteger(tx) && Number.isInteger(ty), `${at}: legend on whole pixels`);
+      // the cap's rects: those around the legend, smallest first; the face is the smallest, the rim the next
+      const around = g.rec.rects.filter(([x, y, w, hh]) => x <= tx && y <= ty && x + w >= tx + tw && y + hh >= ty + 7 * q).sort((a, b) => a[2] * a[3] - b[2] * b[3]);
+      const [face, rim] = around;
+      for (const r of [face, rim]) assert.ok(r.slice(0, 4).every(Number.isInteger), `${at}: ${r} on whole pixels`);
+      assert.ok(tx - face[0] >= 2 * q && face[0] + face[2] - (tx + tw) >= 2 * q, `${at}: 2 px of face either side of the legend`);
+      assert.ok(ty - face[1] >= q && face[1] + face[3] - (ty + 7 * q) >= q, `${at}: 1 px of face over and under the legend`);
+      assert.ok(contrast(ink, face[4]) >= 7, `${at}: legend ${ink} on face ${face[4]}`);
+      assert.ok(contrast(rim[4], '#1d2244') >= 3, `${at}: rim ${rim[4]} stands out on the navy plate`);
+    }
+  }
 });
 
 test('beatsLine: who each role beats and runs from', () => {
