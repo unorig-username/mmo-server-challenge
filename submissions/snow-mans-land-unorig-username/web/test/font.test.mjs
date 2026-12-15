@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GLYPH_H, measure, drawText, wrap } from '../js/pixel/font.js';
+import { GLYPH_H, measure, drawText, wrap, wrapTo } from '../js/pixel/font.js';
 import { shade, teamRamp, INK, SNOW } from '../js/pixel/palette.js';
 import { TEAMS } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
@@ -107,4 +107,17 @@ test('wrap breaks at spaces so every line fits, and keeps a word too long for an
   for (const l of lines) assert.ok(measure(l) <= 60, l);
   assert.equal(lines.join(' '), 'Carry presents from Santa\'s ring to your Queen.');
   assert.deepEqual(wrap('SUPERCALIFRAGILISTIC', 30), ['SUPERCALIFRAGILISTIC']);
+});
+
+test('wrapTo: n balanced lines, never n + 1 with a word left over', () => {
+  const t = "Lift-off 0:01: splat Santa's ring! Candy Cane 5% vs Frostbites 46%";
+  assert.equal(wrap(t, Math.ceil(measure(t) / 3)).length, 4, 'the old even split leaves a 4th line');
+  for (const n of [1, 2, 3, 4]) {
+    const ls = wrapTo(t, n), w = Math.max(...ls.map((l) => measure(l)));
+    assert.ok(ls.length <= n, `${n}: ${ls.join(' / ')}`);
+    assert.equal(ls.join(' '), t, 'every word kept, in order');
+    assert.ok(wrap(t, w - 1).length > n, `${n}: the narrowest width that fits`);
+  }
+  assert.deepEqual(wrapTo('one', 3), ['one']);
+  assert.deepEqual(wrapTo('a verylongword b', 2), wrap('a verylongword b', measure('a verylongword')));
 });

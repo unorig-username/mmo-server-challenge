@@ -61,6 +61,14 @@ export function wrap(text, maxW) {
   return lines;
 }
 
+// text in at most n lines of balanced width: wrap() at the narrowest width (binary searched, at scale 1) that still gives
+// n lines or fewer, so a 2-line text never wraps to 3 with one word left over
+export function wrapTo(text, n) {
+  let lo = Math.max(...text.split(' ').map((w) => measure(w))), hi = measure(text);
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (wrap(text, mid).length <= n) hi = mid; else lo = mid + 1; }
+  return wrap(text, lo);
+}
+
 function pass(g, text, x, y, s, color) {
   g.fillStyle = color;
   for (const ch of text) {
