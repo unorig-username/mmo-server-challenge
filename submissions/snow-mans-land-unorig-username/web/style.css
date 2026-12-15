@@ -25,8 +25,8 @@ canvas { display: block; width: 100vw; height: 100vh; }
 #title .nmart[hidden] + input[type=text] { color: #12202b; }
 #title .nmart[hidden] + input[type=text]::placeholder { color: #8a9fae; }
 #title input[type=text]:focus { border-color: #2F5BD3; }
-/* the title's toast, the HUD's pixel plate over the bottom of the screen */
-#title .ttoast { position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); pointer-events: none; }
+/* the title's toast, the HUD's pixel plate under the shorter column, on whole device pixels */
+#title .ttoast { position: absolute; left: 0; top: 0; pointer-events: none; } /* placed by ui.js placeToast */
 .teams { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; width: 100%; }
 .team { text-align: left; padding: 6px 8px; background: #f4f8fb; border: 3px solid #12202b; border-radius: 0; box-shadow: 3px 3px 0 #12202b; cursor: pointer; font: inherit; color: inherit; }
 /* picked: a white ring then an ink ring hugging the team-colour border, so no team's border (Yellow Snow's amber

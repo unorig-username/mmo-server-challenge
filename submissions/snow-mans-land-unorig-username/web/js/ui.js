@@ -154,7 +154,7 @@ function paintName(root) {
   cv.style.width = `${cv.width * artScale}px`;
   root.style.setProperty('--px', artScale);
 }
-// The title's toast: the HUD's pixel plate (white text on navy, ink edge) over the bottom of the screen, while the title
+// The title's toast: the HUD's pixel plate (white text on navy, ink edge) under the shorter column, while the title
 // shows; null when there is none to paint (tests, or no title).
 let titleRoot = null;
 function paintToast() {
@@ -168,6 +168,35 @@ function paintToast() {
     lines.forEach((l, i) => drawText(g, l, w >> 1, 3 + 9 * i, { color: '#ffffff', align: 'center' }));
   });
   cv.style.width = `${w * artScale}px`;
+  placeToast(cv);
+}
+// Where the title's toast goes, w x h CSS px: centred under the shorter column (cols: their rects), 8 px under it, kept
+// inside the screen rect scr, on whole device pixels (dpr), so its pixel font is never split across pixels. Returns
+// {left, top} from the screen's corner.
+export function toastSpot(cols, scr, w, h, dpr = 1) {
+  const c = cols.reduce((a, b) => (b.bottom < a.bottom ? b : a)), snap = (x) => Math.round(x * dpr) / dpr;
+  const left = snap(Math.max(scr.left, Math.min(scr.right - w, c.left + c.width / 2 - w / 2))), top = snap(Math.max(scr.top, Math.min(scr.bottom - h - 4, c.bottom + 8)));
+  return { left: left - scr.left, top: top - scr.top };
+}
+function placeToast(cv) {
+  const scr = titleRoot.querySelector('.screen');
+  if (!scr?.getBoundingClientRect) return; // no layout (tests)
+  const cols = [...titleRoot.querySelectorAll('.col')];
+  const { left, top } = toastSpot(cols.map((c) => c.getBoundingClientRect()), scr.getBoundingClientRect(), cv.width * artScale, cv.height * artScale, globalThis.devicePixelRatio || 1);
+  Object.assign(cv.style, { left: `${left}px`, top: `${top}px` });
+}
+// The title's pixel-art canvases on whole device pixels: one that max-width shrank by a fraction drops to the next
+// whole scale, then each moves by under a device pixel so its left and top edges land on one (a half-pixel offset
+// smears the 5x7 font). After any resize or repaint.
+export const snapBy = (x, dpr) => Math.round(x * dpr) / dpr - x;
+function snapArt(root, dpr) {
+  const arts = [...root.querySelectorAll('.screen canvas:not(.ttoast)')].filter((a) => !a.hidden && a.width);
+  for (const a of arts) {
+    a.style.translate = '';
+    const k = a.getBoundingClientRect().width / a.width;
+    if (Math.abs(k - Math.round(k)) > 0.01) a.style.width = `${Math.max(1, Math.floor(k)) * a.width}px`;
+  }
+  for (const a of arts) { const r = a.getBoundingClientRect(); a.style.translate = `${snapBy(r.left, dpr)}px ${snapBy(r.top, dpr)}px`; }
 }
 
 // The cabinet, the snow picture and the pad, redrawn every frame until signal aborts; the screen's DOM sits on the
@@ -184,6 +213,7 @@ function runTv(root, signal) {
     console.warn('title art failed', e);
     for (const a of root.querySelectorAll('.screen canvas')) a.hidden ||= !painted.has(a);
   }).then(() => { key = ''; });
+  let snapAt = 0; // a frame after a resize or repaint, once the DOM has laid out
   const frame = (now) => {
     if (signal.aborted) return;
     const dpr = devicePixelRatio || 1, w = innerWidth, h = innerHeight;
@@ -194,7 +224,9 @@ function runTv(root, signal) {
       Object.assign(scr.style, { left: `${sr.x}px`, top: `${sr.y}px`, width: `${sr.w}px`, height: `${sr.h}px` });
       for (const a of root.querySelectorAll('.screen canvas')) a.style.width = `${a.width * px}px`;
       root.style.setProperty('--px', px);
+      snapAt = 2;
     }
+    if (snapAt && !--snapAt) { snapArt(root, dpr); paintToast(); }
     for (const k in want) at[k] += (want[k] - at[k]) * 0.45; // presses have travel
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);

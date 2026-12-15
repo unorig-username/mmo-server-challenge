@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { titleScreen, TEAMS, blockLines, toast, toastText, cardLines, CARD_W, CARD_H, globeLines, GLOBE_W, GLOBE_GAP, wrapOn, nameArt } from '../js/ui.js';
+import { titleScreen, TEAMS, blockLines, toast, toastText, cardLines, CARD_W, CARD_H, globeLines, GLOBE_W, GLOBE_GAP, wrapOn, nameArt, toastSpot, snapBy } from '../js/ui.js';
 import { readFileSync } from 'node:fs';
 import { stubContext } from './canvas-stub.mjs';
 import { STAMPS } from '../js/stamps.js';
@@ -179,4 +179,21 @@ test("title: the toast shows on the title in the HUD's pixel style, and goes whe
   toast('In game', 10);
   assert.equal(cv.hidden, true, 'not once the title is gone: the HUD draws it');
   t.mock.timers.tick(10);
+});
+
+test('toastSpot: under the shorter column, centred on it, clear of both, inside the screen, on whole device pixels', () => {
+  const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  const scr = rect(64.5, 60, 1150, 600), cols = [rect(100.3, 70, 530, 556), rect(655.7, 72, 530, 528)]; // the 1280x800 title: the right column ends higher
+  for (const dpr of [1, 2]) {
+    const { left, top } = toastSpot(cols, scr, 162, 26, dpr), x = scr.left + left, y = scr.top + top;
+    assert.ok(y >= cols[1].bottom + 8 - 1 / dpr && y + 26 <= scr.bottom, `${dpr}: under the right column: ${y}`);
+    assert.ok(Math.abs(x + 81 - (cols[1].left + 265)) <= 1, `${dpr}: centred on it: ${x}`);
+    assert.ok(x >= cols[1].left, `${dpr}: clear of the left column`);
+    assert.equal((x * dpr) % 1, 0, `${dpr}: whole device pixels: ${x}`);
+  }
+  const low = toastSpot([rect(100, 70, 530, 590)], scr, 162, 26).top + scr.top;
+  assert.ok(low + 26 <= scr.bottom - 4, 'held on screen');
+  assert.equal(snapBy(10.5, 2), 0);
+  assert.equal(snapBy(10.25, 2), 0.25);
+  assert.equal(10.4 + snapBy(10.4, 1), 10);
 });
