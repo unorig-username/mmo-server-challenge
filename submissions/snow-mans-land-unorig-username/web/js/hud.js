@@ -459,13 +459,13 @@ export class Hud {
     const u = Math.max(0.8, v.h / 1080), q = Math.max(2, pixelScale(v.h) - 1), tick = o.tick, c = clock(tick, this.end), s = this.s, me = o.self;
     const fit = (str, want, max) => { let sc = want; while (sc > 1 && measure(str, sc) > max) sc--; return sc; }; // the biggest whole scale that fits
     const m = Math.round(16 * u) + (v.inset || 0), X = (n) => m + n * q; // inset: clear of the TV frame when it is on
-    const mp = matchPoint(s, this.targets), cr = this.targets.crowns || 0, ld = this.targets.loads || 0, CX = 118, LX = CX + 6 * cr + 3, PW = LX + Math.max(6 * ld + 2, 37);
+    const mp = matchPoint(s, this.targets), cr = this.targets.crowns || 0, ld = this.targets.loads || 0, CX = 118, LX = CX + 6 * cr + 3, PW = LX + Math.max(6 * ld + 2, 39); // SLEIGH and 3 pixels of panel after it
     const L = { u, q, m, c, mp, cr, ld, CX, LX, PW, tags: [] }, boxes = [[m, m, PW * q, 63 * q]];
     TEAMS.forEach((t, i) => { // WON / MATCH POINT beside a team's row
       const y = X(13 + 10 * i), tag = s?.win?.team === i ? ['WON', t.color] : mp.includes(i) ? ['MATCH POINT', '#c81e1e'] : null;
       if (!tag) return;
       const w = measure(tag[0], q) + 4 * q;
-      L.tags.push({ y, w, text: tag[0], color: tag[1] }); boxes.push([X(PW + 2), y - q, w, 9 * q]);
+      L.tags.push({ y, w, text: tag[0], color: tag[1] }); boxes.push([X(PW + 4), y - q, w, 9 * q]); // 4 pixels off the panel, so the two never read as one
     });
     const BW = 124, rx = v.w - m - BW * q;
     boxes.push([rx, m, BW * q, 44 * q]);
@@ -474,10 +474,10 @@ export class Hud {
       L.old = this.boardRound < this.n ? 1 : 0; L.rows = boardRows(this.board, me?.name, s?.rank, (s?.points ?? 0) + this.bonus, (me?.team ?? 0) & 3); L.by = m + 46 * q;
       boxes.push([rx, L.by, BW * q, (5 + (L.rows.length + L.old) * 10) * q]);
     }
-    // the ticker, bottom left over the role card, its last line 2 HUD pixels over the card
+    // the ticker, bottom left over the role card, its plate 4 HUD pixels over the card
     const CH = 41 * q, cy = v.h - m - CH;
     this.ticker = this.ticker.filter((e) => o.time - e.at < 9000);
-    const tickTop = cy - 2 * q - this.ticker.length * 10 * q, tw = Math.max(0, ...this.ticker.map((e) => measure(e.text, q) + 2 * q));
+    const tickTop = cy - 4 * q - this.ticker.length * 10 * q, tw = Math.max(0, ...this.ticker.map((e) => measure(e.text, q) + 2 * q));
     Object.assign(L, { CH, cy, tickTop });
     if (me) { // the role card, as wide as its words
       const r = me.role ?? ROLE.ELF, [h1, h2] = beatsLine(r).split(' · '), wx = 37 + measure(youAre(r));
@@ -488,11 +488,26 @@ export class Hud {
     // after an instant win, whose win byte is set, nor in the warm-up, which has no winner, nor in your first 10 s)
     const big = c.truce && !s?.win && this.n !== 0 && tick - this.joinTick >= REVEAL;
     L.ms = big ? Math.min(v.w, v.h) * 0.6 : 150 * u; L.mx = big ? (v.w - L.ms) / 2 : v.w - m - L.ms; L.my = big ? (v.h - L.ms) / 2 : v.h - m - L.ms;
-    if (!big) boxes.push([L.mx - q, L.my - q, L.ms + 2 * q, L.ms + 2 * q]);
+    boxes.push([L.mx - q, L.my - q, L.ms + 2 * q, L.ms + 2 * q]); // the big truce map too: world labels and banners keep off it
     this.boxes = boxes;
-    const lay = tw ? [...boxes, [m, tickTop - q, tw, cy - 2 * q - tickTop]] : [...boxes], G = 2 * q, top0 = me ? (v.you ? v.you.y0 : v.sy(me.y) - 30 * v.k) : v.h / 2;
+    const lay = tw ? [...boxes, [m, tickTop - q, tw, cy - 4 * q - tickTop]] : [...boxes], G = 4 * q, top0 = me ? (v.you ? v.you.y0 : v.sy(me.y) - 30 * v.k) : v.h / 2;
     let youAt = -1;
-    if (me) { const x0 = v.you ? v.you.x0 : v.sx(me.x) - 12 * v.k, x1 = v.you ? v.you.x1 : v.sx(me.x) + 12 * v.k; youAt = lay.push([x0, top0, x1 - x0, v.sy(me.y) + 4 * q - top0]) - 1; } // you: your tag down to your feet
+    if (me) { const x0 = v.you ? v.you.x0 : v.sx(me.x) - 12 * v.k, x1 = v.you ? v.you.x1 : v.sx(me.x) + 12 * v.k; youAt = lay.push([x0, top0, x1 - x0, (v.you?.y2 ?? v.sy(me.y) + 4 * q) - top0]) - 1; } // you: your tag down to your shadow ring
+    const cx = v.w / 2;
+    // the lift-off label and its bar when they cannot sit over Santa's ring (v.lift: their size, from render.js): a fixed
+    // piece at the top centre, centred in the free run between the panels and tags on that row, else the nearest spot
+    // under them in the top half, 3 HUD pixels clear; everything movable below is laid out around it
+    L.lift = null;
+    if (v.lift) {
+      const { w: lw, h: lh } = v.lift, B = [m, m, v.w - m, v.h / 2], S = v.S || 1;
+      let at = clearSpot(lay, B, lw, lh, cx - lw / 2, m, 3 * q, true);
+      if (at) {
+        const row = lay.filter(([, ry, , rh]) => ry < at[1] + lh && at[1] < ry + rh);
+        const l = Math.max(m, ...row.filter(([rx, , rw]) => rx + rw <= at[0]).map(([rx, , rw]) => rx + rw)), r = Math.min(v.w - m, ...row.filter(([rx]) => rx >= at[0] + lw).map(([rx]) => rx));
+        at = [(l + r - lw) / 2, at[1]];
+      } else at = clearSpot(lay, B, lw, lh, cx - lw / 2, m, 3 * q);
+      if (at) { L.lift = [Math.round(at[0] / S) * S, Math.ceil(at[1] / S) * S, lw, lh]; lay.push(L.lift); } // whole buffer pixels
+    }
     // the director line as a prompt plate docked over your YOU tag, its key (C or SPACE) as a keycap: on one line if it
     // fits beside the panels at that height, else in 2 or 3 balanced lines
     L.popY = 0; L.plate = null; this.plate = null;
@@ -514,10 +529,22 @@ export class Hud {
         L.popY = by - 4 * q; plateTop = by;
       }
     }
+    // pop-ups over the plate on ink plates, newest lowest, rising 3 pixels: laid out here, over their whole rise, so
+    // names give way to them and banners keep off them
+    this.pops = this.pops.filter((pp) => o.time - pp.at < POP_MS);
+    L.pops = [];
+    if (me) {
+      const x = v.sx(me.x);
+      this.pops.forEach((pp, i) => {
+        const t = o.time - pp.at, w = measure(pp.text, q) + 6 * q, y0 = L.popY - 11 * q - (this.pops.length - 1 - i) * 14 * q;
+        L.pops.push({ text: pp.text, x, y: y0 - 3 * q * (t / POP_MS), w, a: popAlpha(t) });
+        lay.push([x - w / 2, y0 - 3 * q, w, 15 * q]); // its rise and the shadow under it
+      });
+    }
     // the top-centre slot, one item at a time: the truce banner (a win's celebration up to the wipe, naming who sealed it,
     // or the frozen result in the Snow Day truce), else the role-change banner, the join callout, the first-orders card or
     // the crown offer
-    const top = slotTop(this.slot, tick), cx = v.w / 2;
+    const top = slotTop(this.slot, tick);
     // a panel's top: at 0.30h; raised clear of the director line while that stays under the team panel, else under you, over the ticker
     const dock = (ph) => { const y = v.h * 0.3 - ph / 2, up = plateTop - ph - 2 * q; return y <= up ? y : up >= m + 64 * q ? up : Math.min(v.h * 0.64, tickTop - ph - 2 * q); };
     // A big line over a small one in white-outlined text on a snow plate (so amber reads on pale snow and on paint), its
@@ -608,7 +635,7 @@ export class Hud {
       for (let k = 0; k < cr; k++) { const col = k < (s?.crowns[i] || 0) ? GOLD : NAVY_HI, x = X(CX + 6 * k); R(col, x, y + 3 * q, 5 * q, 3 * q); for (const a of [0, 2, 4]) R(col, x + a * q, y + q, q, 2 * q); }
       for (let k = 0; k < ld; k++) { const on = k < (s?.loads[i] || 0), x = X(LX + 6 * k); R(on ? t.color : NAVY_HI, x, y + q, 5 * q, 5 * q); if (on) R('#fff', x + 2 * q, y + q, q, 5 * q); }
     });
-    for (const t of L.tags) { R(INK, X(PW + 2), t.y - q, t.w, 9 * q); R(t.color, X(PW + 3), t.y, t.w - 2 * q, 7 * q); T(t.text, X(PW + 4), t.y, {}); }
+    for (const t of L.tags) { R(INK, X(PW + 4), t.y - q, t.w, 9 * q); R(t.color, X(PW + 5), t.y, t.w - 2 * q, 7 * q); T(t.text, X(PW + 6), t.y, {}); }
     T(clockLine(this.n, c.left), X(4), X(54));
     // corner badge, top right: points, rank, frost points and players; the round board under it (top 5 and you)
     const Rx = (n) => rx + n * q;
@@ -630,7 +657,7 @@ export class Hud {
     }
     // the ticker: light team text on a thin ink plate, so it reads on pale snow and on paint, aligned with the card's edge
     this.ticker.forEach((e, i) => {
-      const y = cy - 2 * q - (this.ticker.length - i) * 10 * q;
+      const y = cy - 4 * q - (this.ticker.length - i) * 10 * q;
       R(INK, m, y - q, measure(e.text, q) + 2 * q, 9 * q);
       T(e.text, m + q, y, { color: teamRamp(e.team).light });
     });
@@ -661,17 +688,12 @@ export class Hud {
       if (p.pk.key) keycap(p.pk.key, p.bx + 3 * q, p.by + 2 * q);
       p.lines.forEach((l, i) => T(l, p.bx + 3 * q + p.kw, p.by + (4 + 9 * i) * q));
     }
-    this.pops = this.pops.filter((pp) => o.time - pp.at < POP_MS);
-    if (me) {
-      const x = v.sx(me.x);
-      this.pops.forEach((pp, i) => {
-        const t = o.time - pp.at, w = measure(pp.text, q) + 6 * q, y = L.popY - 11 * q - (this.pops.length - 1 - i) * 14 * q - 3 * q * (t / POP_MS);
-        g.globalAlpha = popAlpha(t);
-        R('rgba(18,32,43,0.35)', x - w / 2 + q, y + q, w, 11 * q); R(INK, x - w / 2, y, w, 11 * q);
-        T(pp.text, x, y + 2 * q, { align: 'center' });
-      });
-      g.globalAlpha = 1;
+    for (const { text, x, y, w, a } of L.pops) {
+      g.globalAlpha = a;
+      R('rgba(18,32,43,0.35)', x - w / 2 + q, y + q, w, 11 * q); R(INK, x - w / 2, y, w, 11 * q);
+      T(text, x, y + 2 * q, { align: 'center' });
     }
+    g.globalAlpha = 1;
     const { ms, mx, my } = L;
     R(INK, mx - q, my - q, ms + 2 * q, ms + 2 * q); R('#eef4f8', mx, my, ms, ms); // the minimap
     g.drawImage(o.paint, mx, my, ms, ms);

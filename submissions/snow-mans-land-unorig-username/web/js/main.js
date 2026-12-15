@@ -331,8 +331,9 @@ function drawTop(g, v, now, L) {
 const hudFrame = (v, now) => ({ tick: estTick(), time: now, paint: paintCv, self: ctx.predictor ? ctx.self : null, next: v.next, drop: ctx.drop, makeCanvas: newCanvas });
 // The buffer view b (render.draw's) at full resolution, S device px per buffer px.
 function fullView(b, S, inset) {
-  const you = b.you && { x0: b.you.x0 * S, y0: b.you.y0 * S, x1: b.you.x1 * S, y1: b.you.y1 * S };
-  return { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you, inset };
+  const you = b.you && { x0: b.you.x0 * S, y0: b.you.y0 * S, x1: b.you.x1 * S, y1: b.you.y1 * S, y2: b.you.y2 * S };
+  const lift = b.lift && { w: b.lift.w * S, h: b.lift.h * S };
+  return { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you, inset, lift, S };
 }
 const track = (e) => { mouse = [e.clientX * (devicePixelRatio || 1), e.clientY * (devicePixelRatio || 1)]; };
 canvas.addEventListener('pointermove', track);
@@ -494,7 +495,12 @@ function frame(now) {
   const toBuf = ([x, y, bw, bh]) => ({ x: (x + bw / 2) / S, y: (y + bh) / S, w: bw / S, h: bh / S });
   const avoid = [[0, 0, cw, e], [0, ch - e, cw, e], [0, 0, e, ch], [cw - e, 0, e, ch]].map(toBuf);
   let hudL = null, full = null;
-  const layout = (bv) => { full = fullView(bv, S, inset); hudL = hud.layout(full, hudFrame(full, now)); return hudL.cover.map(toBuf); };
+  const layout = (bv) => {
+    full = fullView(bv, S, inset); hudL = hud.layout(full, hudFrame(full, now));
+    const c = hudL.cover.map(toBuf);
+    c.lift = hudL.lift && toBuf(hudL.lift); // the spot kept for the lift-off label
+    return c;
+  };
   const me = ctx.predictor ? { ...s, name: s.name } : null, ents = ctx.world.entities(renderTick);
   for (const e of ents) e.throwing = decodeFlags(e.flags, e.role, e.roof).throwing;
   const poses = anim.step(me ? [...ents, me] : ents, now);

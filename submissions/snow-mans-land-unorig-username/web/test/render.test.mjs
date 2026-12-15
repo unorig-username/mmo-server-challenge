@@ -599,3 +599,30 @@ test('draw: two names that would overprint: the later one gives way, so no garbl
   draw(apart2, { w: 427, h: 267, cam: [5000, 5000], time: 1000, self: me, ents: [a, { ...b, x: 5080 }], drop: null, next: null, overlays: [], makeCanvas: mk });
   assert.equal([drew(apart2.rec.rects, 'p7', 1), drew(apart2.rec.rects, 'p8x', 1)].filter((i) => i >= 0).length, 2, 'apart, both show');
 });
+
+test('placeLabel and settle with a gap: plates keep that far apart, so stacked labels never read as one block', () => {
+  const placed = [{ x: 200, y: 50, w: 100, h: 10 }];
+  assert.equal(placeLabel(placed, 200, 60, 100, 10, 10), 60, 'flush under it: clear with no gap');
+  placed.pop();
+  assert.equal(placeLabel(placed, 200, 60, 100, 10, 10, 2), 70, 'a 2-px gap: one step further');
+  assert.deepEqual(settle([{ x: 200, y: 50, w: 400, h: 50 }], 200, 30, 100, 10, 10, 400, 300, 3), [200, 70], 'stepped down past the band and its gap');
+  const band = [{ x: 200, y: 300, w: 400, h: 270 }]; // all but the top 30 px taken
+  const at = settle(band, 200, 120, 100, 10, 10, 400, 300, 4);
+  assert.ok(at && at[1] <= 30 - 4, `the free strip, 4 px off the band: ${at}`);
+});
+
+test('draw: your box for world labels reaches the foot of your ring, and a lift-off label with no room over its ring asks the layout for a fixed spot and sits there', () => {
+  const me = p(1, 5000, 5000, 0);
+  let asked = null, seen = null;
+  const g = stubContext(true, true), text = 'Santa lifts off 0:42';
+  const layout = (v) => { asked = v.lift; const c = []; if (v.lift) { c.lift = { x: 200, y: 60, w: v.lift.w, h: v.lift.h }; c.push(c.lift); } return c; };
+  draw(g, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000, y: 5000, r: 200 }, next: null, layout, overlays: [(gg, v) => { seen = v; }], ring: { share: [1, 1, 1, 1], label: lab(text) } });
+  const k = 3.2 * (267 / 1080);
+  assert.ok(seen.you.y2 >= 133.5 + 8 * k * 1.55, `to the ring's foot: ${seen.you.y2}`);
+  assert.ok(asked && asked.w > measure(text, 1) && asked.h > 9, 'you stand in the ring: its top is off screen, so it asks');
+  const [x, y] = g.rec.at[g.rec.texts.indexOf(text)];
+  assert.ok(Math.abs(x + measure(text, 1) / 2 - 200) <= 1 && y >= 60 - asked.h && y < 60, `drawn in the kept spot: ${x}, ${y}`);
+  asked = 'none';
+  draw(stubContext(true, true), { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 5000, y: 5120, r: 200 }, next: null, layout, overlays: [], ring: { share: [1, 1, 1, 1], label: lab(text) } });
+  assert.equal(asked, null, 'room over the ring: no spot asked for');
+});

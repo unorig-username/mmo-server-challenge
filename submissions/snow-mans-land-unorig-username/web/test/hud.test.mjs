@@ -1147,3 +1147,64 @@ test('Hud.draw: the ticker lines start at the role card edge and keep a gap over
     assert.ok(plate[1] + plate[3] <= card[1] - 2 * q, `${t}: plate ${plate} clear of the card top ${card[1]}`);
   }
 });
+
+// Whether rects a and b are at least gap apart.
+const clearBy = (a, b, gap) => apart([a[0] - gap, a[1] - gap, a[2] + 2 * gap, a[3] + 2 * gap], b);
+
+test('Hud.layout: the enlarged Snow Day truce map is a fixed panel: in cover, and the truce banner keeps a gap off it', () => {
+  const d = new Hud(names);
+  d.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  d.onScores(full(6420, { territory: [1, 2, 0, 9] }), 0, 3, new Set());
+  d.think(me({ tick: 6460 }));
+  const v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 930, y0: 500, x1: 990, y1: 540 } };
+  const L = d.layout(v, { tick: 6460, time: 0, paint: null, self: { x: 960, y: 560, team: 0 }, next: null });
+  const map = [L.mx - L.q, L.my - L.q, L.ms + 2 * L.q, L.ms + 2 * L.q];
+  assert.equal(L.ms, 1080 * 0.6, 'the reveal');
+  assert.ok(L.cover.some((r) => r.join() === map.join()) && d.boxes.some((r) => r.join() === map.join()), 'the big map is in cover');
+  assert.ok(L.slot?.kind === 'shout' && clearBy([L.slot.bx, L.slot.by, L.slot.w, L.slot.h], map, 2 * L.q), `banner ${[L.slot.bx, L.slot.by, L.slot.w, L.slot.h]} off the map ${map}`);
+});
+
+test('Hud.layout: the lift-off label off its ring is a fixed top piece: under a MATCH POINT tag that fills the gap, and the announcer goes round it', () => {
+  for (const [w, hh] of [[2560, 1600], [1920, 1080], [1280, 800]]) {
+    const h = new Hud(names);
+    h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+    h.onScores(full(1400, { crowns: [0, 2, 0, 0] }), 0, 3, new Set()); // the Evergreens on match point: a tag beside the team panel
+    h.think(me({ tick: 1500, x: 4000 }));
+    h.pa.cur = { kind: 'sleigh', lines: ['SLEIGH LOADED!', "Santa's sleigh loads up for the Evergreens!"], color: TEAMS[1].color, at: 1495, k: 0, w: 0, up: false };
+    const S = Math.round(hh / 270), lift = { w: 128 * S, h: 15 * S };
+    const v = { w, h: hh, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: w / 2 - 40, y0: hh / 2 - 40, x1: w / 2 + 40, y1: hh / 2, y2: hh / 2 + 40 }, lift, S };
+    const L = h.layout(v, { tick: 1500, time: 0, paint: null, self: { x: w / 2, y: hh / 2 + 20, team: 0 }, next: null });
+    assert.ok(L.tags.length === 1 && L.lift, `${w}: a tag and a spot for the label`);
+    const [x, y, lw, lh] = L.lift;
+    assert.ok(y + lh <= hh / 2 && x % S === 0 && y % S === 0, `${w}: in the top half, on whole buffer pixels: ${L.lift}`);
+    for (const b of h.boxes) assert.ok(clearBy(L.lift, b, 3 * L.q - 1), `${w}: ${L.lift} 3 pixels off ${b}`);
+    assert.ok(apart(L.lift, [v.you.x0, v.you.y0, 80, 80]), `${w}: never on you`);
+    assert.ok(L.cover.includes(L.lift), 'in cover');
+    assert.ok(L.ann && clearBy([L.ann.bx, L.ann.by, L.ann.w, L.ann.h], L.lift, 2 * L.q), `${w}: the announcer keeps off it`);
+    assert.equal(lw, lift.w);
+  }
+});
+
+test('Hud.layout: pop-ups are laid out, so they are in cover over their whole rise, and draw paints them there', () => {
+  const h = new Hud(names);
+  h.think(me({ x: 4000 }));
+  h.popup('+1 present', 0);
+  const v = { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 610, y0: 380, x1: 670, y1: 420 } };
+  for (const time of [0, 800, 1500]) {
+    const o = { tick: 1500, time, paint: null, self: { x: 640, y: 440, team: 0 }, next: null }, L = h.layout(v, o), g = pixelStub();
+    h.draw(g, v, o, L);
+    const [tx, ty] = g.rec.at[g.rec.texts.indexOf('+1 present')];
+    assert.ok(L.cover.some(([x, y, w, hh]) => x <= tx && tx + measure('+1 present', L.q) <= x + w && y <= ty - 2 * L.q && ty + 9 * L.q <= y + hh), `${time}: its plate in cover`);
+  }
+});
+
+test('Hud.draw: MATCH POINT keeps 4 HUD pixels off the team panel, and SLEIGH 3 inside its right edge', () => {
+  const h = new Hud(names), g = pixelStub(), v = { w: 1920, h: 1080, k: 1, sx: (x) => x, sy: (y) => y };
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.onScores(full(1400, { crowns: [0, 2, 0, 0] }), 0, 3, new Set());
+  const L = h.layout(v, { tick: 1500, time: 0, paint: null, self: null, next: null });
+  h.draw(g, v, { tick: 1500, time: 0, paint: null, self: null, next: null }, L);
+  const right = L.m + L.PW * L.q, [sx] = g.rec.at[g.rec.texts.indexOf('SLEIGH')], tag = panelOf(g, 'MATCH POINT');
+  assert.ok(sx + measure('SLEIGH', L.q) <= right - 3 * L.q, 'SLEIGH padded');
+  assert.ok(tag[0] - right >= 4 * L.q, `tag ${tag[0]} vs panel ${right}`);
+});

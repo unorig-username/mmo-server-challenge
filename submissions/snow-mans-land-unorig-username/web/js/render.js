@@ -225,21 +225,22 @@ function youPlate(g, x, bottom, team, z) {
 // Whether a box (centre x, bottom y, w wide, h tall) overlaps any placed one {x, y, w, h} in the same form.
 const hits = (placed, x, y, w, h) => placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 && y - h < p.y && p.y - p.h < y);
 // A label (centre x, baseline y, width w, lh tall above its baseline) moves by step until it is clear of every placed
-// one {x, y, w, h}; it is then placed. Returns its y. Arrow labels, your label and ping labels share one list a frame.
-export function placeLabel(placed, x, y, w, lh, step) {
-  while (hits(placed, x, y, w, lh)) y += step;
+// one {x, y, w, h} by gap px; it is then placed. Returns its y. Arrow labels, your label and ping labels share one list a frame.
+export function placeLabel(placed, x, y, w, lh, step, gap = 0) {
+  while (hits(placed, x, y + gap, w + 2 * gap, lh + 2 * gap)) y += step;
   placed.push({ x, y, w, h: lh });
   return y;
 }
 // placeLabel held on screen: the label steps by step while it stays inside [0, 0, W, H]; when it would leave it first,
 // it goes to the nearest spot on screen clear of every placed box (clearSpot) instead. It is placed either way and its
 // [x, y] returned; null when no spot is clear, so it is left out rather than drawn under a panel.
-export function settle(placed, x, y, w, lh, step, W, H) {
+// gap: px kept clear of what is placed, so two plates never touch and read as one.
+export function settle(placed, x, y, w, lh, step, W, H, gap = 0) {
   let at = y;
   const inside = (b) => b - lh >= 0 && b <= H && x - w / 2 >= 0 && x + w / 2 <= W;
-  while (inside(at) && hits(placed, x, at, w, lh)) at += step;
+  while (inside(at) && hits(placed, x, at + gap, w + 2 * gap, lh + 2 * gap)) at += step;
   if (inside(at)) { placed.push({ x, y: at, w, h: lh }); return [x, at]; }
-  const spot = clearSpot(placed.map((p) => [p.x - p.w / 2, p.y - p.h, p.w, p.h]), [0, 0, W, H], w, lh, x - w / 2, y - lh);
+  const spot = clearSpot(placed.map((p) => [p.x - p.w / 2, p.y - p.h, p.w, p.h]), [0, 0, W, H], w, lh, x - w / 2, y - lh, gap);
   if (!spot) return null;
   placed.push({ x: spot[0] + w / 2, y: spot[1] + lh, w, h: lh });
   return [spot[0] + w / 2, spot[1] + lh];
@@ -280,16 +281,15 @@ export function clearSpot(rects, bounds, w, h, x, y, gap = 0, slide = false) {
 function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   const cx = w / 2, cy = h / 2, dx = tx - cx, dy = ty - cy, d = Math.hypot(dx, dy) || 1, q = h / 1080; // px per 1080p px
   const box = 16 * (goal ? 1.76 : 0.7) * q + Math.max(1, 2 * q); // the triangle's half-size at the pulse's peak and its edge, so its label never moves with the pulse
-  const rad = Math.min(w, h) * 0.42;
+  const rad = Math.min(w, h) * 0.42, ts = Math.max(1, Math.round(h / 270)), lh = (GLYPH_H + 2) * ts; // the art's pixel size; the label's height with its edge
   let x = cx + (dx / d) * rad, y = cy + (dy / d) * rad;
   for (let n = 0; n < 4; n++) { // out of each box it overlaps, by the shorter way toward the centre; it still points at its target
     const p = placed.find((q) => hits([q], x, y + box, 2 * box, 2 * box));
     if (!p) break;
-    const mx = p.x < cx ? p.x + p.w / 2 + box + 1 - x : p.x - p.w / 2 - box - 1 - x, my = p.y - p.h / 2 < cy ? p.y + box + 1 - y : p.y - p.h - box - 1 - y;
+    const mx = p.x < cx ? p.x + p.w / 2 + box + 2 * ts - x : p.x - p.w / 2 - box - 2 * ts - x, my = p.y - p.h / 2 < cy ? p.y + box + 2 * ts - y : p.y - p.h - box - 2 * ts - y; // 2 art pixels off it
     if (Math.abs(mx) < Math.abs(my)) x += mx; else y += my;
   }
   const sc = goal ? 1.6 * (1.05 - 0.05 * Math.cos((time / 1000) * 2 * Math.PI)) : 0.7;
-  const ts = Math.max(1, Math.round(h / 270)), lh = (GLYPH_H + 2) * ts; // the art's pixel size; the label's height with its edge
   g.save();
   g.globalAlpha = goal ? 1 : 0.55;
   g.save(); g.translate(x, y); g.rotate(Math.atan2(dy, dx)); g.scale(sc * q, sc * q);
@@ -300,7 +300,7 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   // beside the triangle, inward, when it points sideways and the label ends short of your column; else over or under it,
   // held on screen (a wide label pushed inward along the arrow would cross the middle of the screen, where you are): a
   // sideways one away from the middle, stacking further away, an upward or downward one toward it
-  const gap = Math.max(30 * q, box + 2 * q), sideways = Math.abs(dy / d) < 0.5, side = sideways && gap + lab.w < Math.abs(x - cx) - 12 * ts;
+  const gap = Math.max(30 * q, box + 2 * q + ts), sideways = Math.abs(dy / d) < 0.5, side = sideways && gap + lab.w < Math.abs(x - cx) - 12 * ts;
   const lx = Math.round(side ? x - Math.sign(dx) * (gap + lab.w / 2) : Math.min(w - lab.w / 2 - ts, Math.max(lab.w / 2 + ts, x)));
   const away = sideways && !side ? (dy < 0 ? -1 : 1) : 0; // -1: above it
   const my = side ? y : away ? y + away * (gap + lh / 2) : y - Math.sign(dy) * (gap + lh / 2), step = away ? away * (lh + ts) : (y > cy ? -1 : 1) * (lh + ts);
@@ -311,12 +311,12 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   let ly = 0, at = lx, ok = false;
   const crosses = (ly) => !sideways && (y < cy ? ly - lh > cy : ly < cy);
   for (const [x, st] of [[lx, step], [lx, -step], [Math.round(cx), step], [Math.round(cx), -step]]) {
-    ly = placeLabel(placed, x, Math.round(my + lh / 2), lab.w, lh, st);
+    ly = placeLabel(placed, x, Math.round(my + lh / 2), lab.w, lh, st, ts);
     at = x;
     if ((ok = ly <= h && ly - lh >= 0 && !crosses(ly))) break;
     placed.pop();
   }
-  const spot = ok ? [at, ly] : settle(placed, lx, Math.round(my + lh / 2), lab.w, lh, step, w, h);
+  const spot = ok ? [at, ly] : settle(placed, lx, Math.round(my + lh / 2), lab.w, lh, step, w, h, ts);
   g.globalAlpha = 1;
   if (spot) { // the faint arrow's label in a mid slate at full strength, so it still reads on snow
     backing(g, spot[0] - lab.w / 2, spot[1] - lh, lab.w, lh);
@@ -333,18 +333,26 @@ const backing = (g, x, y, w, h) => { g.fillStyle = SNOW[0]; g.fillRect(Math.roun
 export const ringPct = (share, t) => { const sum = share.reduce((a, b) => a + b, 0); return sum ? Math.round((100 * share[t]) / sum) : 0; };
 // The lift-off label ("Santa lifts off m:ss", plus "(no sleigh this time)" when the lift loads none; built in hud.js, and
 // measured again only when its text or scale changes) over the 4-team paint share bar, in pixel text and whole art
-// pixels (ts px each): above the drop ring (X, Y, Rp in px) while the ring's top is on screen, else at the top centre,
-// then moved down clear of placed (the HUD's panels, the TV edge and the labels so far). team: yours, whose share shows
-// right of the bar in your colour, or null.
-function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed) {
-  const lab = ring.label, lh = (GLYPH_H + 2) * ts, bw = 60 * ts, bh = 3 * ts, bk = lh + 2 * ts + bh, top = Y - Rp;
+// pixels (ts px each): above the drop ring (X, Y, Rp in px) while the ring's top is on screen, else in the spot the HUD's
+// layout kept for it (fixed: {x (centre), y (bottom)} from ringBox's size), else at the top centre, then moved down
+// clear of placed (the HUD's panels, the TV edge and the labels so far). team: yours, whose share shows right of the
+// bar in your colour, or null.
+// The label's box: its width lw, height fh (with the share bar's ink frame), the block bk over its baseline, and where
+// it wants to sit over the ring (lx, by).
+function ringBox(w, X, Y, Rp, ts, ring, team) {
+  const lab = ring.label, lh = (GLYPH_H + 2) * ts, bw = 60 * ts, bh = 3 * ts, bk = lh + 2 * ts + bh;
   if (lab.k !== ts) { lab.k = ts; lab.w = measure(lab.text, ts); }
   const pct = team == null ? '' : `${ringPct(ring.share, team & 3)}%`, pw = pct ? measure(pct, ts) + 3 * ts : 0;
-  const lw = Math.max(lab.w, bw + 2 * pw) + 2 * ts, wide = placed.filter((p) => p.w >= w - 1); // wide: the edge margins
-  let lx = Math.round(Math.min(w * 0.75, Math.max(w * 0.25, X))), by = Math.round(top - 2 * ts);
-  const fh = bk + ts; // with the share bar's ink frame under it
-  const on = by - bk >= 0 && top < h && X > 0 && X < w && !hits(placed, lx, by + ts, lw, fh); // room for it over the ring's top, clear of you (label and sprite) and the panels
-  if (!on) { // the top centre, else the bottom centre: in the gap between the side panels there, else down from the top
+  return { lab, bw, bh, bk, pct, lw: Math.max(lab.w, bw + 2 * pw) + 2 * ts, fh: bk + ts, lx: Math.round(Math.min(w * 0.75, Math.max(w * 0.25, X))), by: Math.round(Y - Rp - 2 * ts) };
+}
+// Whether the label fits over the ring's top on screen, clear of what is placed (your label and sprite, then the panels).
+const overRing = (b, w, h, X, Y, Rp, placed) => b.by - b.bk >= 0 && Y - Rp < h && X > 0 && X < w && !hits(placed, b.lx, b.by + (b.fh - b.bk), b.lw, b.fh);
+function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed, fixed) {
+  const b = ringBox(w, X, Y, Rp, ts, ring, team), { lab, bw, bh, bk, pct, lw, fh } = b, wide = placed.filter((p) => p.w >= w - 1); // wide: the edge margins
+  let { lx, by } = b;
+  const on = overRing(b, w, h, X, Y, Rp, placed); // room for it over the ring's top, clear of you (label and sprite) and the panels
+  if (!on && fixed) { lx = fixed.x; by = fixed.y - ts; } // already in placed, as the HUD's cover
+  else if (!on) { // the top centre, else the bottom centre: in the gap between the side panels there, else down from the top
     lx = Math.round(w / 2);
     const t0 = Math.max(0, ...wide.filter((p) => p.y - p.h <= 0).map((p) => p.y)) + bk + ts, b0 = Math.min(h, ...wide.filter((p) => p.y >= h).map((p) => p.y - p.h)) - ts;
     const rects = placed.filter((p) => p.w < w / 2).map((p) => [p.x - p.w / 2, p.y - p.h, p.w, p.h]); // the side panels; the wide margins set t0 and b0
@@ -359,9 +367,11 @@ function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed) {
       if (!hits(placed, cx, y + ts, lw, fh)) { lx = cx; by = y; break; }
     }
   }
-  const spot = settle(placed, lx, by + ts, lw, fh, ts, w, h);
-  if (!spot) return;
-  [lx, by] = [spot[0], spot[1] - ts];
+  if (on || !fixed) {
+    const spot = settle(placed, lx, by + ts, lw, fh, ts, w, h, ts);
+    if (!spot) return;
+    [lx, by] = [spot[0], spot[1] - ts];
+  }
   backing(g, lx - lw / 2, by - bk, lw, fh); // down to the share bar's ink frame
   drawText(g, lab.text, lx, by - bk + ts, { scale: ts, color: INK, align: 'center' });
   const bx = lx - bw / 2, y = by - bh, sum = ring.share.reduce((a, b) => a + b, 0);
@@ -395,9 +405,14 @@ export function draw(g, s) {
   if (me) {
     yx = Math.round(sx(me.x)); ny = Math.round(headTop(me, sy(me.y), size(me) * k, z, poseOf(me), true) - z); yy = ny - fs - 2 * z;
     const hw = (Math.max(measure(me.name || '', z), 21 * z) + 2 * z) / 2; // 21: the YOU plate
-    you = { x0: yx - hw, y0: yy - 13 * z, x1: yx + hw, y1: ny + z };
+    const feet = Math.round(sy(me.y) + size(me) * k * 1.55) + 2 * z; // the foot of your white ring and its ink edge
+    you = { x0: yx - hw, y0: yy - 13 * z, x1: yx + hw, y1: ny + z, y2: feet };
   }
-  const cover = s.layout ? s.layout({ w, h, k, sx, sy, cam: s.cam, next: s.next, you }) : []; // {x (centre), y (bottom), w, h}
+  // the lift-off label: over Santa's ring when it fits there clear of you, else the HUD lays it out as a fixed piece (lift)
+  const ts = Math.max(1, Math.round(h / 270)), rb = s.drop && s.ring?.label ? ringBox(w, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, ts, s.ring, me?.team) : null;
+  const youBoxes = you ? [{ x: yx, y: you.y2, w: you.x1 - you.x0, h: you.y2 - you.y0 }] : [];
+  const lift = rb && !overRing(rb, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, youBoxes) ? { w: rb.lw, h: rb.fh } : null;
+  const cover = s.layout ? s.layout({ w, h, k, sx, sy, cam: s.cam, next: s.next, you, lift }) : []; // {x (centre), y (bottom), w, h}; lift: the spot kept for it
   g.fillStyle = '#58626b'; g.fillRect(0, 0, w, h); // beyond the world edge
   const x0 = sx(0), y0 = sy(0), x1 = sx(SIZE), y1 = sy(SIZE);
   const gx0 = Math.max(0, x0), gy0 = Math.max(0, y0), gx1 = Math.min(w, x1), gy1 = Math.min(h, y1);
@@ -528,8 +543,7 @@ export function draw(g, s) {
   // your label first, then your label down to your feet (no world label lands on your sprite), then s.avoid (the
   // screen's edge margins) and the HUD's layout
   const avoid = s.avoid || [];
-  const feet = you && Math.round(sy(me.y)) + 2 * z;
-  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }, { x: yx, y: feet, w: you.x1 - you.x0, h: feet - you.y0 }, ...avoid, ...cover] : [...avoid, ...cover];
+  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }, ...youBoxes, ...avoid, ...cover] : [...avoid, ...cover]; // your label, then you down to your ring
   const px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = Math.floor(s.time / 250) % 2; // a stepped pulse, as pixel art blinks
   for (const e of order) {
     if (e.role !== ROLE.QUEEN || e.out || Math.hypot(e.x - px, e.y - py) > FOG_FAR) continue;
@@ -543,7 +557,7 @@ export function draw(g, s) {
     g.beginPath(); g.arc(X, Y, Math.round(R * k * (1.8 + 0.35 * pulse)), 0, 7); g.stroke();
   }
   // the lift-off label first, and the arrows keep clear of it
-  if (s.drop && s.ring?.label) { ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, Math.max(1, Math.round(h / 270)), s.ring, s.self?.team, placed); }
+  if (rb) ringLabel(g, w, h, sx(s.drop.x), sy(s.drop.y), s.drop.r * k, ts, s.ring, s.self?.team, placed, cover.lift);
   const lab = s.labels || {}, far = (p, r) => Math.hypot(p.x - px, p.y - py) > r; // arrow labels are in seconds, from hud.js
   // one arrow per place: a faint arrow whose target is within 300 units of the goal arrow's is left out
   const gp = s.goal === 'queen' ? s.queen : s.goal === 'next' ? s.next : s.goal === 'ring' ? s.drop : null;
@@ -552,7 +566,7 @@ export function draw(g, s) {
   if (s.next) { // its arrow only when it is the goal
     if (!far(s.next, view)) { // on its plate, a pixel clear of every label before it
       const t = nextLabel(s.drop, s.next), nw = measure(t, z) + 2 * z, lh = (GLYPH_H + 4) * z;
-      const at = settle(placed, Math.round(sx(s.next.x)), Math.round(sy(s.next.y) + (GLYPH_H / 2 + 2) * z), nw + 2 * z, lh, lh, w, h);
+      const at = settle(placed, Math.round(sx(s.next.x)), Math.round(sy(s.next.y) + (GLYPH_H / 2 + 2) * z), nw + 2 * z, lh, lh, w, h, z);
       if (at) {
         backing(g, at[0] - nw / 2, at[1] - lh + z, nw, (GLYPH_H + 2) * z);
         drawText(g, t, at[0], at[1] - lh + 2 * z, { scale: z, color: HINT, align: 'center' });
