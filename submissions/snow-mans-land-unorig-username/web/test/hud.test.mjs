@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { eventText, winBanner, matchPoint, selfPopups, pickedAtNext, meltWarnDue, meltedBy, tickerKeeps, leavesTracks, unwrapWipe, banner, bannerText, clockLine, addLabel, labelText, labelAlpha, Hud,
   goalFor, director, rushText, ordersText, calloutText, badgeText, liftLoads, slotTop, crownRefusal, isVolunteer, crownBackAt, recrown, crownWaitDone, Announcer, scoreBeats,
-  beatsLine, promptKey, boardRows } from '../js/hud.js';
+  beatsLine, promptKey, boardRows, drawKeycap } from '../js/hud.js';
 import { decodeFlags, ROLE } from '../js/roles.js';
 import { TEAMS, toast } from '../js/ui.js';
 import { stubContext } from './canvas-stub.mjs';
@@ -967,14 +967,14 @@ test('Hud.draw: a slot panel at 0.30h rises clear of the director line, and goes
   assert.ok(low[1] > 240, `no room above the line: under you (${low})`);
 });
 
-test('Hud.draw: a low announcer banner sits over the ticker, never on it', () => {
+test('Hud.draw: a low announcer banner, plate and all, never lands on the ticker', () => {
   const h = new Hud(names), g = pixelStub(), v = { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y };
   h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
   h.ticker = Array.from({ length: 6 }, (_, i) => ({ text: `ticker line ${i}`, team: 0, at: 0 }));
   h.pa.cur = { kind: 'blizzard', lines: ['BLIZZARD!', 'Everyone made it snow'], color: '#12202b', at: 1540, k: 0, w: 0, up: true };
   h.draw(g, v, { tick: 1541, time: 0, paint: null, self: { x: 25, y: 500, team: 0 }, next: null });
-  const at = (t) => g.rec.at[g.rec.texts.indexOf(t)], q = at('ticker line 0')[2];
-  assert.ok(at('Everyone made it snow')[1] + 8 * q <= at('ticker line 0')[1], `banner ${at('Everyone made it snow')}, ticker ${at('ticker line 0')}`);
+  const box = (t) => { const [x, y, sc] = g.rec.at[g.rec.texts.indexOf(t)]; return [x - sc, y - sc, measure(t, sc) + 2 * sc, 9 * sc]; }; // with its outline
+  for (const t of ['BLIZZARD!', 'Everyone made it snow']) for (let i = 0; i < 6; i++) assert.ok(apart(box(t), box(`ticker line ${i}`)), `banner ${box(t)}, ticker ${box(`ticker line ${i}`)}`);
 });
 
 test('Hud.draw: boxes holds the panels it drew, for world labels and arrows to keep clear of', () => {
@@ -1102,4 +1102,48 @@ test('Hud.draw: the toast in pixel text on a HUD plate, low centre, clear of the
   const g2 = pixelStub();
   draw(g2);
   assert.ok(!g2.rec.texts.includes(msg), 'gone after it expires');
+});
+
+test('Hud.layout: one pass lays out the panels, the director plate, the banner and the toast; cover is all of it but you, and draw paints that plan', () => {
+  const h = new Hud(names);
+  h.hello({ roundLen: 6000, roundOffset: 600, targets: T3 });
+  h.think(me({ x: 4000 }));
+  h.put('banner', { pri: 3, end: 1e9, lines: ['Team Candy Cane win by Stuffed Stocking!', 'Fresh Snowfall in 0:09'], color: TEAMS[0].color });
+  const v = { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y, you: { x0: 610, y0: 380, x1: 670, y1: 420 } };
+  const o = { tick: 1500, time: 0, paint: null, self: { x: 640, y: 440, team: 0 }, next: null };
+  const L = h.layout(v, o);
+  const inside = (r, [x, y, w, hh]) => r[0] >= x && r[1] >= y && r[0] + r[2] <= x + w && r[1] + r[3] <= y + hh;
+  assert.ok(!L.cover.some((r) => inside(r, [600, 370, 80, 80])), 'you are not in cover');
+  assert.ok(L.cover.some((r) => r[0] === h.plate[0] && r[1] === h.plate[1]), 'the director plate is');
+  assert.ok(h.boxes.every((b) => L.cover.includes(b)), 'every fixed panel is');
+  assert.ok(L.slot?.kind === 'shout' && L.cover.some((r) => r[0] === L.slot.bx && r[1] === L.slot.by), 'the banner is');
+  for (let i = 0; i < L.cover.length; i++) for (let j = i + 1; j < L.cover.length; j++) assert.ok(apart(L.cover[i], L.cover[j]), `${L.cover[i]} and ${L.cover[j]} apart`);
+  const a = pixelStub(), b = pixelStub();
+  h.draw(a, v, o, L); h.draw(b, v, o);
+  assert.deepEqual(a.rec.texts, b.rec.texts, 'painting the plan draws what a fresh layout would');
+  const [tx, ty] = a.rec.at[a.rec.texts.indexOf('Team Candy Cane win by Stuffed Stocking!')];
+  assert.ok(a.rec.rects.some((r) => r[4] === '#f4f8fb' && r[0] < tx && r[1] < ty), 'the banner on a snow plate');
+});
+
+test('drawKeycap: pressed or not, the rim shows a row under the face', () => {
+  for (const down of [0, 1]) {
+    const rects = [], q = 3;
+    drawKeycap((c, x, y, w, h) => rects.push([x, y, w, h, c]), () => {}, 'C', 10, 20, q, down);
+    const [rim] = rects, face = rects.find((r) => r[4] === '#12202b');
+    assert.ok(rim[1] + rim[3] - (face[1] + face[3]) >= q, `${down ? 'pressed' : 'up'}: rim ${rim}, face ${face}`);
+    assert.equal(rim[1] + rim[3], 20 + 12 * q, 'its foot never moves');
+  }
+});
+
+test('Hud.draw: the ticker lines start at the role card edge and keep a gap over its top', () => {
+  const h = new Hud(names), g = pixelStub();
+  h.ticker = [{ text: 'Kai (Evergreens) triggered SNOWMAGEDDON!', team: 1, at: 0 }, { text: 'Santa\'s sleigh loads up for the Frostbites!', team: 2, at: 0 }];
+  h.draw(g, { w: 1280, h: 800, k: 1, sx: (x) => x, sy: (y) => y }, { tick: 1500, time: 0, paint: null, self: { x: 640, y: 440, team: 0 }, next: null });
+  const [cx0, cy0] = g.rec.at[g.rec.texts.indexOf("YOU'RE AN")], q = 2;
+  const card = g.rec.rects.find((r) => r[4] === teamRamp(0).light && r[0] <= cx0 && cx0 < r[0] + r[2] && r[1] <= cy0 && cy0 < r[1] + r[3]);
+  for (const t of h.ticker.map((e) => e.text)) {
+    const plate = panelOf(g, t);
+    assert.ok(plate[0] >= card[0], `${t}: plate ${plate} starts at the card edge ${card[0]}`);
+    assert.ok(plate[1] + plate[3] <= card[1] - 2 * q, `${t}: plate ${plate} clear of the card top ${card[1]}`);
+  }
 });

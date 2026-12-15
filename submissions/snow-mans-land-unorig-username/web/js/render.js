@@ -46,7 +46,7 @@ export const nearBox = (a, x0, y0, x1, y1, gap) => x0 < a.x1 + gap && a.x0 - gap
 
 // Per-frame buffers, reused so draw's own code allocates nothing per player (sort's work array aside).
 const order = [], marks = [], looks = [], tops = [], named = new Set(), plus = [], byY = (a, b) => a.y - b.y;
-const nameT = [], nameX = [], nameY = []; // this frame's names (text, x, baseline), drawn over everyone after the sprites
+const nameE = [], nameX = [], nameY = []; // this frame's names (player, x, baseline), drawn after the world labels are placed
 let tile = null, pat = null, patFor = null; // the snow tile and its pattern for the context it was made on
 let crowd = false, meRef = null; // meRef: this frame's you, for person()
 let kept = new Uint8Array(0), ci = new Int32Array(0), cn = ci, ck = ci, cs = ci, sumX = new Float64Array(0), sumY = sumX;
@@ -138,9 +138,18 @@ function white(c, mk) {
   return w;
 }
 
+// The top of what person() draws for e with its feet at screen y: its sprite in pose, a snow cap (cap), a gift box
+// (big: a Queen's own carrier's). So your label's box is known before anything is drawn.
+export function headTop(e, y, r, z, pose, cap, big = false) {
+  let top = Math.round(y + r * 0.8) - (spriteSize(e.role).h + pose.bob) * z;
+  if (e.snowman && cap) top -= r * 0.32;
+  if (e.gift) top -= r * (big ? 1.3 : 0.9) + r * 0.15;
+  return top;
+}
+
 // One player at screen (x, y), k px per unit, z px per art pixel: a shadow, then its cached sprite in pose ({pose, facing,
 // bob} from the Animator; the sprite shows the role, a frozen Elf's ice block, a toppled Queen), then a snow cap on an idle
-// player and a gift box over a carrier. named: its name goes in nameT/X/Y, for draw() to place; flash: your hit just
+// player and a gift box over a carrier. named: its name goes in nameE/X/Y, for draw() to place; flash: your hit just
 // landed on them, so a white silhouette covers the sprite; look: carryLook's, for the gift box. Up on the roof (layer 1),
 // a fainter shadow falls further below. mk: makeCanvas (no sprite without it); lift: art px of marker the name goes
 // over. Returns the top of what it drew.
@@ -172,7 +181,7 @@ function person(g, x, y, k, e, named, flash, look, z, mk, pose, lift = 0) {
     g.globalAlpha = a;
     top = gy;
   }
-  if (named && e.name) { nameT.push(e.name); nameX.push(Math.round(x)); nameY.push(Math.round(top - (1 + lift) * z)); }
+  if (named && e.name) { nameE.push(e); nameX.push(Math.round(x)); nameY.push(Math.round(top - (1 + lift) * z)); }
   return top;
 }
 
@@ -222,6 +231,19 @@ export function placeLabel(placed, x, y, w, lh, step) {
   placed.push({ x, y, w, h: lh });
   return y;
 }
+// placeLabel held on screen: the label steps by step while it stays inside [0, 0, W, H]; when it would leave it first,
+// it goes to the nearest spot on screen clear of every placed box (clearSpot) instead. It is placed either way and its
+// [x, y] returned; null when no spot is clear, so it is left out rather than drawn under a panel.
+export function settle(placed, x, y, w, lh, step, W, H) {
+  let at = y;
+  const inside = (b) => b - lh >= 0 && b <= H && x - w / 2 >= 0 && x + w / 2 <= W;
+  while (inside(at) && hits(placed, x, at, w, lh)) at += step;
+  if (inside(at)) { placed.push({ x, y: at, w, h: lh }); return [x, at]; }
+  const spot = clearSpot(placed.map((p) => [p.x - p.w / 2, p.y - p.h, p.w, p.h]), [0, 0, W, H], w, lh, x - w / 2, y - lh);
+  if (!spot) return null;
+  placed.push({ x: spot[0] + w / 2, y: spot[1] + lh, w, h: lh });
+  return [spot[0] + w / 2, spot[1] + lh];
+}
 
 // The HUD's layout step: the top-left [x, y] nearest (x, y) (least |dx| + |dy|, ties to the earlier candidate) where a
 // w x h piece lies inside bounds [l, t, r, b] and at least gap px clear of every rect [x, y, w, h]; null when there is
@@ -257,7 +279,7 @@ export function clearSpot(rects, bounds, w, h, x, y, gap = 0, slide = false) {
 // margin, the director plate and the labels so far) toward the centre, so no triangle lands on an earlier label.
 function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   const cx = w / 2, cy = h / 2, dx = tx - cx, dy = ty - cy, d = Math.hypot(dx, dy) || 1, q = h / 1080; // px per 1080p px
-  const box = 16 * (goal ? 1.76 : 0.7) * q; // the triangle's half-size at the pulse's peak, so its label never moves with the pulse
+  const box = 16 * (goal ? 1.76 : 0.7) * q + Math.max(1, 2 * q); // the triangle's half-size at the pulse's peak and its edge, so its label never moves with the pulse
   const rad = Math.min(w, h) * 0.42;
   let x = cx + (dx / d) * rad, y = cy + (dy / d) * rad;
   for (let n = 0; n < 4; n++) { // out of each box it overlaps, by the shorter way toward the centre; it still points at its target
@@ -285,21 +307,26 @@ function arrow(g, w, h, tx, ty, color, lab, placed, goal, time) {
   placed.push({ x, y: y + box, w: 2 * box, h: 2 * box }); // the triangle
   // centred on my, stacking by step; one that would stack off screen, or an up or down arrow's that would stack past the
   // middle row (down past you), tries the other way, then the screen's middle column
-  let ly = 0, at = lx;
+  // middle column; then the nearest clear spot on screen (settle), never under a panel; with none it is left out
+  let ly = 0, at = lx, ok = false;
   const crosses = (ly) => !sideways && (y < cy ? ly - lh > cy : ly < cy);
-  for (const [x, st] of [[lx, step], [lx, -step], [Math.round(cx), step], [Math.round(cx), -step], [lx, 0]]) {
-    ly = st ? placeLabel(placed, x, Math.round(my + lh / 2), lab.w, lh, st) : placed[placed.push({ x, y: Math.round(my + lh / 2), w: lab.w, h: lh }) - 1].y;
+  for (const [x, st] of [[lx, step], [lx, -step], [Math.round(cx), step], [Math.round(cx), -step]]) {
+    ly = placeLabel(placed, x, Math.round(my + lh / 2), lab.w, lh, st);
     at = x;
-    if (!st || (ly <= h && ly - lh >= 0 && !crosses(ly))) break;
+    if ((ok = ly <= h && ly - lh >= 0 && !crosses(ly))) break;
     placed.pop();
   }
-  g.globalAlpha = 1; backing(g, at - lab.w / 2, ly - lh, lab.w, lh);
-  g.globalAlpha = goal ? 1 : 0.55;
-  drawText(g, lab.text, at, ly - lh + ts, { scale: ts, color: INK, align: 'center' });
+  const spot = ok ? [at, ly] : settle(placed, lx, Math.round(my + lh / 2), lab.w, lh, step, w, h);
+  g.globalAlpha = 1;
+  if (spot) { // the faint arrow's label in a mid slate at full strength, so it still reads on snow
+    backing(g, spot[0] - lab.w / 2, spot[1] - lh, lab.w, lh);
+    drawText(g, lab.text, spot[0], spot[1] - lh + ts, { scale: ts, color: goal ? INK : HINT, align: 'center' });
+  }
   g.restore();
 }
 
 // A world label's backing: a snow plate under its pixel text, so it reads over paint, sprites and other marks.
+const HINT = '#3d5163'; // a hint label's slate: over 7:1 on the snow plate
 const backing = (g, x, y, w, h) => { g.fillStyle = SNOW[0]; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
 
 // Team t's share of Santa's painted ring cells (share: cells by team), in whole percent; 0 with none painted.
@@ -315,7 +342,8 @@ function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed) {
   const pct = team == null ? '' : `${ringPct(ring.share, team & 3)}%`, pw = pct ? measure(pct, ts) + 3 * ts : 0;
   const lw = Math.max(lab.w, bw + 2 * pw) + 2 * ts, wide = placed.filter((p) => p.w >= w - 1); // wide: the edge margins
   let lx = Math.round(Math.min(w * 0.75, Math.max(w * 0.25, X))), by = Math.round(top - 2 * ts);
-  const on = by - bk >= 0 && top < h && X > 0 && X < w && !hits(placed, lx, by, lw, bk); // room for it over the ring's top, clear of you (label and sprite) and the panels
+  const fh = bk + ts; // with the share bar's ink frame under it
+  const on = by - bk >= 0 && top < h && X > 0 && X < w && !hits(placed, lx, by + ts, lw, fh); // room for it over the ring's top, clear of you (label and sprite) and the panels
   if (!on) { // the top centre, else the bottom centre: in the gap between the side panels there, else down from the top
     lx = Math.round(w / 2);
     const t0 = Math.max(0, ...wide.filter((p) => p.y - p.h <= 0).map((p) => p.y)) + bk + ts, b0 = Math.min(h, ...wide.filter((p) => p.y >= h).map((p) => p.y - p.h)) - ts;
@@ -328,11 +356,13 @@ function ringLabel(g, w, h, X, Y, Rp, ts, ring, team, placed) {
       const row = rects.filter(([, ry, , rh]) => ry < y && y - bk < ry + rh);
       const L = Math.max(0, ...row.filter(([rx, , rw]) => rx + rw <= at[0]).map(([rx, , rw]) => rx + rw)), R = Math.min(w, ...row.filter(([rx]) => rx >= at[0] + lw).map(([rx]) => rx));
       const cx = Math.round((L + R) / 2);
-      if (!hits(placed, cx, y, lw, bk)) { lx = cx; by = y; break; }
+      if (!hits(placed, cx, y + ts, lw, fh)) { lx = cx; by = y; break; }
     }
   }
-  by = placeLabel(placed, lx, by, lw, bk, ts);
-  backing(g, lx - lw / 2, by - bk, lw, bk + ts); // down to the share bar's ink frame
+  const spot = settle(placed, lx, by + ts, lw, fh, ts, w, h);
+  if (!spot) return;
+  [lx, by] = [spot[0], spot[1] - ts];
+  backing(g, lx - lw / 2, by - bk, lw, fh); // down to the share bar's ink frame
   drawText(g, lab.text, lx, by - bk + ts, { scale: ts, color: INK, align: 'center' });
   const bx = lx - bw / 2, y = by - bh, sum = ring.share.reduce((a, b) => a + b, 0);
   g.fillStyle = INK; g.fillRect(bx - ts, y - ts, bw + 2 * ts, bh + 2 * ts);
@@ -356,6 +386,18 @@ export function draw(g, s) {
   meRef = s.self;
   const sx = (x) => w / 2 + (x - cx) * k, sy = (y) => h / 2 + (y - cy) * k;
   const z = Math.max(1, Math.round(k / 0.8)); // px per art pixel: 1 in the pixel buffer (about 0.8 px per unit)
+  const me = s.self, poseOf = (e) => s.poses?.get(e.id) ?? (e.out ? OUT : IDLE);
+  // your label (your name under a YOU plate) over your sprite, known up front, then the HUD's layout pass (s.layout, the
+  // frame's one layout: its panels, director plate, banners and toast as boxes), so the world's labels, arrows and
+  // names below are placed against all of it in this frame
+  const fs = GLYPH_H * z;
+  let you = null, yx = 0, ny = 0, yy = 0;
+  if (me) {
+    yx = Math.round(sx(me.x)); ny = Math.round(headTop(me, sy(me.y), size(me) * k, z, poseOf(me), true) - z); yy = ny - fs - 2 * z;
+    const hw = (Math.max(measure(me.name || '', z), 21 * z) + 2 * z) / 2; // 21: the YOU plate
+    you = { x0: yx - hw, y0: yy - 13 * z, x1: yx + hw, y1: ny + z };
+  }
+  const cover = s.layout ? s.layout({ w, h, k, sx, sy, cam: s.cam, next: s.next, you }) : []; // {x (centre), y (bottom), w, h}
   g.fillStyle = '#58626b'; g.fillRect(0, 0, w, h); // beyond the world edge
   const x0 = sx(0), y0 = sy(0), x1 = sx(SIZE), y1 = sy(SIZE);
   const gx0 = Math.max(0, x0), gy0 = Math.max(0, y0), gx1 = Math.min(w, x1), gy1 = Math.min(h, y1);
@@ -403,7 +445,6 @@ export function draw(g, s) {
   // players on screen in depth order, you among them. In a crowd: fewer names (namedIds), and pips for all but your
   // nearest prey and threat. Heavy overlap folds into '+N' badges (fold), and a sprite in front of you that overlaps you
   // is drawn at FADE (its prey mark too, never a threat; a badge on you too), so the crowd can't hide you.
-  const me = s.self;
   order.length = 0;
   for (const e of s.ents) if (e.x > vx0 && e.x < vx1 && e.y > vy0 && e.y < vy1) order.push(e);
   crowd = crowd ? order.length >= CALM : order.length > CROWD;
@@ -425,16 +466,15 @@ export function draw(g, s) {
   for (const p of props) { // tall props behind everyone, see-through over any player on screen so none can hide one
     if (!TALL.has(p.kind)) continue;
     const X = sx(p.x), Y = sy(p.y), { w: pw, h: ph } = propSize(p.kind), hw = (pw * z) / 2;
+    if (hits(cover, X, Y, pw * z, ph * z)) continue; // half under a HUD plate, its stub would read as a stray mark
     const over = order.some((e) => { const ex = sx(e.x), ey = sy(e.y), r = size(e) * k; return ex + r > X - hw && ex - r < X + hw && ey + r > Y - ph * z && ey - 2 * r < Y; });
     if (over) g.globalAlpha = PROP_FADE;
     drawProp(g, p, X, Y, s.time, z);
     if (over) g.globalAlpha = 1;
   }
-  let youTop = 0;
-  nameT.length = nameX.length = nameY.length = 0;
+  nameE.length = nameX.length = nameY.length = 0;
   const pipOf = (e) => crowd && e.id !== nearest.prey && e.id !== nearest.threat;
   const markHeight = (i) => (!marks[i] ? 0 : pipOf(order[i]) ? 6 : marks[i] === 'threat' ? 12 : i === np ? 17 : 7); // mark() rows, and a gap
-  const poseOf = (e) => s.poses?.get(e.id) ?? (e.out ? OUT : IDLE);
   for (let i = 0; i < order.length; i++) {
     const e = order[i];
     if (f.hide[i]) continue;
@@ -442,7 +482,7 @@ export function draw(g, s) {
       const X = sx(me.x), Y = sy(me.y), r = size(me) * k;
       g.beginPath(); g.ellipse(X, Y + r * 0.8, r * 1.6, r * 0.75, 0, 0, 7);
       g.strokeStyle = '#12202b'; g.lineWidth = 2 * z; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = z; g.stroke();
-      youTop = tops[i] = person(g, X, Y, k, me, false, false, null, z, s.makeCanvas, poseOf(me));
+      tops[i] = person(g, X, Y, k, me, false, false, null, z, s.makeCanvas, poseOf(me));
       continue;
     }
     const over = i > mi && overYou(e, me);
@@ -471,25 +511,6 @@ export function draw(g, s) {
     mark(g, sx(e.x), sy(e.y), tops[i], size(e) * k, m, z, pipOf(e), i === np && WORD[me.role], s.time);
     if (fade) g.globalAlpha = 1;
   }
-  // names over every sprite and mark, but none within NAME_GAP px of your label (your name under a YOU plate), which
-  // goes on top of them all
-  // goes on top of them all. Pixel text in ink on a white edge, its bottom at nameY.
-  const fs = GLYPH_H * z, name = { scale: z, color: INK, outline: '#fff', align: 'center' };
-  let you = null, yx = 0, ny = 0, yy = 0;
-  if (me) {
-    yx = Math.round(sx(me.x)); ny = Math.round(youTop - z); yy = ny - fs - 2 * z;
-    const hw = (Math.max(measure(me.name || '', z), 21 * z) + 2 * z) / 2; // 21: the YOU plate
-    you = { x0: yx - hw, y0: yy - 13 * z, x1: yx + hw, y1: ny + z };
-  }
-  for (let j = 0; j < nameT.length; j++) {
-    const hw = measure(nameT[j], z) / 2 + z;
-    if (!you || !nearBox(you, nameX[j] - hw, nameY[j] - fs - z, nameX[j] + hw, nameY[j] + z, (NAME_GAP * k) / PX_PER_UNIT)) drawText(g, nameT[j], nameX[j], nameY[j] - fs, name);
-  }
-  if (me) {
-    if (me.name) drawText(g, me.name, yx, ny - fs, name);
-    youPlate(g, yx, yy, me.team & 3, z);
-  }
-
   // blizzard: fog from FOG_NEAR to FOG_FAR units around the player, drifting flakes inside it
   const fx = sx(s.self ? s.self.x : cx), fy = sy(s.self ? s.self.y : cy);
   const fog = g.createRadialGradient(fx, fy, FOG_NEAR * k, fx, fy, FOG_FAR * k);
@@ -502,12 +523,13 @@ export function draw(g, s) {
     g.fillRect(Math.round(fx + Math.cos(a) * d), Math.round(fy + Math.sin(a) * d - ((t * 60 * f.s) % 30)), fz, fz);
   }
 
-  // markers on top of the fog: Queen halos out to the fog's edge, arrows to what is off screen, the ring countdown
-  // your label first in this frame's placed labels, so arrow and ping labels keep clear of it
+  // markers on top of the fog: Queen halos out to the fog's edge, then, placed in priority order against everything
+  // placed before them, the lift-off label, the next rooftop's label and the arrows to what is off screen; then names
+  // your label first, then your label down to your feet (no world label lands on your sprite), then s.avoid (the
+  // screen's edge margins) and the HUD's layout
   const avoid = s.avoid || [];
-  // your label first, then your label down to your feet (no world label lands on your sprite), then s.avoid
   const feet = you && Math.round(sy(me.y)) + 2 * z;
-  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }, { x: yx, y: feet, w: you.x1 - you.x0, h: feet - you.y0 }, ...avoid] : [...avoid];
+  const placed = you ? [{ x: yx, y: you.y1, w: you.x1 - you.x0, h: you.y1 - you.y0 }, { x: yx, y: feet, w: you.x1 - you.x0, h: feet - you.y0 }, ...avoid, ...cover] : [...avoid, ...cover];
   const px = s.self ? s.self.x : cx, py = s.self ? s.self.y : cy, view = h / 2 / k, pulse = Math.floor(s.time / 250) % 2; // a stepped pulse, as pixel art blinks
   for (const e of order) {
     if (e.role !== ROLE.QUEEN || e.out || Math.hypot(e.x - px, e.y - py) > FOG_FAR) continue;
@@ -528,15 +550,34 @@ export function draw(g, s) {
   const shows = (p, kind) => s.goal === kind || !(gp && Math.hypot(p.x - gp.x, p.y - gp.y) <= 300);
   if (s.drop && lab.ring && far(s.drop, view) && shows(s.drop, 'ring')) arrow(g, w, h, sx(s.drop.x), sy(s.drop.y), '#12202b', lab.ring, placed, s.goal === 'ring', s.time);
   if (s.next) { // its arrow only when it is the goal
-    if (!far(s.next, view)) {
-      const t = nextLabel(s.drop, s.next), nx = Math.round(sx(s.next.x)), ny = Math.round(sy(s.next.y) - (GLYPH_H * z) / 2), nw = measure(t, z) + 2 * z;
-      backing(g, nx - nw / 2, ny - z, nw, (GLYPH_H + 2) * z);
-      drawText(g, t, nx, ny, { scale: z, color: '#4b6070', align: 'center' });
+    if (!far(s.next, view)) { // on its plate, a pixel clear of every label before it
+      const t = nextLabel(s.drop, s.next), nw = measure(t, z) + 2 * z, lh = (GLYPH_H + 4) * z;
+      const at = settle(placed, Math.round(sx(s.next.x)), Math.round(sy(s.next.y) + (GLYPH_H / 2 + 2) * z), nw + 2 * z, lh, lh, w, h);
+      if (at) {
+        backing(g, at[0] - nw / 2, at[1] - lh + z, nw, (GLYPH_H + 2) * z);
+        drawText(g, t, at[0], at[1] - lh + 2 * z, { scale: z, color: HINT, align: 'center' });
+      }
     } else if (s.goal === 'next' && lab.next) arrow(g, w, h, sx(s.next.x), sy(s.next.y), '#7a8fa0', lab.next, placed, true, s.time);
   }
   // the gate fades into the fog from FOG_NEAR, well inside the screen's half height
   if (s.pass && lab.pass && far(s.pass, FOG_NEAR) && shows(s.pass, 'pass')) arrow(g, w, h, sx(s.pass.x), sy(s.pass.y), PASS_COLOR, lab.pass, placed, false, s.time);
   // her halo shows over the fog out to FOG_FAR, the arrow takes over past it
   if (s.queen && s.self && lab.queen && far(s.queen, FOG_FAR) && shows(s.queen, 'queen')) arrow(g, w, h, sx(s.queen.x), sy(s.queen.y), TEAMS[s.self.team & 3].color, lab.queen, placed, s.goal === 'queen', s.time);
+  // names last of the labels: pixel text in ink on a white edge, its bottom at nameY, faded as the fog would have; none
+  // within NAME_GAP px of your label, nor on anything placed (a name is the first thing to give way); then your label on
+  // top of them all
+  const name = { scale: z, color: INK, outline: '#fff', align: 'center' };
+  for (let j = 0; j < nameE.length; j++) {
+    const e = nameE[j], hw = measure(e.name, z) / 2 + z, d = Math.hypot(e.x - px, e.y - py), a = Math.min(1, (FOG_FAR - d) / (FOG_FAR - FOG_NEAR));
+    if (a <= 0 || (you && nearBox(you, nameX[j] - hw, nameY[j] - fs - z, nameX[j] + hw, nameY[j] + z, (NAME_GAP * k) / PX_PER_UNIT))) continue;
+    if (hits(placed, nameX[j], nameY[j] + z, 2 * hw, fs + 2 * z)) continue;
+    if (a < 1) g.globalAlpha = a;
+    drawText(g, e.name, nameX[j], nameY[j] - fs, name);
+    if (a < 1) g.globalAlpha = 1;
+  }
+  if (me) {
+    if (me.name) drawText(g, me.name, yx, ny - fs, name);
+    youPlate(g, yx, yy, me.team & 3, z);
+  }
   for (const fn of s.overlays || []) fn(g, { w, h, k, sx, sy, cam: s.cam, next: s.next, placed, you });
 }

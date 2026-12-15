@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextLabel, placeLabel, clearSpot, fold, draw, nearBox, popAlpha, plateText, CELL, CAP, NAME_GAP, HOLD_MS, OUT_MS } from '../js/render.js';
+import { nextLabel, placeLabel, settle, headTop, clearSpot, fold, draw, nearBox, popAlpha, plateText, CELL, CAP, NAME_GAP, HOLD_MS, OUT_MS } from '../js/render.js';
 import { ROLE, namedIds } from '../js/roles.js';
 import { propsIn } from '../js/pixel/scenery.js';
 import { stubContext } from './canvas-stub.mjs';
@@ -111,8 +111,8 @@ test('draw: over 60 on screen is a crowd until under 50: names thin and all prey
   const me = p(1, 4840, 5000, 0); // an Elf left of enemy Yetis (prey), one per cell, none near your label; Yeti 9999 is below the view
   const yetis = (n) => [p(9999, 5000, 5250, 1, ROLE.YETI), ...Array.from({ length: n }, (_, i) => p(100 + i, 4905 + (i % 10) * 20, 4935 + Math.floor(i / 10) * 20, 1 + (i % 3), ROLE.YETI))];
   for (const [n, crowd] of [[49, false], [60, false], [61, true], [50, true], [49, false]]) {
-    const { ops, rects } = frame(me, yetis(n));
-    assert.deepEqual([drewAll(rects, [...names(n), 'p9999']), count(ops, CHEV), count(ops, PIP)], crowd ? [3, 1, n - 1] : [n, n, 0], `${n} on screen (3 within 70)`);
+    const { ops, rects } = frame(me, yetis(n)), clear = yetis(n).filter((e) => Math.hypot(e.x - me.x, e.y - me.y) < 150).length; // a name past the fog's far edge is not drawn
+    assert.deepEqual([drewAll(rects, [...names(n), 'p9999']), count(ops, CHEV), count(ops, PIP)], crowd ? [3, 1, n - 1] : [clear, n, 0], `${n} on screen (3 within 70)`);
     assert.deepEqual(['wrap!', 'freeze!', 'topple!'].map((t) => drew(rects, t, 4, '#3ddc84') >= 0), [true, false, false], 'an Elf wraps');
   }
 });
@@ -167,7 +167,7 @@ test("draw: Santa's ring is chasing red, green and lit bulbs on an ink band, no 
   assert.ok(!ops.some((o) => /e0a800|224,168,0/i.test(o)), 'no amber left on the ring');
   const far = pixelStub(); // off screen, not the goal: its faint arrow is ink like the ring's band
   draw(far, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: { x: 6000, y: 5000, r: 200 }, next: null, overlays: [], labels: { ring: { text: "Santa's ring: 10 s", k: 0, w: 0 } } });
-  assert.ok(drew(far.rec.rects, "Santa's ring: 10 s") >= 0 && far.rec.ops.includes('fill #12202b'), far.rec.ops.join(' | '));
+  assert.ok(drew(far.rec.rects, "Santa's ring: 10 s", 4, '#3d5163') >= 0 && far.rec.ops.includes('fill #12202b'), far.rec.ops.join(' | ')); // its label in the hint slate
   assert.ok(!far.rec.ops.some((o) => /e0a800/i.test(o)), 'no amber arrow');
 });
 
@@ -231,7 +231,7 @@ const arrows = (o) => {
   let placed = null;
   draw(g, { w: 1920, h: 1080, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: null, next: null, overlays: [(g, v) => { placed = v.placed; }], ...o });
   const scale = Math.round((o.h ?? 1080) / 270), all = [...new Set(Object.values(o.labels ?? {}).filter(Boolean).map((l) => l.text))];
-  return { texts: [...g.rec.texts, ...all.filter((t) => drew(g.rec.rects, t, scale) >= 0)], placed }; // arrow labels are pixel text
+  return { texts: [...g.rec.texts, ...all.filter((t) => drew(g.rec.rects, t, scale) >= 0 || drew(g.rec.rects, t, scale, '#3d5163') >= 0)], placed }; // arrow labels are pixel text, ink or hint slate
 };
 const lab = (text) => ({ text, k: 0, w: 0 });
 
@@ -404,7 +404,7 @@ test('draw: world labels sit on snow plates: the lift-off label, arrow labels an
   const li = lg.rec.texts.indexOf('Santa lifts off 0:42'), la = lg.rec.at[li];
   assert.ok(at && under(lg.rec.rects, la[0], la[1], wd), `lift-off plate at ${la}`);
   for (const t of ["Santa's ring: 9 s", nextLabel({ x: 7000, y: 5000 }, { x: 5000, y: 5080 })]) {
-    const i = drew(g2.rec.rects, t, 1, t.startsWith('Santa\'s ring') ? '#12202b' : '#4b6070');
+    const i = drew(g2.rec.rects, t, 1, t.startsWith('Santa\'s ring') ? '#12202b' : '#3d5163');
     assert.ok(i > 0, `${t} drawn`);
     const [x, y] = g2.rec.rects[i];
     assert.ok(g2.rec.rects.slice(0, i).some(([rx, ry, rw, rh, c]) => c === '#f4f8fb' && rw < 427 && rx <= x && ry <= y && ry + rh >= y + 7 && rw >= measure(t, 1)), `${t} on a plate`);
@@ -477,7 +477,7 @@ test('draw: in the pixel buffer the goal arrow is scaled with h, and an upward o
   for (const [dx, dy, avoid] of [[0, -1], [0.3, -1], [-0.3, -1], [0, 1], [0, -1, board], [0.2, -1, board]]) {
     const { placed } = arrows({ w: 427, h: 267, time: 1500, drop: { x: 5000 + 1000 * dx, y: 5000 + 1000 * dy, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 91 s (lands again 0:12)") }, avoid });
     const t = tri(placed), l = placed.at(-1), you = placed[0];
-    assert.ok(t.w <= 2 * 16 * 1.76 * (267 / 1080) + 0.01, `the triangle box ${t.w} px`);
+    assert.ok(t.w <= 2 * (16 * 1.76 * (267 / 1080) + 1) + 0.01, `the triangle box ${t.w} px, with its 1-px edge`);
     assert.ok(dy < 0 ? l.y <= you.y - you.h : l.y - l.h >= 133.5, `(${dx}, ${dy}): label ${JSON.stringify(l)}, you ${JSON.stringify(you)}`);
   }
 });
@@ -501,4 +501,89 @@ test('clearSpot: the nearest spot clear of the panels by gap, inside bounds, or 
   assert.equal(clearSpot([], [13, 13, 1011, 627], 1100, 40, 0, 0), null);
   assert.equal(clearSpot([[13, 13, 998, 614]], [13, 13, 1011, 627], 100, 40, 400, 300, 2), null);
   assert.deepEqual(clearSpot([], [13, 13, 1011, 627], 300, 40, 900, -50), [711, 13]);
+});
+
+// ---- one layout pass a frame: the HUD's layout (s.layout) comes first, and the world's labels, arrows and names are
+// placed against it in priority order, in the same frame
+
+const apartB = (a, b) => Math.abs(a.x - b.x) >= (a.w + b.w) / 2 || a.y - a.h >= b.y || b.y - b.h >= a.y; // {x (centre), y (bottom), w, h}
+
+test('settle: steps while on screen, else the nearest clear spot on screen, else nothing', () => {
+  const placed = [{ x: 200, y: 50, w: 400, h: 50 }];
+  assert.deepEqual(settle(placed, 200, 30, 100, 10, 10, 400, 300), [200, 60], 'stepped down past the band');
+  assert.equal(placed.length, 2);
+  const band = [{ x: 200, y: 300, w: 400, h: 280 }]; // all but the top 20 px taken
+  assert.deepEqual(settle(band, 200, 120, 100, 10, 10, 400, 300), [200, 20], 'stepping down leaves the screen: the free strip at the top');
+  assert.ok(apartB(band[1], band[0]));
+  assert.equal(settle([{ x: 200, y: 300, w: 400, h: 300 }], 200, 120, 100, 10, 10, 400, 300), null, 'no room: left out');
+});
+
+test('headTop: your label box is known before anything is drawn, and matches the drawn sprite', () => {
+  const me = p(1, 5000, 5000, 0), seen = {}, snow = { ...me, snowman: true }, gift = { ...me, gift: true };
+  for (const e of [me, snow, gift]) {
+    draw(pixelStub(true), { w: 427, h: 267, cam: [5000, 5000], time: 1000, self: e, ents: [], drop: null, next: null, overlays: [(g, v) => { seen.you = v.you; }], makeCanvas: mk,
+      layout: (v) => { seen.early = v.you; return []; } });
+    assert.deepEqual(seen.early, seen.you, 'the layout pass sees the label the frame draws');
+  }
+  const k = 3.2 * (267 / 1080), r = 8 * k, z = 1, pose = { pose: 'idle', facing: 1, bob: 0 };
+  assert.ok(headTop(snow, 133.5, r, z, pose, true) < headTop(me, 133.5, r, z, pose, true), 'a snow cap raises it');
+  assert.ok(headTop(gift, 133.5, r, z, pose, true) < headTop(snow, 133.5, r, z, pose, true), 'a gift box more');
+});
+
+test('draw: an upward goal arrow pushed off by the director plate keeps its label in the free play area, never under a top panel', () => {
+  // 14-rooftop-1920 in the buffer: the team panel and badge in the top band, the lift-off label between them, the
+  // director plate wide over you; the arrow points straight up at Santa's next rooftop
+  const cover = [[16, 16, 150, 63], [270, 16, 140, 50], [100, 85, 230, 12]]; // [x, y, w, h], buffer px
+  const { placed } = arrows({ w: 427, h: 267, time: 1500, drop: { x: 5000, y: 5000, r: 200 }, next: { x: 5000, y: 3800, r: 200 }, goal: 'next',
+    ring: { share: [1, 1, 1, 1], label: lab('Santa lifts off 0:12') }, labels: { next: lab("Santa's next rooftop: 16 s (lands 0:12)") },
+    layout: () => cover.map(([x, y, w, h]) => ({ x: x + w / 2, y: y + h, w, h })) });
+  const boxes = cover.map(([x, y, w, h]) => ({ x: x + w / 2, y: y + h, w, h })), l = placed.at(-1);
+  assert.ok(l.w > 100, `the next rooftop label was placed: ${JSON.stringify(l)}`);
+  assert.ok(l.y - l.h >= 0 && l.y <= 267 && l.x - l.w / 2 >= 0 && l.x + l.w / 2 <= 427, `on screen: ${JSON.stringify(l)}`);
+  for (const b of boxes) assert.ok(apartB(l, b), `label ${JSON.stringify(l)} clear of HUD ${JSON.stringify(b)}`);
+});
+
+test('draw: the lift-off label is placed down to its share bar, so no arrow triangle lands on the bar', () => {
+  const g = pixelStub(true), me = p(1, 5000, 5000, 0);
+  let placed = null;
+  draw(g, { w: 427, h: 267, cam: [5000, 5000], time: 1500, self: me, ents: [], drop: { x: 5000, y: 5000, r: 200 }, next: null, overlays: [(gg, v) => { placed = v.placed; }],
+    ring: { share: [1, 1, 1, 1], label: lab('Santa lifts off 0:19') } });
+  const frame = g.rec.rects.filter((r) => r[4] === '#12202b' && r[2] === 62 && r[3] === 5)[0]; // the bar's ink frame: 60 + 2 by 3 + 2
+  assert.ok(frame, 'the share bar drawn');
+  const l = placed[2];
+  assert.ok(l.y >= frame[1] + frame[3], `placed bottom ${l.y} covers the bar frame to ${frame[1] + frame[3]}`);
+});
+
+test("draw: at round end the announcer's box (from the layout pass) wins: the ring arrow's label moves off it", () => {
+  const banner = { x: 213, y: 75, w: 300, h: 40 }; // the win announcer over the top middle
+  for (const dy of [-1, 1]) for (const dx of [-0.3, 0, 0.3]) {
+    const { placed } = arrows({ w: 427, h: 267, time: 1000, drop: { x: 5000 + 1000 * dx, y: 5000 + 1000 * dy, r: 200 }, goal: 'ring', labels: { ring: lab("Santa's ring: 35 s") }, layout: () => [banner] });
+    const l = placed.at(-1);
+    assert.ok(apartB(l, banner), `(${dx}, ${dy}): ${JSON.stringify(l)}`);
+  }
+});
+
+test('draw: a name gives way to a world label placed over it; the next rooftop label keeps a pixel off the label before it', () => {
+  const me = p(1, 5000, 5000, 0), next = { x: 5000, y: 5100, r: 200 }, k = 3.2 * (267 / 1080);
+  const under = p(7, 5000, 5100 + 14 / k, 2); // its name right where the next rooftop label sits
+  const g = pixelStub(true);
+  let placed = null;
+  draw(g, { w: 427, h: 267, cam: [5000, 5000], time: 1000, self: me, ents: [under], drop: { x: 9000, y: 9000, r: 200 }, next, overlays: [(gg, v) => { placed = v.placed; }], makeCanvas: mk });
+  const t = nextLabel({ x: 9000, y: 9000 }, next);
+  assert.ok(drew(g.rec.rects, t, 1, '#3d5163') >= 0, 'the next rooftop label drawn');
+  assert.equal(drew(g.rec.rects, 'p7', 1), -1, 'the name under it gives way');
+  const free = pixelStub(true);
+  draw(free, { w: 427, h: 267, cam: [5000, 5000], time: 1000, self: me, ents: [under], drop: { x: 9000, y: 9000, r: 200 }, next: null, overlays: [], makeCanvas: mk });
+  assert.ok(drew(free.rec.rects, 'p7', 1) >= 0, 'with nothing over it the name shows');
+  const hint = placed.at(-1), nw = measure(t, 1) + 2, plate = g.rec.rects.find((r) => r[4] === '#f4f8fb' && r[2] === nw);
+  assert.ok(plate && hint.w === nw + 2, `its placed box ${JSON.stringify(hint)} and plate ${plate}`);
+  assert.ok(Math.abs(plate[0] - (hint.x - hint.w / 2) - 1) <= 0.5 && hint.y - (plate[1] + plate[3]) === 1 && plate[1] - (hint.y - hint.h) === 1, 'a pixel of gap round the plate: no label sits flush on it');
+});
+
+test('draw: a tall prop half under a HUD plate is left out, so its stub never reads as a stray mark', () => {
+  const q = propsIn(0, 0, 10000, 10000).find((o) => o.kind === 'lamp'), me = p(1, q.x - 60, q.y, 0); // a lamp post 60 units right of you
+  const k = 3.2 * (267 / 1080), X = 213.5 + 60 * k, Y = 133.5;
+  const shown = (layout) => { const g = pixelStub(true); draw(g, { w: 427, h: 267, cam: [me.x, me.y], time: 1000, self: me, ents: [], drop: null, next: null, overlays: [], makeCanvas: mk, layout }); return g.rec.rects.length; };
+  const plate = { x: X, y: Y - 6, w: 40, h: 10 }; // over the prop's top, its foot showing
+  assert.ok(shown(() => [plate]) < shown(() => []), 'fewer rects with the prop left out');
 });

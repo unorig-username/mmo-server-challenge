@@ -296,9 +296,7 @@ ctx.onTick.push((t) => {
   prevSelf = [x, y];
 });
 // overlays inside the pixel buffer: throw arcs and splats, pings, spirits, the blizzard
-let bufView = null; // this frame's buffer view, scaled up for the full-resolution cursor and HUD
 ctx.overlays.push((g, v) => {
-  bufView = v;
   const now = performance.now();
   throws.draw(g, v, now, TEAMS.map((t) => t.color));
   drawPings(g, v, pings, now);
@@ -307,8 +305,7 @@ ctx.overlays.push((g, v) => {
   drawBlizzard(g, v, blizzardAt, now, still.matches);
 });
 // at full resolution over the presented buffer: the wait plate, the cursor with its cooldown ring, then the HUD
-function drawTop(g, v) {
-  const now = performance.now();
+function drawTop(g, v, now, L) {
   if (now - waitAt < WAIT_MS && ctx.predictor) { // "wait" on an ink plate under your feet: a ping pressed inside its cooldown
     const u = Math.max(0.8, v.h / 1080);
     g.globalAlpha = popAlpha(now - waitAt);
@@ -326,7 +323,14 @@ function drawTop(g, v) {
     if (!near) { g.font = `600 ${Math.round(12 * Math.max(0.8, v.h / 1080))}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = 'rgba(18,32,43,0.7)'; g.fillText('paints only', mouse[0], mouse[1] + 32); }
     if (cd) { g.strokeStyle = '#e0a800'; g.lineWidth = 5; g.beginPath(); g.arc(mouse[0], mouse[1], 16, -Math.PI / 2, -Math.PI / 2 + cd * 2 * Math.PI); g.stroke(); }
   }
-  hud.draw(g, v, { tick: estTick(), time: now, paint: paintCv, self: ctx.predictor ? ctx.self : null, next: v.next, drop: ctx.drop, makeCanvas: newCanvas }); // makeCanvas: the role card's portrait
+  hud.draw(g, v, hudFrame(v, now), L);
+}
+// The HUD's view of a frame (makeCanvas: the role card's portrait), the same for its layout and its paint.
+const hudFrame = (v, now) => ({ tick: estTick(), time: now, paint: paintCv, self: ctx.predictor ? ctx.self : null, next: v.next, drop: ctx.drop, makeCanvas: newCanvas });
+// The buffer view b (render.draw's) at full resolution, S device px per buffer px.
+function fullView(b, S, inset) {
+  const you = b.you && { x0: b.you.x0 * S, y0: b.you.y0 * S, x1: b.you.x1 * S, y1: b.you.y1 * S };
+  return { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you, inset };
 }
 const track = (e) => { mouse = [e.clientX * (devicePixelRatio || 1), e.clientY * (devicePixelRatio || 1)]; };
 canvas.addEventListener('pointermove', track);
@@ -482,23 +486,25 @@ function frame(now) {
   const pass = ctx.forecast && ctx.scores ? passAt(ctx.forecast, period) : null;
   const px = screen.size(canvas.width, canvas.height), S = px.S;
   const inset = pic.frame ? frameInset(canvas.height) : 0;
-  // what world labels and arrows keep clear of, in buffer px: the HUD's panels (as last drawn) and the HUD margin round
-  // the edges, TV edge included, and the director plate (drawn over the world, so a label under it would be hidden)
+  // what world labels, arrows and names keep clear of, in buffer px: the HUD margin round the edges, TV edge included,
+  // and everything the HUD lays out this frame (layout, run by draw once it knows your label: one layout pass a frame)
   const cw = canvas.width, ch = canvas.height, e = inset + Math.round(16 * Math.max(0.8, ch / 1080));
-  const avoid = [...hud.boxes, ...(hud.plate ? [hud.plate] : []), [0, 0, cw, e], [0, ch - e, cw, e], [0, 0, e, ch], [cw - e, 0, e, ch]].map(([x, y, bw, bh]) => ({ x: (x + bw / 2) / S, y: (y + bh) / S, w: bw / S, h: bh / S }));
+  const toBuf = ([x, y, bw, bh]) => ({ x: (x + bw / 2) / S, y: (y + bh) / S, w: bw / S, h: bh / S });
+  const avoid = [[0, 0, cw, e], [0, ch - e, cw, e], [0, 0, e, ch], [cw - e, 0, e, ch]].map(toBuf);
+  let hudL = null, full = null;
+  const layout = (bv) => { full = fullView(bv, S, inset); hudL = hud.layout(full, hudFrame(full, now)); return hudL.cover.map(toBuf); };
   const me = ctx.predictor ? { ...s, name: s.name } : null, ents = ctx.world.entities(renderTick);
   for (const e of ents) e.throwing = decodeFlags(e.flags, e.role, e.roof).throwing;
   const poses = anim.step(me ? [...ents, me] : ents, now);
   draw(screen.buf, {
     w: px.W, h: px.H, cam: [s.x + (Math.random() - 0.5) * shake, s.y + (Math.random() - 0.5) * shake], time: now, paint: paintCv,
-    self: me, ents, drop: ctx.drop, next, overlays: ctx.overlays, avoid, poses,
+    self: me, ents, drop: ctx.drop, next, overlays: ctx.overlays, avoid, layout, poses,
     lift: (HOTSPOT_EVERY - (renderTick % HOTSPOT_EVERY)) * TICK_MS, makeCanvas: newCanvas,
     ring: ctx.drop ? { share, label: hud.lift } : null,
     pass: pass && { ...pass, suits: ctx.scores.suits, refill: fmtClock(refillIn(renderTick)) }, queen: ctx.scores?.queen ?? null, goal: hud.goal, labels: hud.arrows,
   });
   screen.present(g, canvas.width, canvas.height);
-  const b = bufView, you = b.you && { x0: b.you.x0 * S, y0: b.you.y0 * S, x1: b.you.x1 * S, y1: b.you.y1 * S };
-  drawTop(g, { w: canvas.width, h: canvas.height, k: b.k * S, sx: (x) => b.sx(x) * S, sy: (y) => b.sy(y) * S, cam: b.cam, next: b.next, you, inset });
+  drawTop(g, full, now, hudL);
   const dt = lastFrameAt ? now - lastFrameAt : 0, p = PRESETS[pic.preset];
   lastFrameAt = now;
   if (dt > 0 && dt < 250) fps += (1000 / dt - fps) * 0.1;
