@@ -1,5 +1,6 @@
 // A 5x7 bitmap font drawn with fillRect at buffer resolution, so text is as chunky as the art around it.
-// Lowercase draws as caps; any other unknown character draws as a 3x7 box.
+// Lowercase draws as caps. An unknown character draws as a narrow blank: names are server-sanitised to A-Z, 0-9,
+// space, _ - . and the HUD strings are covered (font.test.mjs), so a player never needs a missing-glyph box.
 
 export const GLYPH_H = 7;
 
@@ -29,6 +30,7 @@ const ROWS = {
   '/': '....# ....# ...#. ..#.. .#... #.... #....', '%': '##..# ##..# ...#. ..#.. .#... #..## #..##',
   '(': '...#. ..#.. .#... .#... .#... ..#.. ...#.', ')': '.#... ..#.. ...#. ...#. ...#. ..#.. .#...',
   '#': '.#.#. .#.#. ##### .#.#. ##### .#.#. .#.#.', '·': '..... ..... ..... .##.. .##.. ..... .....',
+  '_': '..... ..... ..... ..... ..... ..... #####',
   ' ': '... ... ... ... ... ... ...', // a narrow blank
 };
 
@@ -39,8 +41,7 @@ const compile = (rows) => {
   return { w: lines[0].length, runs };
 };
 const GLYPHS = Object.fromEntries(Object.entries(ROWS).map(([ch, rows]) => [ch, compile(rows)]));
-const BOX = compile('### #.# #.# #.# #.# #.# ###');
-const glyph = (ch) => GLYPHS[ch] ?? GLYPHS[ch.toUpperCase()] ?? BOX;
+const glyph = (ch) => GLYPHS[ch] ?? GLYPHS[ch.toUpperCase()] ?? GLYPHS[' '];
 
 // width in px: glyph widths plus a 1 px gap between glyphs, times scale
 export function measure(text, scale = 1) {

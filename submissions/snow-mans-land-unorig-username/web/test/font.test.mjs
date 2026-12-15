@@ -52,10 +52,26 @@ test('every listed character has a glyph', () => {
   }
 });
 
-test('an unknown char draws a 3x7 box', () => {
+// Every character that can reach pixel text: player names (the server keeps A-Z, a-z, 0-9, space, _ - . and nothing
+// else; crates/server/src/names.rs sanitize) and the HUD's own strings (digits, punctuation, the · separator).
+const NAME_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.';
+const HUD_CHARS = ".,!?:'-+/%()#·";
+test('every name and HUD character has a real glyph, not the unknown fallback', () => {
+  for (const ch of NAME_CHARS + HUD_CHARS) {
+    const g = rectContext();
+    drawText(g, ch, 0, 0);
+    assert.ok(g.rects.length > 0, ch);
+    assert.equal(measure(ch), 5, ch);
+  }
+  const g = rectContext();
+  drawText(g, 'LUCKY_RAY8', 0, 0);
+  assert.ok(g.rects.some(([x, y, w, h]) => x === 30 && y === 6 && w === 5 && h === 1), 'the underscore is a full-width bottom bar');
+});
+
+test('an unknown char draws a narrow blank, not a box', () => {
   const g = rectContext();
   assert.equal(drawText(g, '@', 0, 0), 3);
-  assert.deepEqual(bounds(g.rects), { x0: 0, x1: 3, y0: 0, y1: 7 });
+  assert.deepEqual(g.rects, []);
 });
 
 test('align, outline and shadow', () => {
