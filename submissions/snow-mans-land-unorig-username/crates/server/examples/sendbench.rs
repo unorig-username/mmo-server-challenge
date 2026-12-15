@@ -3,12 +3,14 @@
 //!
 //!   SML_TARGET=<volume> dev/run.sh cargo run --release --example sendbench -- [flags]
 //!
-//! Flags: --players N (15000) --shape stand|transit (stand) --ticks T (200) --warmup K (20) --workers W (8)
+//! Flags: --players N (15000) --shape stand|transit|peak (stand) --ticks T (200) --warmup K (20) --workers W (8)
 //! --runs R (3) --seed S (1) --no-send (skip the sendmmsg syscalls).
 //!
 //! The crowd: 40% wanderers heading for uniform points on the map; 20% standers inside the 200-radius
 //! ring around P; 40% chasers, within 300 of P (`stand`) or strung along a 3,000-unit diagonal path from P
-//! in 4 lanes 30 units apart (`transit`). Everyone moves 5 units a tick toward a target and draws a new
+//! in 4 lanes 30 units apart (`transit`). `peak` is `transit` with 35% wanderers and 25% standers, which
+//! at 20k gives about the records and datagrams per tick of the measured 2.0M pkt/s hotspot transit
+//! (beee18d, seed 678722917 k=21). Everyone moves 5 units a tick toward a target and draws a new
 //! one on arrival; a transit chaser at the path's end re-enters at its start.
 
 use snow_mans_land_server::bench::Bench;
@@ -55,14 +57,14 @@ fn pct(v: &mut [u64], f: f64) -> u64 {
 
 /// One run's numbers: view, pack, flush and send p50/p99 (us per worker tick), then records, datagrams
 /// and bytes per tick (all workers), then `sendmmsg` errors in all.
-fn run(n: usize, transit: bool, ticks: u32, warmup: u32, workers: usize, send: bool, seed: u64) -> [u64; 12] {
+fn run(n: usize, transit: bool, wander: f64, ticks: u32, warmup: u32, workers: usize, send: bool, seed: u64) -> [u64; 12] {
     let mut b = Bench::new(n, workers, send, seed).expect("bench sockets");
     let mut rng = SplitMix64(seed ^ 0x5EED);
     let p = b.players();
     let mut walk = vec![(Kind::Wander, (0.0, 0.0)); p.alive.len()];
     for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
         let u = rng.f64();
-        let k = if u < 0.4 {
+        let k = if u < wander {
             Kind::Wander
         } else if u < 0.6 {
             Kind::Stand
@@ -120,6 +122,7 @@ fn run(n: usize, transit: bool, ticks: u32, warmup: u32, workers: usize, send: b
 }
 
 fn main() {
+    let (mut wander, mut shape) = (0.4, String::from("stand"));
     let (mut n, mut transit, mut ticks, mut warmup, mut workers, mut runs, mut seed, mut send) = (15000, false, 200, 20, 8, 3, 1, true);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -131,7 +134,10 @@ fn main() {
         let num = || val.parse::<u64>().unwrap_or_else(|_| panic!("bad value for {flag}: {val}"));
         match flag.as_str() {
             "--players" => n = num() as usize,
-            "--shape" => transit = match val.as_str() { "stand" => false, "transit" => true, _ => panic!("--shape stand|transit") },
+            "--shape" => {
+                (transit, wander) = match val.as_str() { "stand" => (false, 0.4), "transit" => (true, 0.4), "peak" => (true, 0.35), _ => panic!("--shape stand|transit|peak") };
+                shape = val.clone();
+            }
             "--ticks" => ticks = num() as u32,
             "--warmup" => warmup = num() as u32,
             "--workers" => workers = num() as usize,
@@ -142,14 +148,13 @@ fn main() {
     }
     assert!(ticks > 0 && runs > 0 && workers > 0, "--ticks, --runs and --workers must be at least 1");
     println!(
-        "sendbench players {n} shape {} workers {workers} ticks {ticks} warmup {warmup} seed {seed} {}",
-        if transit { "transit" } else { "stand" },
+        "sendbench players {n} shape {shape} workers {workers} ticks {ticks} warmup {warmup} seed {seed} {}",
         if send { "send to sink" } else { "no-send" }
     );
     let head = "us per worker tick p50/p99: view, pack, flush, send | per tick: records, datagrams, bytes";
     println!("{head}");
     let all: Vec<[u64; 12]> = (0..runs).map(|i| {
-        let r = run(n, transit, ticks, warmup, workers, send, seed);
+        let r = run(n, transit, wander, ticks, warmup, workers, send, seed);
         println!("run {}: {}/{} {}/{} {}/{} {}/{} | {} {} {}", i + 1, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10]);
         r
     }).collect();
@@ -171,4 +176,14 @@ fn main() {
     println!("spread: {}", spread.join(" "));
     let pp = |v: u64| v as f64 / n as f64;
     println!("per player per tick: {:.1} records, {:.2} datagrams, {:.0} bytes", pp(all[0][8]), pp(all[0][9]), pp(all[0][10]));
+    // p50 per worker tick times workers over records per tick: an estimate of the mean cost per record
+    let per_rec = |us: u64| (us * 1000 * workers as u64) as f64 / all[0][8].max(1) as f64;
+    println!(
+        "p50 per worker tick: view {:.2} ms, pack {:.2} ms | per record: view {:.2} ns, pack {:.2} ns | {:.2}M pkt/s at 20 Hz",
+        med[0] as f64 / 1000.0,
+        med[2] as f64 / 1000.0,
+        per_rec(med[0]),
+        per_rec(med[2]),
+        all[0][9] as f64 * 20.0 / 1e6
+    );
 }

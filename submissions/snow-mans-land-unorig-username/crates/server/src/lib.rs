@@ -12,6 +12,8 @@ pub mod reliable;
 pub mod wire;
 pub mod grid;
 pub mod vis;
+#[cfg(test)]
+mod vis_ref;
 pub mod net;
 mod server;
 mod stats;
