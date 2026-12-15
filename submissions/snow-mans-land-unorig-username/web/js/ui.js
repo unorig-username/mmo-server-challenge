@@ -42,7 +42,8 @@ export function blockLines(paras, maxW, heads = false) {
 const artPx = (sr) => Math.max(1, Math.min(3, Math.floor(Math.min(sr.w / 540, sr.h / 300))));
 
 // The pixel-art pieces of the screen, drawn once at art resolution; CSS scales them up by whole pixels.
-function art(cv, w, h, draw) { cv.width = w; cv.height = h; draw(cv.getContext('2d')); }
+const painted = new WeakSet();
+function art(cv, w, h, draw) { cv.width = w; cv.height = h; draw(cv.getContext('2d')); painted.add(cv); }
 async function paintArt(root) {
   const { sprite } = await import('./pixel/sprites.js'), mk = () => document.createElement('canvas');
   art(root.querySelector('.logo'), measure("SNOW MAN'S LAND", 3) + 12, 7 * 3 + 12, (g) =>
@@ -80,11 +81,16 @@ async function paintArt(root) {
 // picture. Only in a browser: tests drive the DOM part alone.
 function runTv(root, signal) {
   const cv = root.querySelector('.tv'), g = cv.getContext('2d'), scr = root.querySelector('.screen');
-  const want = bindPad(window, signal), at = { ...want }, arts = [...root.querySelectorAll('.screen canvas')];
+  const want = bindPad(window, signal), at = { ...want };
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   cv.addEventListener('contextmenu', (e) => e.preventDefault(), { signal });
   let lay = null, key = '';
-  paintArt(root).then(() => { key = ''; }); // sized now: the next frame scales them
+  // sized now: the next frame scales them. A failure (say, sprites.js not loading) hides what it left unpainted rather
+  // than leaving 300x150 blanks.
+  paintArt(root).catch((e) => {
+    console.warn('title art failed', e);
+    for (const a of root.querySelectorAll('.screen canvas')) a.hidden ||= !painted.has(a);
+  }).then(() => { key = ''; });
   const frame = (now) => {
     if (signal.aborted) return;
     const dpr = devicePixelRatio || 1, w = innerWidth, h = innerHeight;
@@ -93,7 +99,7 @@ function runTv(root, signal) {
       cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
       const sr = lay.screen, px = artPx(sr);
       Object.assign(scr.style, { left: `${sr.x}px`, top: `${sr.y}px`, width: `${sr.w}px`, height: `${sr.h}px` });
-      for (const a of arts) a.style.width = `${a.width * px}px`;
+      for (const a of root.querySelectorAll('.screen canvas')) a.style.width = `${a.width * px}px`;
     }
     for (const k in want) at[k] += (want[k] - at[k]) * 0.45; // presses have travel
     g.setTransform(dpr, 0, 0, dpr, 0, 0);

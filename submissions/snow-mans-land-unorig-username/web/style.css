@@ -7,6 +7,7 @@ canvas { display: block; width: 100vw; height: 100vh; }
 #title .screen { position: absolute; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 3%; padding: 18px 4%; box-sizing: border-box; overflow: auto; }
 #title .col { display: flex; flex-direction: column; align-items: center; gap: 10px; flex: 1 1 340px; max-width: 560px; }
 #title canvas:not(.tv) { height: auto; image-rendering: pixelated; max-width: 100%; }
+#title canvas[hidden] { display: none; }
 #title h1 { margin: 0; line-height: 0; }
 #title .tag { margin: -4px 0 0; color: #fff; text-shadow: 2px 2px 0 #12202b; text-transform: none; font-style: italic; }
 #title .strip { padding: 6px 10px; background: rgba(244, 248, 251, 0.92); border: 3px solid #12202b; box-shadow: 4px 4px 0 #12202b; }
