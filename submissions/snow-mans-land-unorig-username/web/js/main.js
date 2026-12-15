@@ -322,7 +322,10 @@ function drawTop(g, v, now, L) {
     g.globalAlpha = 1; g.setLineDash(near ? [] : [5, 5]);
     g.strokeStyle = cd || !near ? 'rgba(18,32,43,0.5)' : '#12202b'; g.lineWidth = 3;
     g.beginPath(); g.arc(mouse[0], mouse[1], 16, 0, 7); g.stroke(); g.setLineDash([]);
-    if (!near) drawText(g, 'paints only', Math.round(mouse[0]), Math.round(mouse[1] + 22), { scale: Math.max(2, pixelScale(v.h) - 1), color: '#12202b', outline: '#ffffff', align: 'center' }); // the HUD's pixel font
+    if (!near) { // the HUD's pixel font, under the cursor, or over it when that would run under the TV frame's bottom edge
+      const s = Math.max(2, pixelScale(v.h) - 1), low = mouse[1] + 22 + 8 * s > v.h - (v.inset || 0);
+      drawText(g, 'paints only', Math.round(mouse[0]), Math.round(low ? mouse[1] - 22 - 8 * s : mouse[1] + 22), { scale: s, color: '#12202b', outline: '#ffffff', align: 'center' });
+    }
     if (cd) { g.strokeStyle = '#e0a800'; g.lineWidth = 5; g.beginPath(); g.arc(mouse[0], mouse[1], 16, -Math.PI / 2, -Math.PI / 2 + cd * 2 * Math.PI); g.stroke(); }
   }
   hud.draw(g, v, hudFrame(v, now), L);
