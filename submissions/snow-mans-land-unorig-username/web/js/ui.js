@@ -45,9 +45,21 @@ export const CARD_W = 110;
 export const cardLines = (t) => [{ text: t.name.toUpperCase(), x: 10, y: 1, color: INK },
   ...wrap(t.blurb.toUpperCase(), CARD_W).map((text, i) => ({ text, x: 0, y: 12 + 9 * i, color: '#46606f' }))];
 export const CARD_H = Math.max(...TEAMS.map((t) => cardLines(t).at(-1).y)) + 9;
-// A snow globe's cell on the shelf: the globe over its label, wrapped to the cell
-export const GLOBE_W = 48;
-export const globeLines = (label) => wrap(label.toUpperCase(), GLOBE_W);
+// A snow globe's cell on the shelf: the globe over its label, wrapped 6 px narrower than the cell, so neighbours' labels
+// never read as one ('TOPPLER DELIVERY')
+export const GLOBE_W = 54, GLOBE_GAP = 6;
+export const globeLines = (label) => wrap(label.toUpperCase(), GLOBE_W - GLOBE_GAP);
+// text broken only at its sep separators into lines no wider than maxW px (a part wider than that wraps at its spaces),
+// so a count never wraps away from its noun
+export function wrapOn(text, maxW, sep = ' · ') {
+  const lines = [];
+  for (const part of text.split(sep)) {
+    const last = lines.length - 1;
+    if (last >= 0 && measure(lines[last] + sep + part) <= maxW) lines[last] += sep + part;
+    else lines.push(...wrap(part, maxW));
+  }
+  return lines;
+}
 
 // A 13 px globe on a 3 px base, centred on cx: earned is blue glass with snow, not yet earned a dashed grey ring.
 function drawGlobe(g, cx, y, got) {
@@ -95,10 +107,11 @@ async function paintArt(root) {
   }
   const rec = root.querySelector('.shelf .small');
   if (rec) {
-    const lines = wrap(rec.textContent.toUpperCase(), 5 * GLOBE_W + 8);
+    const lines = wrapOn(rec.textContent.toUpperCase(), 5 * GLOBE_W + 8);
     pixelize(rec, 5 * GLOBE_W + 8, 9 * lines.length, (g) =>
       lines.forEach((t, i) => drawText(g, t, (5 * GLOBE_W + 8) >> 1, 9 * i, { color: INK, align: 'center' })));
   }
+  paintName(root);
   const { sprite } = await import('./pixel/sprites.js'), mk = () => document.createElement('canvas');
   // Queen, freezes, Elf, wraps, Yeti, topples, Queen: sprites named underneath, verbs over an arrow
   const cells = [ROLE.QUEEN, 'FREEZES', ROLE.ELF, 'WRAPS', ROLE.YETI, 'TOPPLES', ROLE.QUEEN].map((c) => (typeof c === 'string'
@@ -129,6 +142,34 @@ async function paintArt(root) {
   block(root.querySelector('.keys'), [[KEYS, '#ffffff']], 250);
 }
 
+// The name field in the pixel font: the real input stays on top (caret, selection, typing, screen readers) with its own
+// text transparent, and the canvas under it draws the same letters one 6-px monospace cell each, as the input's
+// monospace font lays them out at 10 CSS px per art pixel.
+export const NAME_MAX = 16;
+export const nameArt = (value) => (value ? { text: value.toUpperCase(), color: INK } : { text: 'YOUR NAME', color: '#8a9fae' });
+let artScale = 2; // CSS px per art pixel on the title, set by runTv
+function paintName(root) {
+  const cv = root.querySelector('.nmart'), { text, color } = nameArt(root.querySelector('#nm').value);
+  art(cv, NAME_MAX * 6, 7, (g) => [...text].forEach((ch, i) => drawText(g, ch, i * 6 + (ch === ' ' ? 1 : 0), 0, { color })));
+  cv.style.width = `${cv.width * artScale}px`;
+  root.style.setProperty('--px', artScale);
+}
+// The title's toast: the HUD's pixel plate (white text on navy, ink edge) over the bottom of the screen, while the title
+// shows; null when there is none to paint (tests, or no title).
+let titleRoot = null;
+function paintToast() {
+  const cv = titleRoot?.querySelector('.ttoast');
+  if (!cv || titleRoot.hidden) return;
+  cv.hidden = !toastMsg;
+  if (!toastMsg) return;
+  const lines = wrap(toastMsg, 200), w = Math.max(...lines.map((l) => measure(l))) + 8, h = 9 * lines.length + 4;
+  art(cv, w, h, (g) => {
+    g.fillStyle = INK; g.fillRect(0, 0, w, h); g.fillStyle = '#1d2244'; g.fillRect(1, 1, w - 2, h - 2); g.fillStyle = '#34407a'; g.fillRect(1, 1, w - 2, 1);
+    lines.forEach((l, i) => drawText(g, l, w >> 1, 3 + 9 * i, { color: '#ffffff', align: 'center' }));
+  });
+  cv.style.width = `${w * artScale}px`;
+}
+
 // The cabinet, the snow picture and the pad, redrawn every frame until signal aborts; the screen's DOM sits on the
 // picture. Only in a browser: tests drive the DOM part alone.
 function runTv(root, signal) {
@@ -149,9 +190,10 @@ function runTv(root, signal) {
     if (key !== `${w}x${h}@${dpr}`) { // a resize or a DPR change: new boxes, and the screen's DOM follows the tube
       key = `${w}x${h}@${dpr}`; lay = tvLayout(w, h);
       cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-      const sr = lay.screen, px = artPx(sr);
+      const sr = lay.screen, px = artScale = artPx(sr);
       Object.assign(scr.style, { left: `${sr.x}px`, top: `${sr.y}px`, width: `${sr.w}px`, height: `${sr.h}px` });
       for (const a of root.querySelectorAll('.screen canvas')) a.style.width = `${a.width * px}px`;
+      root.style.setProperty('--px', px);
     }
     for (const k in want) at[k] += (want[k] - at[k]) * 0.45; // presses have travel
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -168,16 +210,20 @@ function runTv(root, signal) {
 export function titleScreen(root, mem = {}) {
   return new Promise((resolve) => {
     let team = mem.team ?? null;
+    // words drawn as pixel art: the canvas hidden from screen readers, the words in a sibling .sr span, which the CSS
+    // shows in its place if the art fails and the canvas is hidden
+    const words = (cls, text) => `<canvas class="${cls}" aria-hidden="true"></canvas><span class="sr">${text}</span>`;
     root.innerHTML = `<canvas class="tv" aria-hidden="true"></canvas><div class="screen"><div class="col">
-      <h1><canvas class="logo" role="img" aria-label="Snow Man's Land"></canvas></h1>
-      <canvas class="tag" role="img" aria-label="${TAG}"></canvas>
-      <canvas class="strip" role="img" aria-label="${STRIP}"></canvas>
-      <canvas class="ways" role="img" aria-label="${label(WAYS)}"></canvas>
-      <canvas class="keys" role="img" aria-label="${KEYS}"></canvas></div>
-      <div class="col"><input id="nm" type="text" maxlength="16" placeholder="Your name" autocomplete="off" aria-label="Your name">
+      <h1>${words('logo', "Snow Man's Land")}</h1>
+      ${words('tag', TAG)}
+      ${words('strip', STRIP)}
+      ${words('ways', label(WAYS))}
+      ${words('keys', KEYS)}</div>
+      <div class="col"><div class="nm"><canvas class="nmart" aria-hidden="true"></canvas><input id="nm" type="text" maxlength="${NAME_MAX}" placeholder="Your name" autocomplete="off" spellcheck="false" aria-label="Your name"></div>
       <div class="teams"></div>
       <button class="play"><canvas aria-hidden="true"></canvas><span class="sr">Play</span></button>${mem.shelf ?? ''}
-      <canvas class="tip" role="img" aria-label="${TIP}"></canvas></div></div>`;
+      ${words('tip', TIP)}</div><canvas class="ttoast" aria-hidden="true" hidden></canvas></div>`;
+    titleRoot = root;
     const grid = root.querySelector('.teams');
     const btns = TEAMS.map((t, i) => {
       const b = document.createElement('button');
@@ -202,12 +248,13 @@ export function titleScreen(root, mem = {}) {
     root.querySelector('.play').onclick = go;
     root.querySelector('#nm').onkeydown = (e) => { if (e.key === 'Enter') go(); };
     root.querySelector('#nm').value = mem.name ?? '';
+    root.querySelector('#nm').oninput = () => { if (painted.has(root.querySelector('.nmart'))) paintName(root); };
     root.querySelector('#nm').focus();
     if (globalThis.window) runTv(root, stop.signal);
   });
 }
 
-// The toast: hud.js draws toastText() in pixel text on a HUD plate; #toast (index.html) is its visually hidden
+// The toast: hud.js draws toastText() in pixel text on a HUD plate, the title its own copy (paintToast); #toast (index.html) is its visually hidden
 // aria-live copy for screen readers.
 let toastTimer = 0, toastMsg = '';
 export const toastText = () => toastMsg;
@@ -215,6 +262,7 @@ export function toast(text, ms = 3500) {
   const el = globalThis.document?.getElementById('toast');
   toastMsg = text;
   if (el) el.textContent = text;
+  paintToast();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toastMsg = ''; if (el) el.textContent = ''; }, ms);
+  toastTimer = setTimeout(() => { toastMsg = ''; if (el) el.textContent = ''; paintToast(); }, ms);
 }

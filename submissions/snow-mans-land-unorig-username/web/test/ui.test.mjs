@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { titleScreen, TEAMS, blockLines, toast, toastText, cardLines, CARD_W, CARD_H, globeLines, GLOBE_W } from '../js/ui.js';
+import { titleScreen, TEAMS, blockLines, toast, toastText, cardLines, CARD_W, CARD_H, globeLines, GLOBE_W, GLOBE_GAP, wrapOn, nameArt } from '../js/ui.js';
+import { readFileSync } from 'node:fs';
+import { stubContext } from './canvas-stub.mjs';
 import { STAMPS } from '../js/stamps.js';
 import { measure, GLYPH_H } from '../js/pixel/font.js';
 
 // Just enough DOM for titleScreen. Hiding the title never moves focus here, as in Firefox (bug 570835): only blur() does.
 function dom() {
-  const doc = { createElement: (tag) => el(tag.toUpperCase()) };
+  const doc = { createElement: (tag) => el(tag.toUpperCase()), getElementById: () => null };
   const el = (tagName) => ({
     tagName, value: '', textContent: '', style: {}, children: [], attrs: {},
     append(...c) { this.children.push(...c); }, setAttribute(k, v) { this.attrs[k] = v; },
@@ -31,14 +33,18 @@ test('title: Enter in the name field starts the game and leaves no input focused
   assert.equal(doc.activeElement, doc.body);
 });
 
-test('title: the strip, the four ways and the keys are labelled for screen readers, and no team patterns', () => {
+test('title: the strip, the four ways and the keys keep their words in sibling hidden text, which shows if the art fails', () => {
   const { root } = dom();
   titleScreen(root);
-  assert.match(root.innerHTML, /class="strip"[^>]*aria-label="Queen freezes Elf, Elf wraps Yeti, Yeti topples Queen"/);
-  for (const w of ['Snowdown', 'Stuffed Stocking', 'Sleigh Ride', 'Snow Day']) assert.match(root.innerHTML, new RegExp(`aria-label="[^"]*${w}:`));
-  assert.match(root.innerHTML, /aria-label="[^"]*WASD[^"]*Space[^"]*C: crown[^"]*M: sound[^"]*1-4/);
-  assert.match(root.innerHTML, /class="tag" role="img" aria-label="No man's land\? Snow man's land\."/);
-  assert.match(root.innerHTML, /class="tip" role="img" aria-label="Never eat the yellow snow\."/);
+  const sr = (cls) => new RegExp(`<canvas class="${cls}" aria-hidden="true"></canvas><span class="sr">([^<]*)</span>`).exec(root.innerHTML)?.[1];
+  assert.equal(sr('strip'), 'Queen freezes Elf, Elf wraps Yeti, Yeti topples Queen');
+  for (const w of ['Snowdown', 'Stuffed Stocking', 'Sleigh Ride', 'Snow Day']) assert.match(sr('ways'), new RegExp(`${w}:`));
+  assert.match(sr('keys'), /WASD.*Space.*C: crown.*M: sound.*1-4/);
+  assert.equal(sr('tag'), "No man's land? Snow man's land.");
+  assert.equal(sr('tip'), 'Never eat the yellow snow.');
+  assert.equal(sr('logo'), "Snow Man's Land");
+  assert.doesNotMatch(root.innerHTML, /role="img"/, 'no canvas carries its words only in an aria-label');
+  assert.match(readFileSync(new URL('../style.css', import.meta.url), 'utf8'), /canvas\[hidden\] \+ \.sr \{[^}]*position: static/, 'a hidden canvas shows its words');
   // The paint is flat colour: a team button shows its name and blurb, never a pattern the game doesn't draw.
   const blurbs = root.querySelector('.teams').children.map((b) => b.children[1].textContent);
   assert.deepEqual(blurbs, TEAMS.map((t) => `${t.name}. ${t.blurb}`));
@@ -73,7 +79,7 @@ test('globeLines: every snow globe label fits its cell in two lines at most', ()
   for (const [, label] of STAMPS) {
     const lines = globeLines(label);
     assert.ok(lines.length <= 2, label);
-    for (const l of lines) assert.ok(measure(l) <= GLOBE_W, l);
+    for (const l of lines) assert.ok(measure(l) <= GLOBE_W - GLOBE_GAP, `${l}: ${GLOBE_GAP} px clear of the next globe's label`);
   }
 });
 
@@ -122,5 +128,55 @@ test('toast: sets the message for the HUD and the screen-reader node, and both c
   delete globalThis.document;
   toast('No DOM', 10); // no document (tests, workers): no throw
   assert.equal(toastText(), 'No DOM');
+  t.mock.timers.tick(10);
+});
+
+test('wrapOn: the record line breaks only at its separators, so a count stays with its noun', () => {
+  const rec = '2/9 SNOW GLOBES · 0 TOPPLES · 2 PRESENTS · 1 WIN · BEST ROUND 181 PTS';
+  const lines = wrapOn(rec, 5 * GLOBE_W + 8);
+  assert.ok(lines.length >= 2);
+  assert.equal(lines.join(' · '), rec);
+  for (const l of lines) assert.ok(measure(l) <= 5 * GLOBE_W + 8, l);
+  assert.ok(lines.every((l) => !/^\D/.test(l) || l.startsWith('BEST')), `each line starts on a count: ${lines.join(' / ')}`);
+  assert.deepEqual(wrapOn('A VERY LONG PART HERE · B', 40), ['A VERY', 'LONG', 'PART', 'HERE', 'B'], 'a part wider than the line wraps at its spaces');
+});
+
+test('title: the name field is a real input over its pixel-font copy', () => {
+  const { root } = dom();
+  titleScreen(root);
+  assert.match(root.innerHTML, /<div class="nm"><canvas class="nmart" aria-hidden="true"><\/canvas><input id="nm" type="text" maxlength="16"[^>]*aria-label="Your name">/);
+  assert.deepEqual(nameArt('lee 88'), { text: 'LEE 88', color: '#12202b' });
+  assert.equal(nameArt('').text, 'YOUR NAME', 'the placeholder in the pixel font too');
+});
+
+test('title: a team pick and keyboard focus never pass for a team colour, Yellow Snow included', () => {
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  const lum = (hex) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const picked = /\.team\[aria-pressed=true\] \{([^}]*)\}/.exec(css)[1], focus = /\.team:focus-visible \{([^}]*)\}/.exec(css)[1];
+  const rings = [...picked.matchAll(/0 0 0 \d+px (#[0-9a-f]{6})/gi)].map((m) => m[1]);
+  assert.deepEqual(rings, ['#ffffff', '#12202b'], 'white then ink rings round the border');
+  for (const t of TEAMS) assert.ok(Math.max(...rings.map((c) => ratio(c, t.color))) >= 3, `${t.name}: a ring stands 3:1 off its border`);
+  assert.doesNotMatch(picked, /outline/, 'no outline: focus owns it');
+  assert.match(focus, /outline: 3px dashed #12202b/, 'focus: a dashed ink ring, never the pick');
+  assert.ok(ratio('#12202b', '#4f78a8') >= 3 && ratio('#12202b', '#ffffff') >= 3, 'focus reads on the sky and on its white backing');
+});
+
+test("title: the toast shows on the title in the HUD's pixel style, and goes when it expires", (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { root } = dom();
+  const cv = { hidden: true, style: {}, width: 0, height: 0, getContext: () => stubContext() };
+  const qs = root.querySelector;
+  root.querySelector = (s) => (s === '.ttoast' ? cv : qs(s));
+  titleScreen(root);
+  assert.match(root.innerHTML, /<canvas class="ttoast" aria-hidden="true" hidden><\/canvas>/);
+  toast('Sound off (M)', 1500);
+  assert.equal(cv.hidden, false, 'shown over the title');
+  assert.ok(cv.width >= measure('SOUND OFF (M)') + 8, `sized to the text: ${cv.width}`);
+  t.mock.timers.tick(1500);
+  assert.equal(cv.hidden, true, 'gone when it expires');
+  root.hidden = true;
+  toast('In game', 10);
+  assert.equal(cv.hidden, true, 'not once the title is gone: the HUD draws it');
   t.mock.timers.tick(10);
 });
