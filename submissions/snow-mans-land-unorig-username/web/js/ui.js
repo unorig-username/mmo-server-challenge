@@ -185,17 +185,12 @@ function placeToast(cv) {
   const { left, top } = toastSpot(cols.map((c) => c.getBoundingClientRect()), scr.getBoundingClientRect(), cv.width * artScale, cv.height * artScale, globalThis.devicePixelRatio || 1);
   Object.assign(cv.style, { left: `${left}px`, top: `${top}px` });
 }
-// The title's pixel-art canvases on whole device pixels: one that max-width shrank by a fraction drops to the next
-// whole scale, then each moves by under a device pixel so its left and top edges land on one (a half-pixel offset
-// smears the 5x7 font). After any resize or repaint.
+// The title's pixel-art canvases on whole device pixels: each moves by under a device pixel so its left and top edges
+// land on one (a half-pixel offset smears the 5x7 font). After any resize or repaint.
 export const snapBy = (x, dpr) => Math.round(x * dpr) / dpr - x;
 function snapArt(root, dpr) {
   const arts = [...root.querySelectorAll('.screen canvas:not(.ttoast)')].filter((a) => !a.hidden && a.width);
-  for (const a of arts) {
-    a.style.translate = '';
-    const k = a.getBoundingClientRect().width / a.width;
-    if (Math.abs(k - Math.round(k)) > 0.01) a.style.width = `${Math.max(1, Math.floor(k)) * a.width}px`;
-  }
+  for (const a of arts) a.style.translate = '';
   for (const a of arts) { const r = a.getBoundingClientRect(); a.style.translate = `${snapBy(r.left, dpr)}px ${snapBy(r.top, dpr)}px`; }
 }
 
