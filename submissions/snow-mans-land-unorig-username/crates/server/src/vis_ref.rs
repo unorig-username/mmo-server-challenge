@@ -137,9 +137,8 @@ pub fn view(tick: u32, viewer: usize, p: &Players, g: &Grid, row: &mut [u64], ou
 
 
 /// Differential fuzz: the implementation under test (`Under`) against this reference, per viewer per tick,
-/// on a seeded crowd sim. Compared: the multiset of STATE records (id, x, y, flags bytes), the INFO set
-/// and the LEAVE set. Record order may differ (only the order inside a datagram is free); INFO and LEAVE
-/// are compared as sets. The fast corpus runs in `cargo test`; for the long run set VIS_FUZZ_SEEDS (and
+/// on a seeded crowd sim. Compared exactly, in order: the STATE records (grid indices), the INFO slots and
+/// the LEAVE ids (a multiset diff of the records is printed first if they differ). The fast corpus runs in `cargo test`; for the long run set VIS_FUZZ_SEEDS (and
 /// optionally VIS_FUZZ_TICKS, default 2000):
 ///   VIS_FUZZ_SEEDS=32 cargo test --release vis_ref -- --nocapture
 #[cfg(test)]
@@ -153,27 +152,27 @@ mod tests {
     const LANE: f32 = 1200.0;
     const WORKERS: usize = 2;
 
-    /// The implementation under test. Today it is `crate::vis` itself, so the fuzz passes trivially; a new
-    /// view replaces the bodies of `new`, `join` and `view` and nothing else.
+    /// The implementation under test: the stateless `crate::vis::view2`, its runs expanded to grid indices.
     struct Under {
-        m: crate::vis::Membership,
         out: crate::vis::ViewOut,
+        records: Vec<u32>,
     }
 
     impl Under {
-        fn new(slots: usize) -> Self {
-            Under { m: crate::vis::Membership::new(slots), out: Default::default() }
+        fn new(_slots: usize) -> Self {
+            Under { out: Default::default(), records: Vec::new() }
         }
 
         /// Called on a slot's join tick, before its first `view`.
-        fn join(&mut self, v: usize) {
-            self.m.clear_row(v);
-        }
+        fn join(&mut self, _v: usize) {}
 
         /// (grid indices of the STATE records, INFO slots, LEAVE ids).
         fn view(&mut self, tick: u32, v: usize, p: &Players, g: &Grid) -> (&[u32], &[usize], &[u32]) {
-            crate::vis::view(tick, v, p, g, self.m.row_mut(v), &mut self.out);
-            (&self.out.records, &self.out.info, &self.out.leaves)
+            crate::vis::view2(tick, v, p, g, &mut self.out);
+            self.records.clear();
+            self.records.extend(self.out.spans.iter().flat_map(|&(a, b)| a..b));
+            assert_eq!(self.records.len(), self.out.nrec);
+            (&self.records, &self.out.info, &self.out.leaves)
         }
     }
 
@@ -212,6 +211,9 @@ mod tests {
         reused: u64,
         reused_at_8: u64,
         mass: u64,
+        /// Records at distance 0 (coincident players), and ticks after a gap in the tick sequence.
+        coincident: u64,
+        skips: u64,
     }
 
     struct Sim {
@@ -336,7 +338,10 @@ mod tests {
                 let cx = 4800.0 + 50.0 * self.rng.below(8) as f32;
                 let cy = 4800.0 + 50.0 * self.rng.below(8) as f32;
                 let v = (ulps(cx, self.rng.below(3) as i32 - 1), ulps(cy, self.rng.below(3) as i32 - 1));
-                self.spawn(tick, Kind::Still, Some(v));
+                // the viewer and three players on its exact spot
+                for _ in 0..4 {
+                    self.spawn(tick, Kind::Still, Some(v));
+                }
                 let (vx, vy) = (v.0 as f64, v.1 as f64);
                 for r in [50.0f64, 150.0] {
                     let mut on = vec![(vx - r, vy), (vx + r, vy), (vx, vy - r), (vx, vy + r)];
@@ -488,16 +493,80 @@ mod tests {
         assert!(checked > 10_000, "{checked}");
     }
 
+    /// Subjects where a fused multiply-add and today's separate multiply and add land on opposite sides of
+    /// NEAR2 or VIEW2. They stand still for 8 ticks around 24 viewers (fresh, then box and per-member paths),
+    /// then each viewer steps 5 away and half the subjects leave (LEAVE from positions 4 ticks old and
+    /// from the retired list). Every view must equal the reference exactly.
+    #[test]
+    fn fma_disagreements_take_every_path_exactly() {
+        let mut p = Players::new(2);
+        let n = p.alive.len();
+        let (mut rng, mut id, mut split) = (SplitMix64(0xF4A), 0u32, 0);
+        let mut viewers = Vec::new();
+        let mut subjects = Vec::new();
+        for k in 0..24 {
+            let (vx, vy) = (3000.0 + 400.0 * (k % 6) as f32 + rng.f64() as f32, 3000.0 + 400.0 * (k / 6) as f32 + rng.f64() as f32);
+            id += 1;
+            let v = p.alloc(k % 2, id, 0).unwrap();
+            (p.x[v], p.y[v]) = (vx, vy);
+            viewers.push(v);
+            let mut found = 0;
+            while found < 40 {
+                let r = if rng.below(2) == 0 { 50.0f64 } else { 150.0 };
+                let a = std::f64::consts::TAU * rng.f64();
+                let (x, y) = (ulps((vx as f64 + r * a.cos()) as f32, rng.below(5) as i32 - 2), ulps((vy as f64 + r * a.sin()) as f32, rng.below(5) as i32 - 2));
+                let (dx, dy) = (x - vx, y - vy);
+                let (plain, fused) = (dx * dx + dy * dy, dx.mul_add(dx, dy * dy));
+                if [NEAR2, VIEW2].iter().any(|&e| (plain <= e) != (fused <= e)) {
+                    id += 1;
+                    let Some(s) = p.alloc(rng.below(2) as usize, id, 0) else { break };
+                    (p.x[s], p.y[s]) = (x, y);
+                    subjects.push(s);
+                    found += 1;
+                    split += (plain <= VIEW2 && plain > NEAR2) as usize;
+                }
+            }
+        }
+        assert!(subjects.len() > 500 && split > 100, "{} {split}", subjects.len());
+        let (mut g, mut rm, mut ro, mut under) = (Grid::new(n), Membership::new(n), ViewOut::default(), Under::new(n));
+        let (mut recs, mut leaves) = (0, 0);
+        for t in 0..16 {
+            if t == 8 {
+                for &v in &viewers {
+                    p.x[v] += 5.0;
+                }
+                for &s in subjects.iter().step_by(2) {
+                    p.free(s, t);
+                }
+            }
+            g.build(&p, t);
+            for v in (0..n).filter(|&v| p.alive[v]) {
+                view(t, v, &p, &g, rm.row_mut(v), &mut ro);
+                let (r, i, l) = under.view(t, v, &p, &g);
+                assert_eq!((r, i, l), (ro.records.as_slice(), ro.info.as_slice(), ro.leaves.as_slice()), "tick {t} viewer {v}");
+                (recs, leaves) = (recs + r.len(), leaves + l.len());
+            }
+        }
+        assert!(recs > 0 && leaves > 100, "{recs} {leaves}");
+    }
+
     /// Runs one scene; panics on the first viewer whose output differs from the reference.
     fn run(sc: &Scene) -> Count {
         let (mut sim, mass_at) = setup(sc);
         let n = sim.p.alive.len();
         let (mut g, mut rm, mut ro, mut under) = (Grid::new(n), Membership::new(n), ViewOut::default(), Under::new(n));
         let t0 = sc.start;
+        // a 6-tick gap three quarters in: the reference starts every row from nobody, as the epoch does
+        let skip = if sc.ticks >= 40 { t0 + sc.ticks * 3 / 4 } else { NEVER };
         let (mut a, mut b) = (Vec::new(), Vec::new());
-        for tick in t0..t0 + sc.ticks {
+        for k in t0..t0 + sc.ticks {
+            let tick = if k >= skip { k + 6 } else { k };
             if tick > t0 {
                 sim.step(tick, sc.players, mass_at);
+            }
+            if k == skip {
+                rm = Membership::new(n);
+                sim.c.skips += 1;
             }
             let p = &sim.p;
             g.build(p, tick);
@@ -518,6 +587,7 @@ mod tests {
                     let (dx, dy) = (x - p.x[v], y - p.y[v]);
                     let d2 = dx * dx + dy * dy;
                     c.edge += (near_bits(d2, NEAR2) || near_bits(d2, VIEW2)) as u64;
+                    c.coincident += (d2 == 0.0) as u64;
                 }
                 let at = || format!("seed {} tick {tick} viewer slot {v} id {} at ({}, {})", sc.seed, p.id[v], p.x[v], p.y[v]);
                 if recs != ro.records.as_slice() {
@@ -534,17 +604,10 @@ mod tests {
                         };
                         panic!("{}: STATE records differ: ref {} under {}; ids only in ref {:?}, only in under {:?}", at(), a.len(), b.len(), only(&a, &b), only(&b, &a));
                     }
+                    panic!("{}: STATE records in another order", at());
                 }
-                let ids = |v: &[usize]| {
-                    let mut v: Vec<u32> = v.iter().map(|&s| p.id[s]).collect();
-                    v.sort_unstable();
-                    v
-                };
-                assert_eq!(ids(info), ids(&ro.info), "{}: INFO differs (under, ref)", at());
-                let (mut l1, mut l2) = (leaves.to_vec(), ro.leaves.clone());
-                l1.sort_unstable();
-                l2.sort_unstable();
-                assert_eq!(l1, l2, "{}: LEAVE differs (under, ref)", at());
+                assert_eq!(info, ro.info.as_slice(), "{}: INFO differs (under, ref)", at());
+                assert_eq!(leaves, ro.leaves.as_slice(), "{}: LEAVE differs (under, ref)", at());
             }
         }
         sim.c
@@ -560,6 +623,8 @@ mod tests {
         a.reused += b.reused;
         a.reused_at_8 += b.reused_at_8;
         a.mass += b.mass;
+        a.coincident += b.coincident;
+        a.skips += b.skips;
     }
 
     /// The deterministic corpus: churny sparse scenes from ticks 0 and 7 (phase offsets), a dense hotspot
@@ -580,6 +645,7 @@ mod tests {
         let c = all;
         assert!(c.views > 0 && c.records > 0 && c.infos > 0 && c.leaves > 0, "{c:?}");
         assert!(c.edge > 0 && c.jumps > 0 && c.reused > 0 && c.reused_at_8 > 0 && c.mass > 0, "{c:?}");
+        assert!(c.coincident > 0 && c.skips > 0, "{c:?}");
     }
 
     /// The long mode: VIS_FUZZ_SEEDS scenes of random size and start, VIS_FUZZ_TICKS ticks each.
