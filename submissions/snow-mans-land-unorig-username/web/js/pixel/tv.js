@@ -29,7 +29,8 @@ const portOf = (cab) => ({ x: Math.round(cab.x + cab.w * 0.68), y: cab.y + cab.h
 
 // CSS px boxes for a w x h page: the cabinet fills it, leaving room under its lip for the lower half of the pad
 export function tvLayout(w, h) {
-  const k = Math.min(w / 1280, h / 800) * 0.8, m = Math.round(Math.min(w, h) * 0.025);
+  // k: pad units to CSS px, never under 0.8, where 1-px-scale labels outgrow the pad (THROW past its body at 1024x640)
+  const k = Math.max(0.8, Math.min(w / 1280, h / 800) * 0.8), m = Math.round(Math.min(w, h) * 0.025);
   const cab = { x: m, y: m, w: w - 2 * m, h: Math.round(h - 2 * m - 66 * k) };
   const lip = Math.max(28, Math.round(cab.h * 0.07)), b = Math.max(16, Math.round(Math.min(w, h) * 0.035));
   const screen = { x: cab.x + b, y: cab.y + b, w: cab.w - 2 * b, h: cab.h - 2 * b - lip };

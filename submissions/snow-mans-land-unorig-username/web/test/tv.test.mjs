@@ -61,3 +61,20 @@ test('pad labels draw at a whole-number scale on whole pixels and never overlap 
     }
   }
 });
+
+test('pad labels stay on the pad body, clear of its top and bottom outline, at every window size', () => {
+  for (const [w, h] of [[1024, 640], [800, 600], [1280, 800], [1920, 1080], [2560, 1600]]) {
+    const { pad } = tvLayout(w, h), g = stubContext(true, true);
+    drawController(g, pad.x, pad.y, pad.k, padState());
+    const rot = -0.05, c = Math.cos(-rot), sn = Math.sin(-rot);
+    g.rec.texts.forEach((t, i) => {
+      if (t.length < 2) return;
+      const [x, y, s] = g.rec.at[i], wd = measure(t, s);
+      for (const [px, py] of [[x, y], [x + wd, y], [x, y + 7 * s], [x + wd, y + 7 * s]]) { // each corner back in pad units
+        const dx = (px - pad.x) / pad.k, dy = (py - pad.y) / pad.k, ux = dx * c - dy * sn, uy = dx * sn + dy * c;
+        const on = Math.abs(ux) <= 90 ? Math.abs(uy) <= 57 : Math.hypot(Math.abs(ux) - 118, uy) <= 66; // the body: a bar between two round ends
+        assert.ok(on, `${w}x${h}: ${t} corner at ${ux.toFixed(1)}, ${uy.toFixed(1)} pad units`);
+      }
+    });
+  }
+});
