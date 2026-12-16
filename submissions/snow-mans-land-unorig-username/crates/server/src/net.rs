@@ -36,9 +36,30 @@ pub fn bind_ports(bind: IpAddr, base: u16, n: u16) -> io::Result<Vec<UdpSocket>>
             // DF with no IP ID: under the default WANT mode every send draws one from an ip_idents bucket,
             // an atomic all workers share since the bots come from one address
             set_opt(&s, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, libc::IP_PMTUDISC_DO);
+            // Port 0 does not set SOCK_BINDPORT_LOCK, so disconnecting would drop the port
+            if port != 0 {
+                fix_txhash(&s)?;
+            }
             Ok(s)
         })
         .collect()
+}
+
+/// Gives the socket a fixed random sk_txhash, so GSO skbs skip flow dissection and the socket feeds one TX
+/// queue: connect() sets it without sending anything, and disconnecting keeps it and the bound port. No route
+/// (or a loopback bind) only leaves the kernel default.
+fn fix_txhash(s: &UdpSocket) -> io::Result<()> {
+    let to = if s.local_addr()?.is_ipv4() { IpAddr::V4(Ipv4Addr::new(10, 255, 255, 1)) } else { IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)) };
+    if s.connect((to, 9)).is_err() {
+        return Ok(());
+    }
+    // SAFETY: a valid fd and a zeroed sockaddr, whose family is AF_UNSPEC, of the stated size.
+    let a: libc::sockaddr = unsafe { zeroed() };
+    if unsafe { libc::connect(s.as_raw_fd(), &a, size_of::<libc::sockaddr>() as libc::socklen_t) } != 0 {
+        // Still connected, it would drop every client's datagrams
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Pins the calling thread to CPU `worker % n` of its own affinity mask; errors are ignored.
@@ -404,6 +425,28 @@ mod tests {
         assert_eq!(drain(&mut rb, &rx[0], from, 3), dgrams(&three));
         assert_eq!(drain(&mut rb, &rx[1], from, 3), [vec![vec![9; 42]], dgrams(two)].concat());
         assert_eq!(b.flush(&tx), SendStats::default(), "the queue is empty");
+    }
+
+    /// After the connect and disconnect that fix the txhash, a socket on a wildcard address keeps its port and
+    /// both receives from and sends to peers it never connected to.
+    #[test]
+    fn fixed_txhash_socket_talks_to_any_peer() {
+        let port = UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+        let s = bind_ports("0.0.0.0".parse().unwrap(), port, 1).unwrap().remove(0);
+        assert_eq!(s.local_addr().unwrap(), SocketAddr::from(([0, 0, 0, 0], port)));
+        assert_eq!(s.peer_addr().unwrap_err().kind(), io::ErrorKind::NotConnected);
+        let at: SocketAddr = ([127, 0, 0, 1], port).into();
+        let peers = [(); 2].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let (mut b, mut rb) = (SendBatch::new(), RecvBatch::new(8));
+        for (i, p) in peers.iter().enumerate() {
+            p.send_to(&[i as u8; 5], at).unwrap();
+            assert_eq!(drain(&mut rb, &s, p.local_addr().unwrap(), 1), vec![vec![i as u8; 5]]);
+            b.push(&to_storage(p.local_addr().unwrap()), &[i as u8 + 7; 3], 1);
+        }
+        assert_eq!(b.flush(&s).sent_msgs, 2);
+        for (i, p) in peers.iter().enumerate() {
+            assert_eq!(drain(&mut rb, p, at, 1), vec![vec![i as u8 + 7; 3]]);
+        }
     }
 
     /// Behind a queued message, the batch gets the same bytes and GSO messages, shifted to their place, as
