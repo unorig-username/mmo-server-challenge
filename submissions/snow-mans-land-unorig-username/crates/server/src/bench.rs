@@ -308,8 +308,11 @@ pub(crate) mod tests {
             flush_held(&mut got);
             assert_eq!(taps(&mut got), w, "tick {t}");
         }
-        let mut h = Hold { budget: 2, ..all() };
-        assert!(!phase(&mut got, 4, &mut h).is_empty() && h.held == 2, "the budget stops the hold");
+        // sent chunks fold real flush times into chunk_flush, negligible next to these
+        let mut h = Hold { chunk_flush: 1 << 40, budget: 2 << 40, ..all() };
+        assert!(!phase(&mut got, 4, &mut h).is_empty() && h.held > 0 && h.held <= h.budget, "the budget stops the hold");
+        flush_held(&mut got);
+        assert!(!taps(&mut got).is_empty(), "the last chunks stay held, not flushed by a later one");
         let mut h = Hold { after: u64::MAX, ..all() };
         assert!(!phase(&mut got, 5, &mut h).is_empty() && h.held == 0, "no hold before the next deadline");
         flush_held(&mut got);

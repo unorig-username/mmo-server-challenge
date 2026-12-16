@@ -212,7 +212,10 @@ pub(crate) unsafe fn send_phase(me: usize, tables: &[Table], nets: &mut [Net], g
             let len = CHUNK.min(t.len.load(Relaxed) - at);
             // SAFETY: the fetch_add made chunk c ours alone, and the caller's contract keeps the table's
             // sessions in place and untouched by its owner.
-            let hold = h.chunk_flush > 0 && h.held + h.chunk_flush <= h.budget && tick::now_ns() > h.after;
+            // the table's chunks left from c must all fit: an unheld chunk after a held one would flush it
+            // on the same net, so a table's hold, once started, runs to its end
+            let tail = (t.n.load(Relaxed) - c) as u64 * h.chunk_flush;
+            let hold = h.chunk_flush > 0 && h.held + tail <= h.budget && tick::now_ns() > h.after;
             let s = tick::send(&mut nets[v], g, unsafe { std::slice::from_raw_parts_mut(t.sess.load(Relaxed).add(at), len) }, v, tick, x, stats, hold);
             if hold {
                 h.held += h.chunk_flush;
