@@ -13,7 +13,7 @@ A snowy paint war for the MMO Server Challenge. Four teams fight over one big sn
 | ![The Frostbites win by Sleigh Ride: the win banner and the truce before fresh snowfall](media/round-end.png) | |
 | A round won by Sleigh Ride | |
 
-Status: the server runs the full Chiller Queen rules below and passes the conformance check. Official benchmark scores so far: 14,000 (Dec 8), 13,000 (Dec 11), 18,000 (Dec 14) and 17,000 (Dec 15, on a hard hotspot seed). The current build rewrote visibility to keep no per-viewer state and scored 21,000 in a private replica of the official benchmark (see "Measured" below).
+Status: the server runs the full Chiller Queen rules below and passes the conformance check. Official benchmark scores so far: 14,000 (Dec 8), 13,000 (Dec 11), 18,000 (Dec 14), 17,000 (Dec 15, on a hard hotspot seed) and 20,500 (Dec 16, after rewriting visibility to keep no per-viewer state). The current build adds send-phase changes and scored 22,000 in a private replica of the official benchmark (see "Measured" below).
 
 ## How to play
 
@@ -168,6 +168,7 @@ The server logs two kinds of line to stderr. Every 5 s, a stats line: players, t
 - A spatial grid plus stateless visibility: near players every tick, far players on a phase by id, and INFO and LEAVE worked out each tick from the grid's short position history, so the server keeps no per-viewer membership. Players enter and leave view at 150 units. Grid members are tested 64 at a time into bitmasks, and records go out as runs of set bits copied straight from the grid's record table. The previous visibility code is kept frozen in `vis_ref.rs`, and a differential fuzz checks the new one sends the same records in the same order (68.5 million viewer-ticks, 0 differences).
 - Each tick has three phases with barriers: ingest (all workers), apply (worker 0 alone: joins, movement, paint, throws and hits, the Chiller Queen rules, scores, rounds, the grid), then send (all workers). All player-state writes are single-threaded in the apply phase.
 - Each client is sent as soon as its packet is built. There are no paced send slots.
+- Grid buckets keep their members in Morton order of 16-unit subcells, so neighbours in a crowd sit close in memory. Each socket gets a fixed transmit hash, so its packets stay on one NIC queue. Near the end of a heavy tick, workers other than worker 0 may hold their last chunk and flush it during the next apply phase, which only worker 0 runs; the hold is skipped when it would not finish well inside that phase (`SML_NO_HOLD=1` turns it off).
 - **Measured.** Official benchmark (c6in.2xlarge server, c6in.8xlarge load generator):
 
   | Commit | Date | Score | Note |
@@ -176,15 +177,16 @@ The server logs two kinds of line to stderr. Every 5 s, a stats line: players, t
   | 05e673c | Dec 11 | 13,000 | One send stall failed the 14,000 hold. |
   | 5d8d5cb | Dec 14 | 18,000 | Send-phase work-stealing. |
   | beee18d | Dec 15 | 17,000 | HOTSPOT_SEED 678722917 sends the crowd across the map at about 2 million packets per second; the 18,000 hold failed. |
+  | a3bc170 | Dec 16 | 20,500 | Stateless visibility. |
 
   Private replica of the benchmark (same instance types, the official scripts) on the current build:
 
   | Run | Result |
   |---|---|
-  | Official mode, random seed | 21,000: ramp best 22,000, hold 22,000 failed, hold 21,000 passed at jitter p99 53 ms. |
-  | Seed 678722917, fixed holds | 20,000 passed at jitter p99 21 ms, 21,000 failed. The same seed failed 18,000 on beee18d (p99 343 ms). |
+  | Official mode, random seed | 22,000: ramp best 24,000, holds 24,000 and 23,000 failed, hold 22,000 passed at jitter p99 31 ms. The same mode gave a3bc170 21,000. |
+  | Seed 678722917, fixed holds | 21,000 passed at jitter p99 26 ms and 22,000 at p99 71 ms. On a3bc170 this seed passed 20,000 and failed 21,000; on beee18d it failed 18,000 (p99 343 ms). |
 
-  The limit is CPU time in the send phase during the crowd's run after a hotspot jump: at 21-22k it peaks at 50-58 ms of the 50 ms tick while sending about 2 million packets per second. The NIC allowance counters never moved. Game logic costs about 1 ms per tick.
+  The limit is CPU time in the send phase during the crowd's run after a hotspot jump: at 22-24k it peaks at 50-56 ms of the 50 ms tick while sending about 2 million packets per second. The NIC allowance counters never moved. Game logic costs about 1 ms per tick.
 
 ## Disclosures
 
