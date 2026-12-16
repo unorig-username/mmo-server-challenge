@@ -4,7 +4,14 @@
 
 A snowy paint war for the MMO Server Challenge. Four teams fight over one big snowfield. Your footsteps and your snowballs paint it your team's colour. On top of the paint sits Chiller Queen, a rock-paper-scissors game of Queens, Elves and Yetis with four ways to win a round. The server is Rust over UDP, and the client is a hand-written browser game with no build step.
 
-![Title screen: name entry, team picker, the four ways to win a round, and the controls, inside the pixel TV frame](media/title.png)
+![Seven seconds of play: an Elf runs a loop round Santa's ring, throwing, while the HUD, leaderboard and ticker update](media/gameplay.gif)
+
+| | |
+|---|---|
+| ![Title screen: name entry, team picker, the four ways to win a round, and the controls, inside the pixel TV frame](media/title.png) | ![About 60 Elves crowd Santa's ring under four teams' paint, with the full HUD](media/play.png) |
+| Title screen | A crowd at Santa's ring |
+| ![The Frostbites win by Sleigh Ride: the win banner and the truce before fresh snowfall](media/round-end.png) | |
+| A round won by Sleigh Ride | |
 
 Status: the server runs the full Chiller Queen rules below and passes the conformance check. Official benchmark scores so far: 14,000 (Dec 8), 13,000 (Dec 11), 18,000 (Dec 14) and 17,000 (Dec 15, on a hard hotspot seed). The current build rewrote visibility to keep no per-viewer state and scored 21,000 in a private replica of the official benchmark (see "Measured" below).
 
