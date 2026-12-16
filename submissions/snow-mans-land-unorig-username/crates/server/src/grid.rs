@@ -29,6 +29,13 @@ pub fn cell_of(x: f32, y: f32) -> usize {
     axis(y) * GRID + axis(x)
 }
 
+/// The 12.5-unit subcell of (x, y) inside its cell, as a 4-bit Morton code: neighbours in a bucket sit
+/// together, so a view's set bits come in longer runs (fewer spans to push and pack).
+fn sub(x: f32, y: f32) -> usize {
+    let (a, b) = ((x / (CELL / 4.0)) as usize & 3, (y / (CELL / 4.0)) as usize & 3);
+    (a & 1) | (b & 1) << 1 | (a & 2) << 1 | (b & 2) << 2
+}
+
 /// The squared distance exactly as the view has always computed it: f32, `a - b` per axis, separate
 /// multiplies and add (no FMA).
 #[inline(always)]
@@ -70,11 +77,13 @@ fn grow(b: &mut [f32; 4], x: f32, y: f32) {
     *b = [b[0].min(x), b[1].max(x), b[2].min(y), b[3].max(y)];
 }
 
-/// Bucket b = cell * 4 + phase. Members are stored in bucket order, ascending slot within a bucket,
-/// so one row of cells (all phases) is one contiguous range.
+/// Bucket b = cell * 4 + phase. Members are stored in bucket order, by 12.5-unit Morton subcell (`sub`)
+/// then ascending slot within a bucket, so one row of cells (all phases) is one contiguous range.
 pub struct Grid {
     pub(crate) start: Vec<u32>,
     key: Vec<u32>,
+    /// Live slots by `sub`, ascending slot within one: the order the bucket fill takes them in.
+    ord: Vec<u32>,
     slot: Vec<u32>,
     pub(crate) x: Vec<f32>,
     pub(crate) y: Vec<f32>,
@@ -109,6 +118,7 @@ impl Grid {
         Grid {
             start: vec![0; BUCKETS + 1],
             key: vec![0; cap],
+            ord: vec![0; cap],
             slot: vec![0; cap],
             x: vec![0.0; cap],
             y: vec![0.0; cap],
@@ -148,6 +158,7 @@ impl Grid {
         self.jumped.clear();
         let cap = self.at.len();
         let (now, prev, old) = (t as usize % HIST * cap, (t as usize + HIST - 1) % HIST * cap, (t as usize + 1) % HIST * cap);
+        let mut subs = [0u32; 17];
         for s in 0..n {
             if !p.alive[s] {
                 if s % 4 == ph && p.freed_at[s] != NEVER && t.wrapping_sub(p.freed_at[s]) < 4 {
@@ -173,7 +184,10 @@ impl Grid {
             }
             self.hist[now + s] = (x, y);
             let k = cell_of(x, y) * 4 + s % 4;
-            self.key[s] = k as u32;
+            let q = sub(x, y);
+            subs[q + 1] += 1;
+            // BUCKETS < 2^28: the subcell rides in the key's top 4 bits
+            self.key[s] = (k | q << 28) as u32;
             if self.start[k] == 0 {
                 self.meta[mi(k)] = Meta { cur: EMPTY, old: EMPTY, fresh: 0 };
             }
@@ -196,18 +210,27 @@ impl Grid {
         for k in 1..self.start.len() {
             self.start[k] += self.start[k - 1];
         }
-        for s in (0..n).rev() {
-            if p.alive[s] {
-                let k = self.key[s] as usize;
-                self.start[k] -= 1;
-                let i = self.start[k] as usize;
-                self.slot[i] = s as u32;
-                self.at[s] = i as u32;
-                self.fresh[i / 64] |= (self.fresh(p, s, t) as u64) << (i % 64);
-                (self.x[i], self.y[i]) = (p.x[s], p.y[s]);
-                if s % 4 == ph {
-                    (self.ox[i], self.oy[i]) = self.hist[old + s];
-                }
+        // stable counting sort of the live slots by subcell, so the backward fill below lands each bucket
+        // in (subcell, slot) order
+        for q in 1..17 {
+            subs[q] += subs[q - 1];
+        }
+        for s in (0..n).filter(|&s| p.alive[s]) {
+            let q = (self.key[s] >> 28) as usize;
+            self.ord[subs[q] as usize] = s as u32;
+            subs[q] += 1;
+        }
+        for &s in self.ord[..subs[16] as usize].iter().rev() {
+            let s = s as usize;
+            let k = (self.key[s] & ((1 << 28) - 1)) as usize;
+            self.start[k] -= 1;
+            let i = self.start[k] as usize;
+            self.slot[i] = s as u32;
+            self.at[s] = i as u32;
+            self.fresh[i / 64] |= (self.fresh(p, s, t) as u64) << (i % 64);
+            (self.x[i], self.y[i]) = (p.x[s], p.y[s]);
+            if s % 4 == ph {
+                (self.ox[i], self.oy[i]) = self.hist[old + s];
             }
         }
     }
@@ -340,6 +363,8 @@ mod tests {
                         continue;
                     }
                     members += r.len();
+                    let order = |i: usize| (sub(g.x[i], g.y[i]), g.slot(i));
+                    assert!(r.clone().zip(r.clone().skip(1)).all(|(i, j)| order(i) < order(j)), "t {t} bucket {k} not in (subcell, slot) order");
                     let (mut cur, mut o, mut f) = (EMPTY, EMPTY, 0);
                     for i in r {
                         let s = g.slot(i);

@@ -274,7 +274,9 @@ pub(crate) mod tests {
     /// for the walkers), and again when every join bundle gained a RESUME_TOKEN (the only change: with
     /// it switched off the merged build matches the old hash; the random token bytes are zeroed), and again when
     /// a tick after a gap (11 to 1200, 1201 to 1300) began restarting every view from nobody, as the
-    /// stateless view's epoch (`Grid::epoch`) does (every player gets INFO again, and nobody a LEAVE). The scene has joins, near and phased far records, multi-segment clients, leaves
+    /// stateless view's epoch (`Grid::epoch`) does (every player gets INFO again, and nobody a LEAVE), and again when
+    /// buckets were ordered by Morton subcell (the same records and INFO in another order; INFO names differ in
+    /// length, so reliable messages pack a few bytes differently). The scene has joins, near and phased far records, multi-segment clients, leaves
     /// and re-entries, extension pushes (a MINIMAP on tick 1300) and a hotspot tick.
     #[test]
     fn fixed_scene_bytes_unchanged() {
@@ -302,7 +304,7 @@ pub(crate) mod tests {
             }
         }
         assert!(multi > 0, "some clients need more than one segment");
-        assert_eq!((msgs, bytes, h), (4500, 10_895_746, 0x56b2_23d7_46ed_d6ef));
+        assert_eq!((msgs, bytes, h), (4500, 10_895_677, 0x7a4b_cb3e_2beb_9d50));
         assert_eq!(counted, (dgrams, bytes as u64), "tx_pkts and tx_bytes count every queued datagram and byte");
     }
 }
