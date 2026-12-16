@@ -77,7 +77,7 @@ impl Bench {
             for s in &mut self.sess[w] {
                 s.out.on_ack(s.max_sent + 1);
             }
-            let split = tick::send(&mut self.nets[w], &self.g, &mut self.sess[w], w, tick, &mut self.scratch[w], &self.stats);
+            let split = tick::send(&mut self.nets[w], &self.g, &mut self.sess[w], w, tick, &mut self.scratch[w], &self.stats, false);
             let st = &self.stats;
             let errs = st.eagain.swap(0, Relaxed) + st.other_err.swap(0, Relaxed);
             out.push(WorkerTick { split, dgrams: st.tx_pkts.swap(0, Relaxed), bytes: st.tx_bytes.swap(0, Relaxed), errs });
@@ -146,7 +146,7 @@ pub(crate) mod tests {
             for w in 0..2 {
                 b.sess[w].iter_mut().for_each(|s| s.out.on_ack(s.max_sent + 1));
                 ALLOCS.set(Some(0));
-                tick::send(&mut b.nets[w], &b.g, &mut b.sess[w], w, t, &mut b.scratch[w], &b.stats);
+                tick::send(&mut b.nets[w], &b.g, &mut b.sess[w], w, t, &mut b.scratch[w], &b.stats, false);
                 n += ALLOCS.take().unwrap();
             }
         }
@@ -192,7 +192,7 @@ pub(crate) mod tests {
     /// Refused and sent nothing, not closed (no sender but its owner's ingest may close).
     #[test]
     fn forced_steal_sends_each_client_once_in_table_order() {
-        use crate::server::{send_phase, tests::SLOW, Table, CHUNK};
+        use crate::server::{send_phase, tests::SLOW, Hold, Table, CHUNK};
         let workers = 4;
         let mut bs = [0, 1].map(|_| Bench::new(300, workers, false, 13).unwrap());
         let last = bs[1].sess[0].len() - 1;
@@ -236,7 +236,7 @@ pub(crate) mod tests {
                             nets.iter_mut().flat_map(|n| &mut n.batches).for_each(|b| (b.dry, b.tap) = (true, Some(Vec::new())));
                             SLOW.set(me == 0);
                             // SAFETY: phase 3 as in the server: the game is read-only and every table was opened above.
-                            unsafe { send_phase(me, tables, &mut nets, g, t, &mut SendScratch::default(), stats) };
+                            unsafe { send_phase(me, tables, &mut nets, g, t, &mut SendScratch::default(), stats, &mut Hold::default()) };
                             nets.into_iter().enumerate().flat_map(|(v, n)| n.batches.into_iter().enumerate().flat_map(move |(k, b)| b.tap.unwrap().into_iter().map(move |m| ((v, k), m.1)))).collect()
                         })
                     })
@@ -266,6 +266,62 @@ pub(crate) mod tests {
             let s = &got.sess[0][last];
             assert!(s.st == St::Refused && s.slot.is_some(), "tick {t}: over its backlog, left for its owner's ingest");
         }
+    }
+
+    /// A late tick's held chunks (`server::Hold`) go out from `flush_held` as the same messages, in the same
+    /// per-socket order, as an unheld send gives, before the next tick's; the hold stops at its budget and
+    /// before the next deadline; and a held flush drops whatever EAGAIN leaves, as `send` does.
+    #[test]
+    fn held_chunks_go_out_whole_before_the_next_tick() {
+        use crate::server::{send_phase, Hold, Table, CHUNK};
+        fn phase(b: &mut Bench, t: u32, h: &mut Hold) -> Vec<Vec<u8>> {
+            b.g.grid.build(&b.g.players, t);
+            b.sess.iter_mut().flatten().for_each(|s| s.out.on_ack(s.max_sent + 1));
+            let tables = [Table::new()];
+            tables[0].open(&mut b.sess[0]);
+            // SAFETY: phase 3 on one thread: the game is read-only and the table was opened above.
+            unsafe { send_phase(0, &tables, &mut b.nets, &b.g, t, &mut SendScratch::default(), &b.stats, h) };
+            taps(b)
+        }
+        fn taps(b: &mut Bench) -> Vec<Vec<u8>> {
+            let toks = tokens(b);
+            let mut ms: Vec<Vec<u8>> = b.nets.iter_mut().flat_map(|n| &mut n.batches).flat_map(|t| t.tap.replace(Vec::new()).unwrap()).map(|m| m.1).collect();
+            ms.iter_mut().for_each(|m| zero_tokens(&toks, m));
+            ms
+        }
+        let flush_held = |b: &mut Bench| b.nets.iter_mut().for_each(|n| tick::flush_held(n, &b.stats));
+        let all = || Hold { after: 0, budget: u64::MAX, chunk_flush: 1, held: 0 };
+        let mut bs = [0, 1].map(|_| Bench::new(200, 1, true, 17).unwrap());
+        assert!(bs[0].sess[0].len() > 3 * CHUNK);
+        for b in &mut bs {
+            let p = b.players();
+            for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
+                (p.x[s], p.y[s]) = (5000.0 + (s % 20) as f32 * 7.0, 5000.0 + (s / 20 % 20) as f32 * 7.0);
+            }
+            b.nets.iter_mut().flat_map(|n| &mut n.batches).for_each(|t| t.tap = Some(Vec::new()));
+        }
+        let [mut want, mut got] = bs;
+        for t in 0..4 {
+            let w = phase(&mut want, t, &mut Hold::default());
+            let mut h = all();
+            assert!(phase(&mut got, t, &mut h).is_empty() && h.held > 0, "tick {t}: held, nothing sent");
+            flush_held(&mut got);
+            assert_eq!(taps(&mut got), w, "tick {t}");
+        }
+        let mut h = Hold { budget: 2, ..all() };
+        assert!(!phase(&mut got, 4, &mut h).is_empty() && h.held == 2, "the budget stops the hold");
+        let mut h = Hold { after: u64::MAX, ..all() };
+        assert!(!phase(&mut got, 5, &mut h).is_empty() && h.held == 0, "no hold before the next deadline");
+        flush_held(&mut got);
+        assert!(taps(&mut got).is_empty());
+        let eagain = got.stats.eagain.load(Relaxed);
+        phase(&mut got, 6, &mut all());
+        crate::net::tests::ROOM.set(Some(1));
+        flush_held(&mut got);
+        crate::net::tests::ROOM.set(None);
+        assert!(taps(&mut got).len() > 1 && got.stats.eagain.load(Relaxed) > eagain);
+        flush_held(&mut got);
+        assert!(taps(&mut got).is_empty(), "what EAGAIN left was dropped");
     }
 
     /// Every message `send` queues for a fixed scene, in queue order per socket, against the GSO message

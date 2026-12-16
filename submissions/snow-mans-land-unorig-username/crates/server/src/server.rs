@@ -10,6 +10,9 @@
 //! Players are written only in phase 2: several workers writing their own slot ranges at once would
 //! need aliased `&mut Players`. Phase 3 of tick T and phase 2 of T+1 are ordered by T+1's first barrier.
 //! A worker waits for every chunk of its own table to finish before its next ingest (`Table::wait_done`).
+//! On a tick already past the next one's deadline, a worker that does not share a core with worker 0 may
+//! hold its last chunks' messages queued and send them during the next apply (`Hold`), so `wait_done`
+//! no longer means a table's messages are on the wire; they still all go before the next send phase.
 
 use crate::handshake::{accept_dgram, challenge, Cookies};
 use crate::net::{self, RecvBatch, SendBatch};
@@ -23,7 +26,7 @@ use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::Barrier;
 use tide::rng::SplitMix64;
 use tide::udp::{parse_data, HELLO_MIN, K_BYE, K_CONNECT, K_DATA, K_HELLO};
@@ -164,6 +167,22 @@ impl Table {
     }
 }
 
+/// Which of a late tick's chunks a worker leaves queued (`tick::send` with `hold`) for `tick::flush_held`
+/// after the next tick's first barrier, while worker 0 applies and the others would idle. The default
+/// never holds.
+#[derive(Default)]
+pub(crate) struct Hold {
+    /// Hold only once the clock is past this (the next tick's deadline).
+    pub after: u64,
+    /// The most flush time to hold (ns): a deeply late tick would otherwise hold every chunk, and a held
+    /// flush longer than apply delays the next send phase.
+    pub budget: u64,
+    /// One sent chunk's flush time, a running average: the estimate for a held one.
+    pub chunk_flush: u64,
+    /// Estimated flush time held this tick.
+    pub held: u64,
+}
+
 /// Phase 3 for worker `me`: its own table's chunks in order, then what is left of every other worker's,
 /// from `me + 1` on, each on that worker's sockets through `nets[v]` (clones; `nets[me]` is its own). The
 /// split is summed over every chunk it sent, with the count it took from other tables.
@@ -171,7 +190,8 @@ impl Table {
 /// # Safety
 /// Phase 3: the game is read-only, every table was opened this tick (`Table::open`) and its owner holds
 /// no reference into its sessions until `wait_done`.
-pub(crate) unsafe fn send_phase(me: usize, tables: &[Table], nets: &mut [Net], g: &Game, tick: u32, x: &mut tick::SendScratch, stats: &Stats) -> SendSplit {
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn send_phase(me: usize, tables: &[Table], nets: &mut [Net], g: &Game, tick: u32, x: &mut tick::SendScratch, stats: &Stats, h: &mut Hold) -> SendSplit {
     let mut sp = SendSplit::default();
     for k in 0..tables.len() {
         let v = (me + k) % tables.len();
@@ -192,7 +212,13 @@ pub(crate) unsafe fn send_phase(me: usize, tables: &[Table], nets: &mut [Net], g
             let len = CHUNK.min(t.len.load(Relaxed) - at);
             // SAFETY: the fetch_add made chunk c ours alone, and the caller's contract keeps the table's
             // sessions in place and untouched by its owner.
-            let s = tick::send(&mut nets[v], g, unsafe { std::slice::from_raw_parts_mut(t.sess.load(Relaxed).add(at), len) }, v, tick, x, stats);
+            let hold = h.chunk_flush > 0 && h.held + h.chunk_flush <= h.budget && tick::now_ns() > h.after;
+            let s = tick::send(&mut nets[v], g, unsafe { std::slice::from_raw_parts_mut(t.sess.load(Relaxed).add(at), len) }, v, tick, x, stats, hold);
+            if hold {
+                h.held += h.chunk_flush;
+            } else {
+                h.chunk_flush = if h.chunk_flush == 0 { s.flush } else { (h.chunk_flush * 7 + s.flush) / 8 };
+            }
             (sp.view, sp.pack, sp.flush, sp.records, sp.spans) = (sp.view + s.view, sp.pack + s.pack, sp.flush + s.flush, sp.records + s.records, sp.spans + s.spans);
             sp.stolen += (k > 0) as u64;
             t.done.fetch_add(1, Release);
@@ -207,6 +233,10 @@ struct Shared {
     tables: Vec<Table>,
     after_ingest: Barrier,
     after_apply: Barrier,
+    /// Running average of phase 2's time (ns), for `Hold::budget`.
+    apply_ns: AtomicU64,
+    /// Off with SML_NO_HOLD set, for A/B runs.
+    hold: bool,
     cookies: Cookies,
     stats: Stats,
     t0: u64,
@@ -361,13 +391,15 @@ fn entropy() -> u64 {
 
 /// Worker `w`, with clones of every worker's sockets by worker index (`socks[w]` its own).
 fn worker(w: usize, sh: &Shared, socks: Vec<Vec<UdpSocket>>) {
-    net::pin_current(w);
+    // worker 0's hyperthread sibling would slow apply by flushing beside it
+    let may_hold = sh.hold && w != 0 && !net::pin_current(w);
     sh.stats.register_worker(w);
     // SAFETY: prctl with an integer argument has no memory effects; failure only means coarser sleeps.
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, 1 as libc::c_ulong) };
     let mut nets: Vec<Net> = socks.into_iter().map(Net::new).collect();
     let mut rb = RecvBatch::new(RECV_BATCH);
     let mut send = tick::SendScratch::default();
+    let mut hold = Hold::default();
     let mut tick = sh.start_tick;
     loop {
         let deadline = sh.t0 + (tick - sh.start_tick) as u64 * tick::TICK_NS;
@@ -385,6 +417,11 @@ fn worker(w: usize, sh: &Shared, socks: Vec<Vec<UdpSocket>>) {
         }
         tick::lap(&sh.stats, 0, t);
         sh.after_ingest.wait();
+        if hold.held > 0 {
+            // tick - 1's held messages, all before any worker passes `after_apply` to send this tick's
+            nets.iter_mut().for_each(|n| tick::flush_held(n, &sh.stats));
+            hold.held = 0;
+        }
         if w == 0 {
             let t = tick::now_ns();
             // SAFETY: phase 2: worker 0 alone; every other worker waits at `after_apply`, and none
@@ -396,13 +433,17 @@ fn worker(w: usize, sh: &Shared, socks: Vec<Vec<UdpSocket>>) {
             }
             sh.stats.players.store(g.live, std::sync::atomic::Ordering::Relaxed);
             sh.stats.ext_bytes.fetch_add(std::mem::take(&mut g.ext_bytes), std::sync::atomic::Ordering::Relaxed);
-            tick::lap(&sh.stats, 1, t);
+            let a = tick::lap(&sh.stats, 1, t) - t;
+            sh.apply_ns.store((sh.apply_ns.load(Relaxed) * 7 + a) / 8, Relaxed);
         }
         sh.after_apply.wait();
         let t = tick::now_ns();
+        if may_hold {
+            (hold.after, hold.budget) = (deadline + tick::TICK_NS, sh.apply_ns.load(Relaxed) * 4 / 5);
+        }
         // SAFETY: phase 3: the game is read-only for every worker, worker 0 opened every table in phase 2,
         // and no worker touches its own table again before `wait_done`.
-        let sp = unsafe { send_phase(w, &sh.tables, &mut nets, sh.game.get(), tick, &mut send, &sh.stats) };
+        let sp = unsafe { send_phase(w, &sh.tables, &mut nets, sh.game.get(), tick, &mut send, &sh.stats, &mut hold) };
         sh.stats.send_phase(w, tick, tick::now_ns() - t, late, wait, &sp);
         tick += 1;
     }
@@ -419,6 +460,8 @@ pub(crate) fn run(cfg: Config) -> io::Result<()> {
         tables: (0..cfg.workers).map(|_| Table::new()).collect(),
         after_ingest: Barrier::new(cfg.workers),
         after_apply: Barrier::new(cfg.workers),
+        apply_ns: AtomicU64::new(0),
+        hold: std::env::var_os("SML_NO_HOLD").is_none(),
         cookies: Cookies::new(),
         stats: Stats::default(),
         t0: tick::now_ns(),

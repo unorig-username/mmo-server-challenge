@@ -62,22 +62,34 @@ fn fix_txhash(s: &UdpSocket) -> io::Result<()> {
     Ok(())
 }
 
-/// Pins the calling thread to CPU `worker % n` of its own affinity mask; errors are ignored.
-pub fn pin_current(worker: usize) {
+/// Pins the calling thread to CPU `worker % n` of its own affinity mask; errors are ignored. Returns
+/// whether that CPU is worker 0's or its hyperthread sibling (false if unknown).
+pub fn pin_current(worker: usize) -> bool {
     // SAFETY: cpu_set_t is plain data; the calls only read and write the sets passed by pointer.
     unsafe {
         let mut set: libc::cpu_set_t = zeroed();
         if libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut set) != 0 {
-            return;
+            return false;
         }
         let cpus: Vec<usize> = (0..libc::CPU_SETSIZE as usize).filter(|&c| libc::CPU_ISSET(c, &set)).collect();
         if cpus.is_empty() {
-            return;
+            return false;
         }
         let mut one: libc::cpu_set_t = zeroed();
-        libc::CPU_SET(cpus[worker % cpus.len()], &mut one);
+        let me = cpus[worker % cpus.len()];
+        libc::CPU_SET(me, &mut one);
         libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &one);
+        let sib = std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{}/topology/thread_siblings_list", cpus[0])).unwrap_or_default();
+        me == cpus[0] || in_cpu_list(&sib, me)
     }
+}
+
+/// Whether a sysfs CPU list ("0,4" or "0-1") names `cpu`.
+fn in_cpu_list(list: &str, cpu: usize) -> bool {
+    list.trim().split(',').any(|r| {
+        let (a, b) = r.split_once('-').unwrap_or((r, r));
+        matches!((a.parse::<usize>(), b.parse::<usize>()), (Ok(a), Ok(b)) if (a..=b).contains(&cpu))
+    })
 }
 
 fn from_storage(a: &libc::sockaddr_storage) -> SocketAddr {
@@ -328,14 +340,14 @@ impl SendBatch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::Cell;
 
     thread_local! {
         /// How many more messages this thread's sends take before they fail with EAGAIN, as from a full
         /// socket buffer; None for no limit.
-        static ROOM: Cell<Option<u32>> = const { Cell::new(None) };
+        pub(crate) static ROOM: Cell<Option<u32>> = const { Cell::new(None) };
     }
 
     /// `libc::sendmmsg` for `SendBatch::flush` in tests, with `ROOM` applied.
@@ -519,6 +531,11 @@ mod tests {
                 assert!(b.q.is_empty() && b.buf.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn cpu_lists_parse_as_sysfs_writes_them() {
+        assert!(in_cpu_list("0,4\n", 4) && in_cpu_list("2-3", 3) && !in_cpu_list("0-1", 4) && !in_cpu_list("", 0));
     }
 
     #[test]

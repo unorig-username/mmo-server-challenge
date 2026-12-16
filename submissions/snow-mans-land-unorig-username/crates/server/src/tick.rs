@@ -749,10 +749,12 @@ pub(crate) struct SendScratch {
 /// STATE records and TICK_END, sent as soon as each client is built (`sendmmsg` every 32 clients). `sess`
 /// is worker `w`'s whole table or one chunk of it (`server::send_phase`); a client whose reliable backlog
 /// is over the limit is marked Refused for its worker's next ingest to close, so `send` never touches the
-/// address map. Whatever an EAGAIN leaves queued is dropped at the end, so no message outlives the call.
+/// address map. Whatever an EAGAIN leaves queued is dropped at the end, so no message outlives the call;
+/// with `hold`, nothing is flushed and every message waits in `net.batches` for `flush_held`.
 /// Returns the phase's time split: the clock is read at the same points for every client every tick, so
 /// it adds a constant cost, not jitter.
-pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], w: usize, tick: u32, x: &mut SendScratch, stats: &Stats) -> SendSplit {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], w: usize, tick: u32, x: &mut SendScratch, stats: &Stats, hold: bool) -> SendSplit {
     let p = &g.players;
     let mut built = 0;
     let mut sp = SendSplit::default();
@@ -839,22 +841,41 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], w: usize, tick
         t = now_ns();
         sp.pack += t - tv;
         built += 1;
-        if built % FLUSH_EVERY == 0 {
+        if !hold && built % FLUSH_EVERY == 0 {
             flush(net, &mut errs);
             let tf = now_ns();
             sp.flush += tf - t;
             t = tf;
         }
     }
-    flush(net, &mut errs);
-    net.batches.iter_mut().for_each(SendBatch::clear);
+    if !hold {
+        flush(net, &mut errs);
+        net.batches.iter_mut().for_each(SendBatch::clear);
+    }
     sp.flush += now_ns() - t;
-    for (c, n) in [(&stats.tx_bytes, bytes), (&stats.tx_pkts, pkts), (&stats.resends, resends), (&stats.ext_bytes, ext), (&stats.info_bytes, info), (&stats.leave_bytes, leave), (&stats.eagain, errs.eagain as u64), (&stats.other_err, errs.other_err as u64), (&stats.gso_fallback, errs.gso_fallback as u64)] {
+    for (c, n) in [(&stats.tx_bytes, bytes), (&stats.tx_pkts, pkts), (&stats.resends, resends), (&stats.ext_bytes, ext), (&stats.info_bytes, info), (&stats.leave_bytes, leave)] {
         if n > 0 {
             c.fetch_add(n, Relaxed);
         }
     }
+    count_errs(stats, &errs);
     sp
+}
+
+/// Sends what `send` held in `net` and drops whatever an EAGAIN leaves, as `send` does at its end.
+pub(crate) fn flush_held(net: &mut Net, stats: &Stats) {
+    let mut errs = SendStats::default();
+    flush(net, &mut errs);
+    net.batches.iter_mut().for_each(SendBatch::clear);
+    count_errs(stats, &errs);
+}
+
+fn count_errs(stats: &Stats, errs: &SendStats) {
+    for (c, n) in [(&stats.eagain, errs.eagain), (&stats.other_err, errs.other_err), (&stats.gso_fallback, errs.gso_fallback)] {
+        if n > 0 {
+            c.fetch_add(n as u64, Relaxed);
+        }
+    }
 }
 
 /// Sends every socket's queue, adding its errors to `errs`.
