@@ -67,3 +67,70 @@ test('unlock: a gesture makes the context and resumes a suspended one, muted or 
   a.mute(false);
   assert.ok(made[0].gain.value > 0);
 });
+
+const { SONG, noteAt, Chip, SFX } = await import('../js/audio.js');
+const CHANNELS = ['pulse', 'triangle', 'noise'];
+
+test('SONG: a 16-bar loop at about 120 bpm; every channel fills the loop exactly', () => {
+  assert.equal(SONG.beats, 64, '16 bars of 4/4');
+  assert.ok(SONG.bpm >= 110 && SONG.bpm <= 130);
+  for (const ch of CHANNELS) assert.equal(SONG[ch].reduce((s, [, len]) => s + len, 0), SONG.beats, ch);
+});
+
+test('noteAt is periodic over the loop length', () => {
+  let notes = 0;
+  for (const ch of CHANNELS) {
+    for (let b = 0; b < SONG.beats; b += 0.5) {
+      const n = noteAt(SONG, ch, b);
+      assert.deepEqual(noteAt(SONG, ch, b + SONG.beats), n);
+      assert.deepEqual(noteAt(SONG, ch, b + 3 * SONG.beats), n);
+      assert.deepEqual(noteAt(SONG, ch, b - SONG.beats), n);
+      if (n.freq) { notes++; assert.ok(n.freq > 20 && n.freq < 20000 && n.len > 0, `${ch} @${b}`); }
+    }
+  }
+  assert.ok(notes > 100, 'it plays');
+  assert.deepEqual(noteAt(SONG, 'pulse', 0.25), { freq: null, len: 0 }, 'no note starts off the grid');
+});
+
+test('every SFX name exists', () => {
+  for (const n of ['throw', 'splat', 'wrap', 'freeze', 'topple', 'deliver', 'suit', 'crown', 'ping', 'win', 'blizzard', 'select']) {
+    assert.equal(typeof SFX[n], 'function', n);
+  }
+});
+
+test('mute silences music and sfx', () => {
+  const started = [];
+  globalThis.window.AudioContext = class extends FakeAC {
+    node(kind) { const n = super.node(kind); n.start = () => started.push(n); return n; }
+  };
+  const chip = new Chip();
+  chip.start();
+  const music = chip.music;
+  assert.ok(music && music.to === chip.master && chip.master.to.name === 'out', 'music runs through the master gain');
+  assert.ok(started.some((n) => n.kind === 'osc' && n.to?.to === music), 'the loop starts at once');
+  started.length = 0;
+  chip.sfx('throw'); chip.sfx('select');
+  assert.ok(started.some((n) => n.kind === 'osc'), 'unmuted: the select blip starts an oscillator');
+  chip.setMuted(true);
+  assert.equal(music.gain.value, 0);
+  assert.equal(chip.master.gain.value, 0);
+  started.length = 0;
+  for (const n of Object.keys(SFX)) chip.sfx(n);
+  chip.ac.currentTime += 5; chip.tick();
+  assert.equal(started.length, 0, 'muted: no sfx and no music notes start');
+  chip.setMuted(false);
+  assert.ok(music.gain.value > 0 && chip.master.gain.value > 0);
+  chip.ac.currentTime += 5; chip.tick();
+  assert.ok(started.length > 0, 'unmuted: the loop plays on');
+  clearInterval(chip.timer);
+  globalThis.window.AudioContext = FakeAC;
+});
+
+test('no exception when AudioContext is undefined', () => {
+  globalThis.window.AudioContext = undefined;
+  const chip = new Chip();
+  assert.doesNotThrow(() => { chip.start(); chip.sfx('throw'); chip.setMuted(true); chip.setMuted(false); chip.sfx('win'); chip.tick(); });
+  assert.equal(chip.ac, null);
+  assert.equal(chip.timer, null, 'no music timer without audio');
+  globalThis.window.AudioContext = FakeAC;
+});

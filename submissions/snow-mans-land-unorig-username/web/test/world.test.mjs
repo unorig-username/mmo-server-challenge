@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { World, isSnowman, observe, matchHits, interpDelay } from '../js/world.js';
+import { World, isSnowman, observe, matchHits, interpDelay, firstUnseen } from '../js/world.js';
 import { ROLE } from '../js/roles.js';
 
 // Ticks are 50 ms: 5 s idle = 100 ticks, 2 s of motion = 40 ticks.
@@ -241,4 +241,11 @@ test('World.known: a name outlives LEAVE, for far sealers and Yetis; past 4,096 
   for (let id = 3; id <= 4097; id++) w.onInfo(id, `p${id}`);
   assert.equal(w.known.size, 4096);
   assert.deepEqual([w.known.has(2), w.known.get(1), w.known.get(4097)], [false, 'Ann', 'p4097']);
+});
+
+test('firstUnseen: each transition shows once, only the ring still holds them, and a reconnect starts over', () => {
+  assert.equal(firstUnseen(0, 3, 64), 0, 'three new: from the first');
+  assert.equal(firstUnseen(3, 3, 64), 3, 'shown already: nothing again');
+  assert.equal(firstUnseen(2, 100, 64), 36, 'a long gap: only the 64 still held');
+  assert.equal(firstUnseen(50, 5, 64), 0, 'a new World behind the cursor: from its start');
 });

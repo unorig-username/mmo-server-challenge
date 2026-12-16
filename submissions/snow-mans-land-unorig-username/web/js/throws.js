@@ -1,12 +1,15 @@
 // Throws: aimed USE, cooldown, and the rising edge of the flag byte's tier bits (throws.rs: bits 2-4 tier = USE
 // outcome + 1, bits 5-7 octant, held 4 ticks). Plus the arc/splat effects drawn over the fog, your own from the key press.
 import { enc } from './proto.js';
-import { plateText, popAlpha, HOLD_MS, OUT_MS } from './render.js';
+import { popAlpha, HOLD_MS, OUT_MS } from './render.js';
+import { drawText } from './pixel/font.js';
+import { INK } from './pixel/palette.js';
 
 export const TIER_NAMES = ['Flurry', 'Snowball', 'Packed Snowball', 'Boulder', 'Avalanche', 'Snowmageddon'];
 export const SPLAT_R = [1, 2, 3, 5, 8, 16]; // cells, by outcome
 export const COOLDOWN = 20; // ticks after the RESULT tick
 export const FLIGHT_MS = 350, GUESS_MS = 1000; // a ball's flight; how long your own arc waits for the server to show the throw
+const POOF_MS = 200; // the splat's centre poof
 const FADE_MS = HOLD_MS + OUT_MS; // a splat's ring fades over it; its tier label holds, then fades
 
 // Octant 0 = +x, counting toward +y in world coordinates (y grows down on screen too, so draw it as is).
@@ -81,21 +84,39 @@ export class Throws {
     this.fx = this.fx.filter((e) => time - e.t < (e === this.pending ? GUESS_MS : FLIGHT_MS + FADE_MS));
     for (const e of this.fx) {
       const wait = e === this.pending, u = Math.min((time - e.t) / FLIGHT_MS, wait ? 1 : Infinity), col = colors[e.team & 3];
-      if (u < 1 || wait) { // the ball on a parabola; a guess waits at its landing
-        const x = v.sx(e.from[0] + (e.to[0] - e.from[0]) * u), y = v.sy(e.from[1] + (e.to[1] - e.from[1]) * u) - Math.sin(u * Math.PI) * 30 * v.k;
-        g.fillStyle = '#fff'; g.strokeStyle = col; g.lineWidth = 3;
-        g.beginPath(); g.arc(x, y, (3 + e.tier) * v.k * 0.6, 0, 7); g.fill(); g.stroke();
-      } else if (e.own || e.tier >= 5) { // a crowd's small splats only paint: a ring or plate is yours or a real event
-        const a = 1 - (time - e.t - FLIGHT_MS) / FADE_MS, r = SPLAT_R[e.tier - 1] * 25 * v.k;
-        g.globalAlpha = Math.max(0, a); g.strokeStyle = col; g.lineWidth = 3;
-        g.beginPath(); g.arc(v.sx(e.to[0]), v.sy(e.to[1]), r, 0, 7); g.stroke();
-        if (e.tier >= 3) { // on an ink plate edged in the team colour, so it reads on any crowd
-          const u = Math.max(0.8, v.h / 1080);
+      if (u < 1 || wait) { // a pixel ball on a parabola over its ground shadow, 3 ghosts behind it; a guess waits at its landing
+        const at = (u) => [v.sx(e.from[0] + (e.to[0] - e.from[0]) * u), v.sy(e.from[1] + (e.to[1] - e.from[1]) * u)], lift = (u) => Math.sin(u * Math.PI) * 30 * v.k;
+        const r = Math.max(1, Math.round((3 + e.tier) * v.k * 0.6)), [gx, gy] = at(u);
+        g.fillStyle = 'rgba(0,0,0,0.25)'; g.beginPath(); g.rect(Math.round(gx) - r, Math.round(gy), 2 * r, Math.max(1, r >> 1)); g.fill();
+        if (u < 1) for (let j = 1; j <= 3; j++) {
+          const w = Math.max(0, u - j * 0.07), [tx, ty] = at(w), s = Math.max(1, r - j);
+          g.globalAlpha = 0.6 - j * 0.15; g.fillStyle = col; g.beginPath(); g.rect(Math.round(tx) - (s >> 1), Math.round(ty - lift(w)) - (s >> 1), s, s); g.fill();
+        }
+        g.globalAlpha = 1;
+        disc(g, Math.round(gx), Math.round(gy - lift(u)), r + 1, col);
+        disc(g, Math.round(gx), Math.round(gy - lift(u)), r, '#ffffff');
+      } else if (e.own || e.tier >= 5) { // a crowd's small splats only paint: a burst or label is yours or a real event
+        const p = (time - e.t - FLIGHT_MS) / FADE_MS, R = SPLAT_R[e.tier - 1] * 25 * v.k, x = Math.round(v.sx(e.to[0])), y = Math.round(v.sy(e.to[1]));
+        const ms = time - e.t - FLIGHT_MS, out = Math.min(1, p * 4), s = Math.max(1, Math.min(3, Math.round(R / 20))); // chunks of 1-4 art pixels
+        g.globalAlpha = Math.max(0, 1 - p); g.fillStyle = col; g.beginPath(); // a pixel burst: 8 + 6 per tier chunks spread over the splat
+        for (let i = 0, n = 8 + 6 * e.tier; i < n; i++) { // golden-angle spiral, so the chunks fill the disc instead of ringing its edge
+          const a = i * 2.39996, d = R * (0.15 + 0.85 * ((i * 0.618034) % 1)) * (0.3 + 0.7 * out), c = i % 3 ? s : s + 1;
+          g.rect(Math.round(x + Math.cos(a) * d) - (c >> 1), Math.round(y + Math.sin(a) * d * 0.7) - (c >> 1), c, c);
+        }
+        if (ms < POOF_MS) { const r = Math.max(1, Math.round((3 + e.tier) * (1 - ms / POOF_MS))); g.rect(x - r, y - r + 1, 2 * r, 2 * r - 2); g.rect(x - r + 1, y - r, 2 * r - 2, 2 * r); } // a centre poof that shrinks away
+        g.fill();
+        if (e.tier >= 3) { // pixel pop text, white edged in the team colour on an ink shadow, so it reads on any crowd
           g.globalAlpha = popAlpha(time - e.t - FLIGHT_MS);
-          plateText(g, `${TIER_NAMES[e.tier - 1]}!`, v.sx(e.to[0]), v.sy(e.to[1]) - r - 8 * u, 20 * u, u, '#12202b', '#fff', col);
+          drawText(g, `${TIER_NAMES[e.tier - 1]}!`, x, Math.round(y - R * 0.7) - 12, { color: '#ffffff', outline: col, shadow: INK, align: 'center' });
         }
         g.globalAlpha = 1;
       }
     }
   }
+}
+// a round pixel disc of radius r at (x, y): two crossed rects in one path
+function disc(g, x, y, r, col) {
+  g.fillStyle = col; g.beginPath();
+  g.rect(x - r, y - r + 1, 2 * r, 2 * r - 2); g.rect(x - r + 1, y - r, 2 * r - 2, 2 * r);
+  g.fill();
 }
