@@ -4,7 +4,16 @@
 
 A snowy paint war for the MMO Server Challenge. Four teams fight over one big snowfield. Your footsteps and your snowballs paint it your team's colour. On top of the paint sits Chiller Queen, a rock-paper-scissors game of Queens, Elves and Yetis with four ways to win a round. The server is Rust over UDP, and the client is a hand-written browser game with no build step.
 
-Status: the server runs the full Chiller Queen rules below and passes the conformance check. The Phase 1 engine scored 14,000 players in the official benchmark (Dec 8), and the Dec 11 build scored 13,000 after a one-off send stall failed its 14,000 hold; send-path tuning is in progress (see "Honest state" below).
+![Seven seconds of play: an Elf runs a loop round Santa's ring, throwing, while the HUD, leaderboard and ticker update](media/gameplay.gif)
+
+| | |
+|---|---|
+| ![Title screen: name entry, team picker, the four ways to win a round, and the controls, inside the pixel TV frame](media/title.png) | ![About 60 Elves crowd Santa's ring under four teams' paint, with the full HUD](media/play.png) |
+| Title screen | A crowd at Santa's ring |
+| ![The Frostbites win by Sleigh Ride: the win banner and the truce before fresh snowfall](media/round-end.png) | |
+| A round won by Sleigh Ride | |
+
+Status: the server runs the full Chiller Queen rules below and passes the conformance check. Official benchmark scores so far: 14,000 (Dec 8), 13,000 (Dec 11), 18,000 (Dec 14) and 17,000 (Dec 15, on a hard hotspot seed). The current build rewrote visibility to keep no per-viewer state and scored 21,000 in a private replica of the official benchmark (see "Measured" below).
 
 ## How to play
 
@@ -144,7 +153,7 @@ dev/play.sh           # then open http://localhost:8080
 
 It starts our server, the challenge's browser bridge and 1,000 bots in one container (`BOT_COUNT` sets how many bots, 1,000 by default, and `BOT_SECS` how long they stay, 3,600 by default; for example `BOT_COUNT=200 dev/play.sh`). Other helpers: `dev/run.sh <cmd>` runs a command in the dev container (for example `dev/run.sh cargo test -p snow-mans-land-server` or `dev/run.sh node --test web/test/`), `dev/ci-replica.sh` mirrors the CI conformance job (about 5 minutes), `dev/build-tools.sh` builds the challenge's bot tools, and `dev/soak.sh` runs the server against held bots with churn (4,000 for 1,470 s at churn 0.5 by default) and samples its memory every 30 s. `dev/run.sh cargo run --release --example sendbench -- --shape stand|transit [--no-send]` times the real send phase offline on a scripted 15,000-player crowd (flags and crowd shapes are in `crates/server/examples/sendbench.rs`). Its flush goes to a loopback sink, where a GSO message is one packet, so it does not model the kernel's per-packet cost, about 60% of the send phase in production.
 
-The server logs two kinds of line to stderr. Every 5 s, a stats line: players, the p50/p99/max milliseconds of each tick phase (ingest, apply, send), egress, the send error counters `eagain` (flushes cut short by EAGAIN or ENOBUFS; what a chunk's last flush leaves is dropped), `other_err` (messages dropped on any other error) and `gso_fallback` (GSO messages resent as single datagrams), resends, the extension share of egress, each worker's slowest send phase (`wmax`, ms, by worker), then the send phase's p50/p99 per worker tick split into view (visibility), pack and flush (`sendmmsg`), the spread between the slowest and fastest worker's send phase in a tick, how late workers wake for the tick, how long a worker then waits for other workers to finish the chunks they took from its table (`wait`), the chunks sent by a worker other than their owner over the 5 s (`stolen`), and per worker over the 5 s the ms it waited for its CPU while runnable (`rq`) and ran (`run`), from `/proc/self/task/<tid>/schedstat` (`?` where the kernel keeps none), and how many times another task took its CPU (`preempt`). Every 100 ticks the apply phase also records a `[game]` line, and the stats thread prints it after its own line, so the tick never waits on stderr. It holds Queens, Yetis, carriers and players out, then each team's stocking, the stocking target, each team's crowns and loads, the suits left, this round's win and the last round's winner, `tokens=<resume tokens held>/<of them kept for leavers>` and `hi=<per worker, one past the highest slot offset ever used>` (it never falls, and each worker's membership rows below it stay resident, 8 KiB each). The line also carries `rt=<ticks since the round started>`, and ends with the last loaded jump's `ring=<leader>:<share%>/<runner-up%>` (of painted ring cells), `suits_out_last=<ticks from a refill to 0>` (kept until the next stamp), and this round's `topples=<count>/<distinct Yetis, to 32>`, `vol=<presents collected by volunteer Queens, per team>`, `picks`, `melts` and `recrown=<conscript crowns handed on for straying>`. Each round end adds one `[round] n=.. len=.. path=.. team=.. winner=<id> stocking=<per team> target=.. topples=.. vol=.. picks=.. melts=.. suits_out=<each cycle's refill-to-0 ticks, up to 5, or ->` line (`team=-` for a Snow Day tie). All of it is fixed-size counters or lengths; wire cost is 0.
+The server logs two kinds of line to stderr. Every 5 s, a stats line: players, the p50/p99/max milliseconds of each tick phase (ingest, apply, send), egress, the send error counters `eagain` (flushes cut short by EAGAIN or ENOBUFS; what a chunk's last flush leaves is dropped), `other_err` (messages dropped on any other error) and `gso_fallback` (GSO messages resent as single datagrams), resends, the extension share of egress, each worker's slowest send phase (`wmax`, ms, by worker), then the send phase's p50/p99 per worker tick split into view (visibility), pack and flush (`sendmmsg`), the spread between the slowest and fastest worker's send phase in a tick, how late workers wake for the tick, how long a worker then waits for other workers to finish the chunks they took from its table (`wait`), the chunks sent by a worker other than their owner over the 5 s (`stolen`), and per worker over the 5 s the ms it waited for its CPU while runnable (`rq`) and ran (`run`), from `/proc/self/task/<tid>/schedstat` (`?` where the kernel keeps none), and how many times another task took its CPU (`preempt`). Every 100 ticks the apply phase also records a `[game]` line, and the stats thread prints it after its own line, so the tick never waits on stderr. It holds Queens, Yetis, carriers and players out, then each team's stocking, the stocking target, each team's crowns and loads, the suits left, this round's win and the last round's winner, `tokens=<resume tokens held>/<of them kept for leavers>` and `hi=<per worker, one past the highest slot offset ever used>` (it never falls). The line also carries `rt=<ticks since the round started>`, and ends with the last loaded jump's `ring=<leader>:<share%>/<runner-up%>` (of painted ring cells), `suits_out_last=<ticks from a refill to 0>` (kept until the next stamp), and this round's `topples=<count>/<distinct Yetis, to 32>`, `vol=<presents collected by volunteer Queens, per team>`, `picks`, `melts` and `recrown=<conscript crowns handed on for straying>`. Each round end adds one `[round] n=.. len=.. path=.. team=.. winner=<id> stocking=<per team> target=.. topples=.. vol=.. picks=.. melts=.. suits_out=<each cycle's refill-to-0 ticks, up to 5, or ->` line (`team=-` for a Snow Day tie). All of it is fixed-size counters or lengths; wire cost is 0.
 
 ## Stack
 
@@ -154,12 +163,28 @@ The server logs two kinds of line to stderr. Every 5 s, a stats line: players, t
 
 ## Honest state: what the server does today
 
-- 16 UDP sockets and 8 pinned workers by default (`--workers` changes it). Each worker ingests for its own sockets and sessions and sends them in chunks of 64, front first; a worker with none of its own left takes the next unclaimed chunks of the others and sends them on their owner's sockets, so a slow worker's tail goes to idle cores while each client keeps its place in the order.
+- 16 UDP sockets and 8 pinned workers by default, built for the host CPU (`-C target-cpu=native`) (`--workers` changes it). Each worker ingests for its own sockets and sessions and sends them in chunks of 64, front first; a worker with none of its own left takes the next unclaimed chunks of the others and sends them on their owner's sockets, so a slow worker's tail goes to idle cores while each client keeps its place in the order.
 - Batched receive and send: `recvmmsg`, then `sendmmsg` with GSO segments grouped per client. A worker reads at most 4,096 datagrams per socket per tick; any rest waits in the kernel buffer for the next tick.
-- A spatial grid plus phased visibility: near players every tick, far players on a phase by id. Players enter and leave view at 150 units.
+- A spatial grid plus stateless visibility: near players every tick, far players on a phase by id, and INFO and LEAVE worked out each tick from the grid's short position history, so the server keeps no per-viewer membership. Players enter and leave view at 150 units. Grid members are tested 64 at a time into bitmasks, and records go out as runs of set bits copied straight from the grid's record table. The previous visibility code is kept frozen in `vis_ref.rs`, and a differential fuzz checks the new one sends the same records in the same order (68.5 million viewer-ticks, 0 differences).
 - Each tick has three phases with barriers: ingest (all workers), apply (worker 0 alone: joins, movement, paint, throws and hits, the Chiller Queen rules, scores, rounds, the grid), then send (all workers). All player-state writes are single-threaded in the apply phase.
 - Each client is sent as soon as its packet is built. There are no paced send slots.
-- **Measured:** the official benchmark on the Phase 1 engine (commit 1eda0f6, Dec 8) scored **14,000** players: hold 14,000 passed with tick jitter p99 19 ms and 50,992 bytes per player per second, and hold 15,000 failed. The limit was CPU time in the send phase while the crowd crosses the map after each Supply Drop jump (about 41-47 ms of the 50 ms tick at 14-15k), not the network. Game logic costs about 1 ms per tick, and the Chiller Queen layer measured no extra server cost at 5,000 bots locally.
+- **Measured.** Official benchmark (c6in.2xlarge server, c6in.8xlarge load generator):
+
+  | Commit | Date | Score | Note |
+  |---|---|---|---|
+  | 1eda0f6 | Dec 8 | 14,000 | Phase 1 engine. Hold 14,000 passed at jitter p99 19 ms. |
+  | 05e673c | Dec 11 | 13,000 | One send stall failed the 14,000 hold. |
+  | 5d8d5cb | Dec 14 | 18,000 | Send-phase work-stealing. |
+  | beee18d | Dec 15 | 17,000 | HOTSPOT_SEED 678722917 sends the crowd across the map at about 2 million packets per second; the 18,000 hold failed. |
+
+  Private replica of the benchmark (same instance types, the official scripts) on the current build:
+
+  | Run | Result |
+  |---|---|
+  | Official mode, random seed | 21,000: ramp best 22,000, hold 22,000 failed, hold 21,000 passed at jitter p99 53 ms. |
+  | Seed 678722917, fixed holds | 20,000 passed at jitter p99 21 ms, 21,000 failed. The same seed failed 18,000 on beee18d (p99 343 ms). |
+
+  The limit is CPU time in the send phase during the crowd's run after a hotspot jump: at 21-22k it peaks at 50-58 ms of the 50 ms tick while sending about 2 million packets per second. The NIC allowance counters never moved. Game logic costs about 1 ms per tick.
 
 ## Disclosures
 
