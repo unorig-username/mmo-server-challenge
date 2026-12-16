@@ -193,7 +193,7 @@ pub(crate) unsafe fn send_phase(me: usize, tables: &[Table], nets: &mut [Net], g
             // SAFETY: the fetch_add made chunk c ours alone, and the caller's contract keeps the table's
             // sessions in place and untouched by its owner.
             let s = tick::send(&mut nets[v], g, unsafe { std::slice::from_raw_parts_mut(t.sess.load(Relaxed).add(at), len) }, v, tick, x, stats);
-            (sp.view, sp.pack, sp.flush, sp.records) = (sp.view + s.view, sp.pack + s.pack, sp.flush + s.flush, sp.records + s.records);
+            (sp.view, sp.pack, sp.flush, sp.records, sp.spans) = (sp.view + s.view, sp.pack + s.pack, sp.flush + s.flush, sp.records + s.records, sp.spans + s.spans);
             sp.stolen += (k > 0) as u64;
             t.done.fetch_add(1, Release);
         }

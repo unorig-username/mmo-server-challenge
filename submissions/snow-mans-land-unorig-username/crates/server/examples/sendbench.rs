@@ -55,9 +55,9 @@ fn pct(v: &mut [u64], f: f64) -> u64 {
     v[((v.len() - 1) as f64 * f) as usize]
 }
 
-/// One run's numbers: view, pack, flush and send p50/p99 (us per worker tick), then records, datagrams
-/// and bytes per tick (all workers), then `sendmmsg` errors in all.
-fn run(n: usize, transit: bool, wander: f64, ticks: u32, warmup: u32, workers: usize, send: bool, seed: u64) -> [u64; 12] {
+/// One run's numbers: view, pack, flush and send p50/p99 (us per worker tick), then records, datagrams,
+/// bytes and spans per tick (all workers), then `sendmmsg` errors in all.
+fn run(n: usize, transit: bool, wander: f64, ticks: u32, warmup: u32, workers: usize, send: bool, seed: u64) -> [u64; 13] {
     let mut b = Bench::new(n, workers, send, seed).expect("bench sockets");
     let mut rng = SplitMix64(seed ^ 0x5EED);
     let p = b.players();
@@ -79,7 +79,7 @@ fn run(n: usize, transit: bool, wander: f64, ticks: u32, warmup: u32, workers: u
         };
         walk[s] = (k, target(k, &mut rng));
     }
-    let (mut us, mut per_tick, mut errs) = (vec![Vec::new(); 4], vec![Vec::new(); 3], 0);
+    let (mut us, mut per_tick, mut errs) = (vec![Vec::new(); 4], vec![Vec::new(); 4], 0);
     for t in 0..warmup + ticks {
         let p = b.players();
         for s in (0..p.alive.len()).filter(|&s| p.alive[s]) {
@@ -109,15 +109,16 @@ fn run(n: usize, transit: bool, wander: f64, ticks: u32, warmup: u32, workers: u
         per_tick[0].push(ws.iter().map(|w| w.split.records).sum());
         per_tick[1].push(ws.iter().map(|w| w.dgrams).sum());
         per_tick[2].push(ws.iter().map(|w| w.bytes).sum());
+        per_tick[3].push(ws.iter().map(|w| w.split.spans).sum());
     }
-    let mut r = [0; 12];
+    let mut r = [0; 13];
     for (i, v) in us.iter_mut().enumerate() {
         (r[2 * i], r[2 * i + 1]) = (pct(v, 0.5), pct(v, 0.99));
     }
     for (i, v) in per_tick.iter().enumerate() {
         r[8 + i] = v.iter().sum::<u64>() / v.len() as u64;
     }
-    r[11] = errs;
+    r[12] = errs;
     r
 }
 
@@ -151,18 +152,18 @@ fn main() {
         "sendbench players {n} shape {shape} workers {workers} ticks {ticks} warmup {warmup} seed {seed} {}",
         if send { "send to sink" } else { "no-send" }
     );
-    let head = "us per worker tick p50/p99: view, pack, flush, send | per tick: records, datagrams, bytes";
+    let head = "us per worker tick p50/p99: view, pack, flush, send | per tick: records, datagrams, bytes, spans";
     println!("{head}");
-    let all: Vec<[u64; 12]> = (0..runs).map(|i| {
+    let all: Vec<[u64; 13]> = (0..runs).map(|i| {
         let r = run(n, transit, wander, ticks, warmup, workers, send, seed);
-        println!("run {}: {}/{} {}/{} {}/{} {}/{} | {} {} {}", i + 1, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10]);
+        println!("run {}: {}/{} {}/{} {}/{} {}/{} | {} {} {} {}", i + 1, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11]);
         r
     }).collect();
-    if all.iter().any(|r| r[11] > 0) {
-        println!("WARNING: sendmmsg errors (EAGAIN or other) in {:?} runs' flush times", all.iter().map(|r| r[11]).collect::<Vec<_>>());
+    if all.iter().any(|r| r[12] > 0) {
+        println!("WARNING: sendmmsg errors (EAGAIN or other) in {:?} runs' flush times", all.iter().map(|r| r[12]).collect::<Vec<_>>());
     }
-    if all.iter().any(|r| r[8..11] != all[0][8..11]) {
-        println!("WARNING: records, datagrams or bytes differ between runs: the bench is not deterministic");
+    if all.iter().any(|r| r[8..12] != all[0][8..12]) {
+        println!("WARNING: records, datagrams, bytes or spans differ between runs: the bench is not deterministic");
     }
     // per metric: the median over runs, and the run-to-run spread (max - min) as % of it
     let (med, spread): (Vec<u64>, Vec<String>) = (0..8)
@@ -172,10 +173,17 @@ fn main() {
             (m, format!("{:.0}%", 100.0 * (v[v.len() - 1] - v[0]) as f64 / m.max(1) as f64))
         })
         .unzip();
-    println!("median: {}/{} {}/{} {}/{} {}/{} | {} {} {}", med[0], med[1], med[2], med[3], med[4], med[5], med[6], med[7], all[0][8], all[0][9], all[0][10]);
+    println!("median: {}/{} {}/{} {}/{} {}/{} | {} {} {} {}", med[0], med[1], med[2], med[3], med[4], med[5], med[6], med[7], all[0][8], all[0][9], all[0][10], all[0][11]);
     println!("spread: {}", spread.join(" "));
     let pp = |v: u64| v as f64 / n as f64;
-    println!("per player per tick: {:.1} records, {:.2} datagrams, {:.0} bytes", pp(all[0][8]), pp(all[0][9]), pp(all[0][10]));
+    println!(
+        "per player per tick: {:.1} records, {:.2} datagrams, {:.0} bytes, {:.1} spans ({:.1} records per span)",
+        pp(all[0][8]),
+        pp(all[0][9]),
+        pp(all[0][10]),
+        pp(all[0][11]),
+        all[0][8] as f64 / all[0][11].max(1) as f64
+    );
     // p50 per worker tick times workers over records per tick: an estimate of the mean cost per record
     let per_rec = |us: u64| (us * 1000 * workers as u64) as f64 / all[0][8].max(1) as f64;
     println!(

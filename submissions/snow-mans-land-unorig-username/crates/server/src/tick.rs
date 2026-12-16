@@ -758,7 +758,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], w: usize, tick
     let mut sp = SendSplit::default();
     // summed here and added to `stats` once per tick: an atomic add per client would move the shared Stats
     // cache line between the workers' cores every client
-    let (mut bytes, mut pkts, mut resends, mut ext, mut errs) = (0, 0, 0, 0, SendStats::default());
+    let (mut bytes, mut pkts, mut resends, mut ext, mut info, mut leave, mut errs) = (0, 0, 0, 0, 0, 0, SendStats::default());
     // skipped sessions and a closed client's frames count toward the next client's view
     let mut t = now_ns();
     for s in sess.iter_mut() {
@@ -773,12 +773,16 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], w: usize, tick
         let tv = now_ns();
         sp.view += tv - t;
         sp.records += x.view.nrec as u64;
+        sp.spans += x.view.spans.len() as u64;
+        let at = x.frames.len();
         for ids in x.view.leaves.chunks(LEAVE_IDS) {
             wire::leave(&mut x.frames, tick, ids);
         }
+        let leave_end = x.frames.len();
         for &o in &x.view.info {
             wire::info(&mut x.frames, p.id[o], &g.names[o]);
         }
+        (leave, info) = (leave + (leave_end - at) as u64, info + (x.frames.len() - leave_end) as u64);
         let (id, ext_at) = (p.id[slot], x.frames.len());
         if due(SCORES, tick, id) {
             g.events(tick, &mut x.events);
@@ -845,7 +849,7 @@ pub(crate) fn send(net: &mut Net, g: &Game, sess: &mut [Session], w: usize, tick
     flush(net, &mut errs);
     net.batches.iter_mut().for_each(SendBatch::clear);
     sp.flush += now_ns() - t;
-    for (c, n) in [(&stats.tx_bytes, bytes), (&stats.tx_pkts, pkts), (&stats.resends, resends), (&stats.ext_bytes, ext), (&stats.eagain, errs.eagain as u64), (&stats.other_err, errs.other_err as u64), (&stats.gso_fallback, errs.gso_fallback as u64)] {
+    for (c, n) in [(&stats.tx_bytes, bytes), (&stats.tx_pkts, pkts), (&stats.resends, resends), (&stats.ext_bytes, ext), (&stats.info_bytes, info), (&stats.leave_bytes, leave), (&stats.eagain, errs.eagain as u64), (&stats.other_err, errs.other_err as u64), (&stats.gso_fallback, errs.gso_fallback as u64)] {
         if n > 0 {
             c.fetch_add(n, Relaxed);
         }

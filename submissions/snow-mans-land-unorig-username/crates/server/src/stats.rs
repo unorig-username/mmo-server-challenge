@@ -21,13 +21,15 @@ const WAIT: usize = 8;
 
 /// One worker's send phase, summed over its clients: nanoseconds in visibility (`vis::view`, with the
 /// per-client setup before it), in packing (frames, extension pushes, reliable lane, `pack_tick`,
-/// queueing) and in `sendmmsg`, the STATE records built, and the chunks it sent from other workers' tables.
+/// queueing) and in `sendmmsg`, the STATE records built and the spans they were cut into, and the chunks
+/// it sent from other workers' tables.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct SendSplit {
     pub view: u64,
     pub pack: u64,
     pub flush: u64,
     pub records: u64,
+    pub spans: u64,
     pub stolen: u64,
 }
 
@@ -49,6 +51,9 @@ pub struct Stats {
     pub tx_pkts: AtomicU64,
     /// Extension frame bytes (0xA0-0xA6) queued on the reliable lane, against `tx_bytes` (all egress).
     pub ext_bytes: AtomicU64,
+    /// INFO and LEAVE frame bytes queued on the reliable lane, against `tx_bytes`.
+    pub info_bytes: AtomicU64,
+    pub leave_bytes: AtomicU64,
     pub eagain: AtomicU64,
     pub other_err: AtomicU64,
     /// GSO messages the kernel refused, sent again as single datagrams.
@@ -168,8 +173,9 @@ impl Stats {
         let p = |v: &mut Vec<u32>| q(v, &[0.5, 0.99]);
         let tx = self.tx_bytes.swap(0, Relaxed);
         let ext = self.ext_bytes.swap(0, Relaxed);
+        let pct = |b: u64| if tx == 0 { 0.0 } else { 100.0 * b as f64 / tx as f64 };
         format!(
-            "players {} | ms p50/p99/max ingest {} apply {} send {} | tx {:.2} MB/s {:.0} pkt/s | eagain {} other_err {} gso_fallback {} | resends {} | ext {:.1}% | wmax {wmax} | send ms p50/p99 view {} pack {} flush {} spread {} late {} wait {} | stolen {stolen}{game}",
+            "players {} | ms p50/p99/max ingest {} apply {} send {} | tx {:.2} MB/s {:.0} pkt/s | eagain {} other_err {} gso_fallback {} | resends {} | ext {:.1}% info {:.1}% leave {:.1}% | wmax {wmax} | send ms p50/p99 view {} pack {} flush {} spread {} late {} wait {} | stolen {stolen}{game}",
             self.players.load(Relaxed),
             ms(&mut ph[INGEST]),
             ms(&mut ph[APPLY]),
@@ -180,7 +186,9 @@ impl Stats {
             self.other_err.swap(0, Relaxed),
             self.gso_fallback.swap(0, Relaxed),
             self.resends.swap(0, Relaxed),
-            if tx == 0 { 0.0 } else { 100.0 * ext as f64 / tx as f64 },
+            pct(ext),
+            pct(self.info_bytes.swap(0, Relaxed)),
+            pct(self.leave_bytes.swap(0, Relaxed)),
             p(&mut ph[VIEW]),
             p(&mut ph[PACK]),
             p(&mut ph[FLUSH]),
@@ -209,7 +217,7 @@ mod tests {
         let l = s.line(5.0);
         assert!(l.starts_with("players 7 |"), "{l}");
         assert!(l.contains("ingest - apply 0.50/0.99/1.00 send -"), "{l}");
-        assert!(l.contains("tx 2.00 MB/s 100 pkt/s") && l.contains("other_err 0 gso_fallback 2 | resends 3") && l.contains("ext 0.0% | wmax - |"), "{l}");
+        assert!(l.contains("tx 2.00 MB/s 100 pkt/s") && l.contains("other_err 0 gso_fallback 2 | resends 3") && l.contains("ext 0.0% info 0.0% leave 0.0% | wmax - |"), "{l}");
         assert!(l.ends_with("| send ms p50/p99 view - pack - flush - spread - late - wait - | stolen 0"), "{l}");
         assert!(s.line(5.0).contains("apply - "), "samples restart each report");
     }
@@ -219,9 +227,9 @@ mod tests {
         let s = Stats::default();
         let ms = |v: u64| v * 1_000_000;
         // tick 5: workers 0 and 1 take 10 and 13 ms; tick 6 closes it and stays open (one worker so far)
-        s.send_phase(0, 5, ms(10), 40_000, 0, &SendSplit { view: ms(4), pack: ms(2), flush: ms(3), records: 9, stolen: 0 });
-        s.send_phase(1, 5, ms(13), 60_000, ms(2), &SendSplit { view: ms(6), pack: ms(2), flush: ms(5), records: 9, stolen: 3 });
-        s.send_phase(0, 6, ms(11), 50_000, ms(2), &SendSplit { view: ms(5), pack: ms(2), flush: ms(4), records: 9, stolen: 1 });
+        s.send_phase(0, 5, ms(10), 40_000, 0, &SendSplit { view: ms(4), pack: ms(2), flush: ms(3), records: 9, spans: 0, stolen: 0 });
+        s.send_phase(1, 5, ms(13), 60_000, ms(2), &SendSplit { view: ms(6), pack: ms(2), flush: ms(5), records: 9, spans: 0, stolen: 3 });
+        s.send_phase(0, 6, ms(11), 50_000, ms(2), &SendSplit { view: ms(5), pack: ms(2), flush: ms(4), records: 9, spans: 0, stolen: 1 });
         let l = s.line(5.0);
         assert!(l.contains("send 11.00/11.00/13.00 |") && l.contains("| wmax 11,13 |"), "{l}");
         assert!(l.ends_with("| send ms p50/p99 view 5.00/5.00 pack 2.00/2.00 flush 4.00/4.00 spread 3.00/3.00 late 0.05/0.05 wait 2.00/2.00 | stolen 4"), "{l}");
